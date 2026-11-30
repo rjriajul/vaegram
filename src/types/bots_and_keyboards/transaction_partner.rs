@@ -205,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn a_commission_from_a_non_user_partner_keeps_its_rate() {
+        // A peer that names no user, such as one the client doesn't know, with a rate, is still a commission: the
+        // rate is kept and no sponsor is named.
+        let mut commission = transaction(base::StarsTransactionPeer::StarsTransactionPeerUnsupported);
+        commission.starref_commission_permille = Some(100);
+        let expected = TransactionPartner::AffiliateProgram { sponsor_user: None, commission_per_mille: 100 };
+        assert_eq!(TransactionPartner::parse(&commission, &Entities::default()), expected);
+    }
+
+    #[test]
     fn maps_chat_and_api_partners() {
         let entities = Entities::default();
         let chat = TransactionPartner::parse(&with_peer(-1000000000020), &entities);
