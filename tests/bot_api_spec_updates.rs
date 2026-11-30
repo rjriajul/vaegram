@@ -521,7 +521,9 @@ async fn a_private_chat_block_reaches_my_chat_member() {
         "from": user(7, "Ann"),
         "date": DATE,
         "old_chat_member": { "status": "member", "user": bot(BOT) },
-        "new_chat_member": { "status": "kicked", "user": bot(BOT) },
+        // `tools/botapi/spec.json`, ChatMemberBanned: `until_date` is required, as the raw type's `i64` has no
+        // default; without it the whole update fails to parse and is dropped.
+        "new_chat_member": { "status": "kicked", "user": bot(BOT), "until_date": 0 },
     });
     let stub = Stub::start(vec![update(20, "my_chat_member", change)]).await;
     let client = stub.client("bot_api_spec_updates").await;
