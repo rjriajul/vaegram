@@ -82,6 +82,8 @@ pub(crate) fn unsupported(what: &'static str) -> Error {
 pub(crate) struct Transport {
     pub(crate) api: BotApi,
     pub(crate) updates: mpsc::Sender<Incoming>,
+    /// Where an update the Bot API sent but this client can't read is reported, as the MTProto side reports one.
+    pub(crate) events: Arc<crate::session::Events>,
     /// The next `getUpdates` offset: one past the last update the dispatcher took.
     pub(crate) offset: AtomicI64,
     /// One past the last update handed on, queued or skipped: the offset once the dispatcher took the queue. Kept
@@ -120,10 +122,11 @@ struct SeenChats {
 }
 
 impl Transport {
-    pub(crate) fn new(api: BotApi, updates: mpsc::Sender<Incoming>) -> Transport {
+    pub(crate) fn new(api: BotApi, updates: mpsc::Sender<Incoming>, events: Arc<crate::session::Events>) -> Transport {
         Transport {
             api,
             updates,
+            events,
             offset: AtomicI64::new(0),
             handed: AtomicI64::new(0),
             failed: Mutex::new(None),

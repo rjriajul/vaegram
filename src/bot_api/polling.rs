@@ -13,6 +13,7 @@ use super::bridge::Transport;
 use super::convert::{self, Peers, int};
 use super::raw::types as bot;
 use crate::Client;
+use crate::enums::ClientEvent;
 use crate::errors::Error;
 use crate::raw::{base, types};
 use crate::session::Incoming;
@@ -208,7 +209,15 @@ async fn hand_on(transport: &Transport, value: Value) -> bool {
 /// the last thing awaited, so a caller that cancels this future never has the update queued.
 pub(super) async fn queue(transport: &Transport, value: Value) -> bool {
     let mut peers = Peers::new(transport.me());
-    let parsed = serde_json::from_value::<bot::Update>(value).ok();
+    let parsed = match <bot::Update as serde::Deserialize>::deserialize(&value) {
+        Ok(update) => Some(update),
+        Err(_) => {
+            // The Bot API sent an update this client can't read: report it as an update that fails to deserialize
+            // over MTProto is reported, instead of losing it silently. JSON has no TL constructor id.
+            transport.events.emit(ClientEvent::UpdateParseFailed { constructor_id: 0, len: value.to_string().len() });
+            None
+        }
+    };
     let carried = parsed.as_ref().and_then(|u| {
         let message = u.message.as_deref().or(u.edited_message.as_deref());
         message.or(u.channel_post.as_deref()).or(u.edited_channel_post.as_deref())
@@ -238,10 +247,42 @@ pub(super) async fn queue(transport: &Transport, value: Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{backoff_wait, fatal};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::{Transport, backoff_wait, fatal, queue};
+    use crate::bot_api::BotApi;
+    use crate::enums::ClientEvent;
     use crate::errors::{Error, RpcError};
+    use crate::session::Events;
+
+    #[tokio::test]
+    async fn an_update_that_fails_to_parse_is_reported() {
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let (updates, _rx) = mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").build().unwrap(), updates, events);
+        // ChatMemberBanned.until_date is required (tools/botapi/spec.json), so this update doesn't parse.
+        let missing = json!({
+            "update_id": 1,
+            "my_chat_member": {
+                "chat": { "id": 7, "type": "private" },
+                "from": { "id": 7, "is_bot": false, "first_name": "A" },
+                "date": 1,
+                "old_chat_member": { "status": "member", "user": { "id": 2, "is_bot": true, "first_name": "B" } },
+                "new_chat_member": { "status": "kicked", "user": { "id": 2, "is_bot": true, "first_name": "B" } }
+            }
+        });
+
+        assert!(queue(&transport, missing).await);
+        assert!(
+            matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
+            "the update was dropped without a word"
+        );
+    }
 
     #[test]
     fn waits_double_up_to_a_cap_and_telegram_s_wait_wins() {

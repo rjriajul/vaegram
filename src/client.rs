@@ -751,7 +751,7 @@ impl ClientBuilder {
         let store = Arc::new(Store::new(Arc::new(MemoryStorage::new()), events.clone()));
         store.open().await?;
         let (updates_tx, updates) = UpdatesRx::detached(self.options.updates_capacity, events);
-        let transport = Arc::new(bridge::Transport::new(api.build()?, updates_tx));
+        let transport = Arc::new(bridge::Transport::new(api.build()?, updates_tx, updates.events.clone()));
         let session = Session::detached(&self.options, bridge::responder(transport.clone()));
         let mut inner = Inner::new(session, updates, store);
         self.configure(&mut inner);
