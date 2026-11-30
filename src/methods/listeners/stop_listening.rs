@@ -21,6 +21,12 @@ impl Client {
     /// isn't covered, and with no criteria every listener of `T` stops. Waiting listeners fail with
     /// `Error::ListenerStopped`; next-step handlers are removed. Running conversations are never stopped here, and
     /// don't count: end one with [`exit_conversation`](Self::exit_conversation).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let stopped = client.stop_listening::<vaegram::types::Message>().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn stop_listening<T: Listenable>(&self) -> StopListening<'_, T> {
         StopListening { client: self, spec: Spec::new(self) }
     }
