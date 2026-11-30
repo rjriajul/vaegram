@@ -596,6 +596,9 @@ macro_rules! update_kinds {
             pub(crate) hooks: Hooks,
             /// The client's provided values, or an included router's middleware and values.
             pub(crate) layer: Layer,
+            /// Whether the router runs its handlers itself inside an outer middleware (a dialogue's steps) and wraps
+            /// each such call with the inner middleware its update carries, so it must not be wrapped whole.
+            pub(crate) steps: bool,
         }
 
         impl Router {

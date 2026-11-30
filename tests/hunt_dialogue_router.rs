@@ -612,6 +612,37 @@ async fn an_inner_middleware_that_skips_takes_the_dialogues_turn() {
 }
 
 #[tokio::test]
+async fn a_parents_inner_middleware_wraps_a_routers_own_outer_middleware() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut only_outer = Router::new();
+    let outer = log.clone();
+    only_outer.message().outer_middleware(move |ctx: UpdateContext, next: Next| {
+        let outer = outer.clone();
+        async move {
+            push(&outer, "outer");
+            next.run(ctx).await
+        }
+    });
+    parent.include_router(only_outer);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    // The router has no route of this kind to wrap, so the parent's inner middleware wraps its outer middleware, the
+    // walk having no other way to reach it.
+    assert_eq!(take(&log), ["inner", "outer"]);
+}
+
+#[tokio::test]
 async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes() {
     let (client, recorder) = Client::recording();
     let log = log();
