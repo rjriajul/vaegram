@@ -2,17 +2,14 @@ use vaegram::prelude::*;
 use vaegram::types::{InlineQueryResultArticle, InputMessageContent};
 
 fn menu() -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new([
-        vec![
-            InlineKeyboardButton::callback("Yes", "yes").style(ButtonStyle::Success),
-            InlineKeyboardButton::callback("No", "no").style(ButtonStyle::Danger),
-        ],
-        vec![InlineKeyboardButton::callback("Show an alert", "alert").style(ButtonStyle::Primary)],
-        vec![
-            InlineKeyboardButton::switch_inline_query_current_chat("Try inline", "vaegram"),
-            InlineKeyboardButton::url("Source", "https://github.com/rjriajul/vaegram"),
-        ],
-    ])
+    InlineKeyboardMarkup::default()
+        .button(InlineKeyboardButton::callback("Yes", "yes").style(ButtonStyle::Success))
+        .button(InlineKeyboardButton::callback("No", "no").style(ButtonStyle::Danger))
+        .row()
+        .button(InlineKeyboardButton::callback("Show an alert", "alert").style(ButtonStyle::Primary))
+        .row()
+        .button(InlineKeyboardButton::switch_inline_query_current_chat("Try inline", "vaegram"))
+        .url("Source", "https://github.com/rjriajul/vaegram")
 }
 
 #[tokio::main]
@@ -30,9 +27,7 @@ async fn main() -> Result<()> {
     });
 
     app.on_message(filters::command("keyboard"), |msg| async move {
-        let keyboard =
-            ReplyKeyboardMarkup::new([vec![KeyboardButton::new("Hello"), KeyboardButton::new("Remove keyboard")]])
-                .placeholder("Pick one");
+        let keyboard = ReplyKeyboardMarkup::default().text("Hello").text("Remove keyboard").placeholder("Pick one");
         msg.answer("Here is a reply keyboard.").reply_markup(keyboard).await?;
         Ok(())
     });

@@ -92,10 +92,7 @@ Buttons and callback queries ([examples/demo_bot.rs](examples/demo_bot.rs)):
 
 ```rust
 app.on_message(filters::command("menu"), |msg| async move {
-    let keyboard = InlineKeyboardMarkup::new([vec![
-        InlineKeyboardButton::callback("Yes", "yes"),
-        InlineKeyboardButton::callback("No", "no"),
-    ]]);
+    let keyboard = InlineKeyboardMarkup::default().callback("Yes", "yes").callback("No", "no");
     msg.answer("Pick one").reply_markup(keyboard).await?;
     Ok(())
 });
