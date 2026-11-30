@@ -10,7 +10,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use vaegram::types::{
     ButtonStyle, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, InputPollMedia, InputPollOption,
-    KeyboardButton, LinkPreviewOptions, ReplyKeyboardMarkup, ReplyKeyboardRemove, ReplyParameters, Text,
+    InputRichMessage, KeyboardButton, LinkPreviewOptions, ReplyKeyboardMarkup, ReplyKeyboardRemove, ReplyParameters,
+    Text,
 };
 
 use bot_api_stub::{Call, Stub, message, number};
@@ -418,6 +419,22 @@ async fn an_ephemeral_send_goes_out_as_a_send_message() {
     assert_eq!(call.method, "sendMessage");
     assert_eq!(call.body["chat_id"], json!(GROUP));
     assert_eq!(call.body["text"], json!("only you"));
+    assert_eq!(call.body["ephemeral_message_parameters"], json!({ "receiver_user_id": USER }));
+}
+
+/// A rich ephemeral message goes out as `sendRichMessage`, which takes `rich_message` and has no `text` field, unlike
+/// `sendMessage` (https://core.telegram.org/bots/api#sendrichmessage).
+#[tokio::test]
+async fn an_ephemeral_rich_send_goes_out_as_a_send_rich_message() {
+    let mut stub = Stub::start(Vec::new()).await;
+    let client = stub.client("bot_api_spec_send").await;
+
+    client.send_ephemeral_message(GROUP, USER, InputRichMessage::html("<b>hi</b>")).await.unwrap();
+
+    let call = stub.next().await;
+    assert_eq!(call.method, "sendRichMessage");
+    assert_eq!(call.body["rich_message"], json!({ "html": "<b>hi</b>" }));
+    assert!(call.body.get("text").is_none(), "{:?}", call.body);
     assert_eq!(call.body["ephemeral_message_parameters"], json!({ "receiver_user_id": USER }));
 }
 
