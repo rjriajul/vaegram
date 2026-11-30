@@ -192,9 +192,15 @@ fn update_id(value: &Value) -> Option<i64> {
 }
 
 /// Queues one update for the dispatcher and counts it as handed on; `false` once the dispatcher is gone. An update
-/// of a kind the bridge doesn't map, or one that doesn't parse, is confirmed with the others all the same.
+/// of a kind the bridge doesn't map, or one that doesn't parse, is confirmed with the others all the same; one
+/// without its id can't be confirmed, so it is reported and skipped.
 async fn hand_on(transport: &Transport, value: Value) -> bool {
-    let Some(id) = update_id(&value) else { return true };
+    let Some(id) = update_id(&value) else {
+        // Without its id the update can't be confirmed to Telegram, so it can only be dropped; say so, as with a
+        // Bot API update that doesn't parse.
+        transport.events.emit(ClientEvent::UpdateParseFailed { constructor_id: 0, len: value.to_string().len() });
+        return true;
+    };
     if !queue(transport, value).await {
         return false;
     }
@@ -253,7 +259,7 @@ mod tests {
     use serde_json::json;
     use tokio::sync::mpsc;
 
-    use super::{Transport, backoff_wait, fatal, queue};
+    use super::{Transport, backoff_wait, fatal, hand_on, queue};
     use crate::bot_api::BotApi;
     use crate::enums::ClientEvent;
     use crate::errors::{Error, RpcError};
@@ -278,6 +284,22 @@ mod tests {
         });
 
         assert!(queue(&transport, missing).await);
+        assert!(
+            matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
+            "the update was dropped without a word"
+        );
+        assert!(reported.try_recv().is_err(), "more than one event was emitted");
+    }
+
+    #[tokio::test]
+    async fn an_update_without_its_id_is_reported() {
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let (updates, _rx) = mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").build().unwrap(), updates, events);
+        let nameless = json!({ "message": { "message_id": 1 } });
+
+        assert!(hand_on(&transport, nameless).await);
         assert!(
             matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
             "the update was dropped without a word"
