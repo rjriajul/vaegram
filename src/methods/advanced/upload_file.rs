@@ -21,7 +21,7 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client, file: vaegram::types::Upload<'_>) -> vaegram::Result<()> {
-    /// let _upload = client.upload_file("photo.jpg");
+    /// let uploaded = client.upload_file("photo.jpg").await?;
     /// # Ok(()) }
     /// ```
     pub fn upload_file<'a>(&'a self, file: impl Into<Upload<'a>>) -> UploadFile<'a> {
