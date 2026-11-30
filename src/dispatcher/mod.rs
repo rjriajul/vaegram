@@ -611,7 +611,7 @@ mod tests {
             users: Vec::new(),
         };
         let page = base::updates::ChannelDifference::ChannelDifference(Box::new(page));
-        let (client, _sent) = Client::scripted_raw(vec![Ok(page.to_bytes())]);
+        let (client, mut sent) = Client::scripted_raw(vec![Ok(page.to_bytes())]);
         let seen = raw_updates(&client);
         let peer = types::InputPeerChannel { channel_id: 9, access_hash: 1 };
         client.0.peers.lock().unwrap().insert(get_channel_id(9), base::InputPeer::InputPeerChannel(Box::new(peer)));
@@ -622,6 +622,9 @@ mod tests {
         assert!(result.is_err(), "{result:?}");
         settle().await;
         assert_eq!((d.recovered.0, seen.lock().unwrap().len()), (1, 1), "the page's message was lost");
+        let id = u32::from_le_bytes(sent.try_recv().unwrap()[..4].try_into().unwrap());
+        assert_eq!(id, crate::raw::functions::updates::GetChannelDifference::CONSTRUCTOR_ID);
+        assert!(sent.try_recv().is_err(), "the page was asked for again");
     }
 
     #[tokio::test]
