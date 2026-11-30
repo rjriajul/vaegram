@@ -19,6 +19,12 @@ impl Client {
     /// Replaces the cloud password with `new_password`, given the current one.
     ///
     /// An empty `new_password` fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.change_cloud_password("old_password", "new_password").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn change_cloud_password(
         &self,
         current_password: impl Into<String>,
