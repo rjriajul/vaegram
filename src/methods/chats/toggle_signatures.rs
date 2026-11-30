@@ -30,6 +30,7 @@ impl Client {
 
 impl ToggleSignatures<'_> {
     /// Also links each signature to the author's profile.
+    /// Off unless called, so signatures show the name without a link.
     pub fn profiles(mut self) -> Self {
         self.profiles = true;
         self

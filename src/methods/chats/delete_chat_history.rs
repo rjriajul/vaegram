@@ -30,19 +30,22 @@ impl Client {
 }
 
 impl DeleteChatHistory<'_> {
-    /// Deletes only messages with an id up to `max_id`. The default 0 deletes everything.
+    /// Deletes only messages with an id up to `max_id`.
+    /// Without it the value is 0, which deletes everything.
     pub fn max_id(mut self, max_id: i32) -> Self {
         self.max_id = max_id;
         self
     }
 
     /// Deletes the messages for the other participants too.
+    /// Off unless called, so by default the history is deleted only for the current account.
     pub fn revoke(mut self) -> Self {
         self.revoke = true;
         self
     }
 
-    /// Clears the messages but keeps the chat in your chat list. Ignored for channels and supergroups.
+    /// Clears the messages but keeps the chat in the current account's chat list.
+    /// Off unless called. Ignored for channels and supergroups.
     pub fn just_clear(mut self) -> Self {
         self.just_clear = true;
         self

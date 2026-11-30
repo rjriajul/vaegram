@@ -33,13 +33,15 @@ impl Client {
 }
 
 impl EditForumTopic<'_> {
-    /// Renames the topic.
+    /// Renames the topic to this text. Telegram allows 0-128 characters.
+    /// Without it the field is left out of the request, so the current name is kept.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
     }
 
     /// Changes the topic icon to this custom emoji. Passing 0 removes the icon.
+    /// Without it the field is left out of the request, so the current icon is kept.
     pub fn icon_emoji_id(mut self, custom_emoji_id: i64) -> Self {
         self.icon_emoji_id = Some(custom_emoji_id);
         self

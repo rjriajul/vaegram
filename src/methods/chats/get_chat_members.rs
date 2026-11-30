@@ -65,24 +65,28 @@ impl Client {
 
 impl GetChatMembers<'_> {
     /// Only returns channel members whose name matches this text.
+    /// Without it it is empty, so every member matches. Basic groups ignore it.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = query.into();
         self
     }
 
     /// Selects which participants of a channel to list.
+    /// Without it it is [`ChatMembersFilter::Search`]. Basic groups ignore it.
     pub fn filter(mut self, filter: ChatMembersFilter) -> Self {
         self.filter = filter;
         self
     }
 
     /// Skips this many members from the start of the list.
+    /// Without it the list starts at the first member.
     pub fn offset(mut self, offset: i32) -> Self {
         self.pages.set_offset(offset);
         self
     }
 
-    /// Stops after this many members in total. The default reads them all.
+    /// Stops after this many members in total.
+    /// Without it every member is read.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
