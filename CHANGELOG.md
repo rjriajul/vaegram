@@ -67,17 +67,17 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
 - Typed errors for vaegram's own failures: `Error::MissingDependency(..)`, `Error::Conversation(ConversationError)`
   and `Error::ChatMigrated { chat_id }`; `Error::Other` stays for a handler's own error, and
   `Error::downcast_ref` still looks only inside it.
-- `CommandDescription::owned` and `CommandDescriptions::owned` (with `CommandDescription::aliases` taking owned
-  strings) let a command set built at run time write its help text; the derive keeps its literals static.
+- `CommandDescription::owned` and `CommandDescriptions::owned` let a command set built at run time write its help
+  text: `CommandDescription::aliases` takes any iterator of strings, and the derive keeps its literals static.
 - Telegram API layer 234: 11 new functions, forum topics in the difference and in dialog replies, and the changed
   literals.
 
 ### Changed
 
 - **Breaking:** `User::has_topics_sidebar` is now `User::has_topic_sidebar`, and `User::inline_needs_location` is now
-  `User::needs_inline_query_location`, matching Bot API 10.5.
+  `User::needs_inline_query_location`, matching Bot API 10.5. See the migration guide.
 - **Breaking:** `TransactionPartner::AffiliateProgram`'s `sponsor_user` is `Option<User>` instead of `User`: a
-  commission can arrive with no sponsoring bot named. See the migration guide for both renames.
+  commission can arrive with no sponsoring bot named. 0.3.0 had no way to say so; see the migration guide.
 - **Breaking:** `dialogue::MemoryStorage` is `dialogue::DialogueMemoryStorage` and `dialogue::Record` is
   `dialogue::DialogueRecord`, apart from the session `storage::MemoryStorage` and `storage::recording::Record`;
   `test::Recorder` is `test::CallRecorder`, apart from `storage::recording::Recorder`. All three are new in 0.4.0, so
@@ -85,7 +85,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
 - **Breaking:** `conversation::Answer` is `#[non_exhaustive]`, so an exhaustive `match` over it needs a `_` arm.
 - **Breaking:** the command help types drop their lifetime: `CommandDescription` and `CommandDescriptions` hold
   `Cow<'static, …>` strings and slices, so `CommandDescriptions<'static>` is now `CommandDescriptions`, and neither
-  is `Copy`. A hand-written impl updates its return type.
+  is `Copy`. `CommandDescription::aliases` is no longer `const` and takes any iterator of strings (`.aliases(["b"])`)
+  instead of a `&[&str]`; `CommandDescriptions::new` takes a `'static` slice, so a list built at run time goes
+  through `CommandDescriptions::owned`.
 - **Breaking:** `DialogueRouter::key` takes `Option<i64>` ids and returns `Option<DialogueKey>`, keyed under the
   dialogue's `Scope`, so no `0` sentinel; steps are documented to run in registration order, first match wins.
 - `bot_api::raw` is documented as exempt from semver: a Bot API update may add or change a raw type, field or method
@@ -120,7 +122,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
 - The text-only `RichBlock::expandable_blockquote(text)` constructor and the `Result`-returning
   `CallbackQuery::answer_ephemeral` are gone; use the block-based constructor and await the returned request, as
   under Changed.
-- Nothing else was removed; the remaining changes are additions.
+- `bot_api::ChatMigrated` is gone: a migrated group now comes back as `Error::ChatMigrated { chat_id }`, so match
+  that variant instead of `downcast_ref` on the struct, and read the id from the field instead of `chat_id()`.
+  Feature `bot-api` is new in 0.4.0, so no released user is affected.
 
 ### Fixed
 
