@@ -8,7 +8,8 @@
 //! fails with [`Unsupported`]. Its updates come from a `getUpdates` poll, or from the bot's webhook through a
 //! [`Webhook`].
 //!
-//! Experimental: part of the 0.4.0 nightlies and may change in any of them.
+//! Experimental: part of the 0.4.0 nightlies and may change in any of them. The [`raw`] types and methods follow
+//! Telegram's spec and are exempt from semver, as that module says.
 
 pub(crate) mod bridge;
 mod client;
