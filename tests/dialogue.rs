@@ -105,7 +105,13 @@ async fn answer_callback_queries_answers_a_dialogue_buttons_press() {
         query.client().send_message(chat, "step ran").await?;
         Ok(())
     });
-    router.include_router(flow.into_router());
+    router.include_router({
+        let mut routed = flow.into_router();
+        // A route of the same kind: without the `steps` marker the router is no longer "empty" for button
+        // presses, so its inner middleware would not reach the step.
+        routed.on_callback_query(filters::data("other"), |query| async move { query.answer().text("other").await });
+        routed
+    });
     client.include_router(router);
 
     soon(recorder.feed(TestCallbackQuery::new(42, 42, 1, "go").query_id(7))).await;
