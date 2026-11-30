@@ -9,7 +9,7 @@ use super::locks::KeyLocks;
 use super::{Dialogue, DialogueKey, DialogueStorage, Scope};
 use crate::errors::Result;
 use crate::filters::{Filter, StateFilter};
-use crate::handlers::{Next, Routed, Router, Terminal, UpdateContext, chain};
+use crate::handlers::{BoxFuture, Next, Routed, Router, Terminal, UpdateContext, chain};
 use crate::types::{CallbackOrigin, CallbackQuery, Message};
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -295,7 +295,7 @@ where
     }
     let ran = Arc::new(AtomicBool::new(false));
     let taken = Arc::clone(&ran);
-    let terminal: Terminal = Box::new(move |_ctx: UpdateContext| {
+    let terminal: Terminal = Box::new(move |_ctx: UpdateContext| -> BoxFuture {
         Box::pin(async move {
             if run().await? {
                 taken.store(true, Ordering::Relaxed);
