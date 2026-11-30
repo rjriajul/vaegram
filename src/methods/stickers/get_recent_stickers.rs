@@ -27,6 +27,7 @@ impl Client {
 
 impl GetRecentStickers<'_> {
     /// The stickers recently attached to photos and videos instead of the ones recently sent.
+    /// Off unless called.
     pub fn attached(mut self) -> Self {
         self.attached = true;
         self
