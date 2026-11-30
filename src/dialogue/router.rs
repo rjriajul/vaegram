@@ -13,7 +13,6 @@ use crate::handlers::{BoxFuture, Next, Routed, Router, Terminal, UpdateContext, 
 use crate::types::{CallbackOrigin, CallbackQuery, Message};
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-type StepRun = Pin<Box<dyn Future<Output = Result<bool>> + Send>>;
 type StepHandler<S, T> = Arc<dyn Fn(T, Dialogue<S>) -> StepFuture + Send + Sync>;
 
 struct Step<S, T> {
@@ -186,7 +185,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     /// step took it. For code that routes updates itself.
     pub async fn handle_message(&self, message: &Message) -> Result<bool> {
         match self.pick_message(message) {
-            Some((message, steps, key)) => self.run(&self.messages, steps, message, key).await,
+            Some((message, steps, key)) => self.run(&self.messages, steps, message, key, None).await,
             None => Ok(false),
         }
     }
@@ -196,7 +195,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     pub async fn handle_callback_query(&self, query: &CallbackQuery) -> Result<bool> {
         match self.pick_callback_query(query) {
             Some((query, steps)) => match self.callback_query_key(&query).await {
-                Some(key) => self.run(&self.callback_queries, steps, query, key).await,
+                Some(key) => self.run(&self.callback_queries, steps, query, key, None).await,
                 None => Ok(false),
             },
             None => Ok(false),
@@ -255,13 +254,15 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     }
 
     /// Locks `key`'s conversation, loads its state and runs the first of `candidates` whose state filter accepts
-    /// it. `false` when none does.
-    async fn run<T: Send + 'static>(
+    /// it, under the inner middleware of the routers around this dialogue when `ctx` is one of their updates.
+    /// `false` when none does.
+    async fn run<T: Routed>(
         &self,
         steps: &[Step<S, T>],
         candidates: Vec<usize>,
         item: T,
         key: DialogueKey,
+        ctx: Option<&UpdateContext>,
     ) -> Result<bool> {
         let lock = self.locks.get(&key);
         // Waiting for the conversation's turn, the task hands its handler slot back, so a burst from one
@@ -271,8 +272,26 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         let state = dialogue.state();
         let step = candidates.into_iter().map(|i| &steps[i]).find(|step| step.state.check(state.as_ref()));
         let Some(step) = step else { return Ok(false) };
-        (step.handler)(item, dialogue).await?;
-        Ok(true)
+        let handler = Arc::clone(&step.handler);
+        let inner = ctx.filter(|ctx| !ctx.inner().is_empty());
+        let Some(ctx) = inner else {
+            (handler)(item, dialogue).await?;
+            return Ok(true);
+        };
+        // The step runs as a handler call, wrapped by the inner middleware of the routers around this one, once the
+        // state said a step takes the update.
+        let ctx_item = UpdateContext::new(ctx.client().clone(), ctx.kind(), item.clone(), ctx.data().clone());
+        let ran = Arc::new(AtomicBool::new(false));
+        let taken = Arc::clone(&ran);
+        let terminal: Terminal = Box::new(move |_ctx: UpdateContext| -> BoxFuture {
+            Box::pin(async move {
+                (handler)(item, dialogue).await?;
+                taken.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+        });
+        chain(ctx.inner(), ctx_item, terminal).await?;
+        Ok(ran.load(Ordering::Relaxed))
     }
 }
 
@@ -282,32 +301,6 @@ fn passing<S, T>(steps: &[Step<S, T>], test: impl Fn(&Filter<T>) -> bool) -> Opt
     (!found.is_empty()).then_some(found)
 }
 
-/// Runs `item` through the steps (`run`) under the inner middleware of the routers around this one, which the
-/// update's context carries: a step call is a handler call, so it gets its own pass, and none runs when no step
-/// takes the update. `false` when no step took it.
-async fn step<T, F>(ctx: &UpdateContext, item: T, run: F) -> Result<bool>
-where
-    T: Routed,
-    F: FnOnce() -> StepRun + Send + 'static,
-{
-    if ctx.inner().is_empty() {
-        return run().await;
-    }
-    let ran = Arc::new(AtomicBool::new(false));
-    let taken = Arc::clone(&ran);
-    let terminal: Terminal = Box::new(move |_ctx: UpdateContext| -> BoxFuture {
-        Box::pin(async move {
-            if run().await? {
-                taken.store(true, Ordering::Relaxed);
-            }
-            Ok(())
-        })
-    });
-    let inner = UpdateContext::new(ctx.client().clone(), ctx.kind(), item, ctx.data().clone());
-    chain(ctx.inner(), inner, terminal).await?;
-    Ok(ran.load(Ordering::Relaxed))
-}
-
 async fn route_message<S: Clone + Send + Sync + 'static>(
     flow: Arc<DialogueRouter<S>>,
     ctx: UpdateContext,
@@ -315,13 +308,7 @@ async fn route_message<S: Clone + Send + Sync + 'static>(
 ) -> Result<()> {
     let picked = ctx.message().and_then(|message| flow.pick_message(message));
     if let Some((message, candidates, key)) = picked {
-        let runner = Arc::clone(&flow);
-        let item = message.clone();
-        let ran = step(&ctx, message, move || {
-            Box::pin(async move { runner.run(&runner.messages, candidates, item, key).await })
-        })
-        .await?;
-        if ran {
+        if flow.run(&flow.messages, candidates, message, key, Some(&ctx)).await? {
             return Ok(());
         }
     }
@@ -336,13 +323,7 @@ async fn route_callback_query<S: Clone + Send + Sync + 'static>(
     let picked = ctx.callback_query().and_then(|query| flow.pick_callback_query(query));
     if let Some((query, candidates)) = picked {
         if let Some(key) = flow.callback_query_key(&query).await {
-            let runner = Arc::clone(&flow);
-            let item = query.clone();
-            let ran = step(&ctx, query, move || {
-                Box::pin(async move { runner.run(&runner.callback_queries, candidates, item, key).await })
-            })
-            .await?;
-            if ran {
+            if flow.run(&flow.callback_queries, candidates, query, key, Some(&ctx)).await? {
                 return Ok(());
             }
         }
