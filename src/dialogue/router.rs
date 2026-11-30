@@ -40,9 +40,11 @@ where
 /// A multi-step conversation: its steps, the [`DialogueStorage`] that keeps each conversation's state of type `S`,
 /// and whose conversation an update belongs to ([`Scope`]). Mount it with [`into_router`](Self::into_router).
 ///
-/// Each new message and callback query that reaches it goes through its steps in the order they were added. The
-/// first step whose update filter passes and whose [`StateFilter`] accepts the conversation's state runs, with a
-/// [`Dialogue`] to read and change that state, and takes the turn of the group the dialogue is included in: routes
+/// Each new message and callback query that reaches it goes through its steps in the order they were added: the
+/// order of the [`on_message`](Self::on_message) and [`on_callback_query`](Self::on_callback_query) calls is the
+/// contract, and the first registered step whose update filter passes and whose [`StateFilter`] accepts the
+/// conversation's state runs, so register narrower state filters ahead of a catch-all. It runs with a [`Dialogue`]
+/// to read and change that state, and takes the turn of the group the dialogue is included in: routes
 /// in later groups still get the update, so a catch-all there (an "unknown command" reply, say) would answer it too,
 /// unless the include stops them: `client.include_router(flow.into_router()).stop()`. When no step takes the
 /// update, it goes on to the routes after this one, as if the dialogue weren't there.
@@ -133,7 +135,8 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         self
     }
 
-    /// Adds a step for new messages that pass `filter` while the conversation's state passes `state`.
+    /// Adds a step for new messages that pass `filter` while the conversation's state passes `state`. The first
+    /// registered step that passes takes the update.
     pub fn on_message<F, Fut, R>(&mut self, state: StateFilter<S>, filter: Filter<Message>, f: F) -> &mut Self
     where
         F: Fn(Message, Dialogue<S>) -> Fut + Send + Sync + 'static,
@@ -143,7 +146,8 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         self
     }
 
-    /// Adds a step for callback queries that pass `filter` while the conversation's state passes `state`.
+    /// Adds a step for callback queries that pass `filter` while the conversation's state passes `state`. The first
+    /// registered step that passes takes the update.
     ///
     /// Presses of a button on an inline message have no chat, so only [`Scope::User`] keys them; under the other
     /// scopes no step gets them. Under the topic scopes the pressed message is read for its topic, from the message
@@ -162,10 +166,11 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         self
     }
 
-    /// The key of `user_id`'s conversation in `chat_id` in this dialogue, outside topics. Pass `0` for what the
-    /// dialogue's [`Scope`] doesn't key by.
-    pub fn key(&self, chat_id: i64, user_id: i64) -> DialogueKey {
-        DialogueKey::new(Arc::clone(&self.namespace), chat_id, user_id)
+    /// The key of `user_id`'s conversation in `chat_id` under this dialogue's [`Scope`], outside topics and
+    /// business connections; `None` when the scope needs a part that is `None` (an inline press has no chat, say).
+    /// For the conversation a message belongs to, use [`key_for`](Self::key_for).
+    pub fn key(&self, chat_id: Option<i64>, user_id: Option<i64>) -> Option<DialogueKey> {
+        self.scope.key(&self.namespace, chat_id, user_id, None, None)
     }
 
     /// The key of the conversation `message` belongs to, or `None` when the scope needs a sender it hasn't got.
@@ -366,16 +371,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_first_registered_step_takes_the_update() {
+        let (client, recorder) = Client::recording();
+        let mut flow = DialogueRouter::new("order", DialogueMemoryStorage::<u8>::new());
+        let always = filters::any_state() | filters::no_state();
+        flow.on_message(always.clone(), filters::text(), |_msg, dlg: Dialogue<u8>| async move { dlg.set(1).await });
+        flow.on_message(always, filters::text(), |_msg, dlg: Dialogue<u8>| async move { dlg.set(2).await });
+        let probe = flow.clone();
+        client.include_router(flow.into_router());
+
+        recorder.feed(crate::test::TestMessage::private(7, "hi")).await;
+
+        let key = probe.key(Some(7), Some(7)).unwrap();
+        assert_eq!(state(&probe, key).await, Some(1), "a later step took the update");
+    }
+
+    #[tokio::test]
     async fn a_topic_press_keys_into_the_pressed_messages_topic() {
         let (client, _sent) = Client::scripted_raw(vec![Ok(found(vec![in_topic(5, -5, 10)]))]);
         let flow = pressing(Scope::UserInTopic);
-        let other = flow.key(-5, 7).thread(Some(20));
+        let other = flow.key(Some(-5), Some(7)).unwrap().thread(Some(20));
         flow.dialogue(other.clone()).await.unwrap().set(1).await.unwrap();
 
         assert!(flow.handle_callback_query(&query(&client, 7, -5, 5)).await.unwrap());
-        assert_eq!(state(&flow, flow.key(-5, 7).thread(Some(10))).await, Some(2));
+        assert_eq!(state(&flow, flow.key(Some(-5), Some(7)).unwrap().thread(Some(10))).await, Some(2));
         assert_eq!(state(&flow, other).await, Some(1), "another topic's conversation moved");
-        assert_eq!(state(&flow, flow.key(-5, 7)).await, None, "the press was keyed outside its topic");
+        assert_eq!(
+            state(&flow, flow.key(Some(-5), Some(7)).unwrap()).await,
+            None,
+            "the press was keyed outside its topic"
+        );
     }
 
     #[tokio::test]
@@ -388,13 +413,13 @@ mod tests {
         let invalid = Error::Rpc(RpcError::new(400, "MESSAGE_ID_INVALID", None));
         let (client, _sent) = Client::scripted_raw(vec![Err(invalid)]);
         assert!(!flow.handle_callback_query(&query(&client, 7, -5, 5)).await.unwrap());
-        assert_eq!(state(&flow, flow.key(-5, 7)).await, None);
+        assert_eq!(state(&flow, flow.key(Some(-5), Some(7)).unwrap()).await, None);
     }
 
     #[tokio::test]
     async fn a_business_press_does_not_take_the_bots_own_conversation() {
         let flow = pressing(Scope::UserInChat);
-        let own = flow.key(7, 7);
+        let own = flow.key(Some(7), Some(7)).unwrap();
         flow.dialogue(own.clone()).await.unwrap().set(1).await.unwrap();
         let update = types::UpdateBusinessBotCallbackQuery {
             query_id: 1,
@@ -409,6 +434,6 @@ mod tests {
 
         assert!(flow.handle_callback_query(&press).await.unwrap());
         assert_eq!(state(&flow, own).await, Some(1), "the press moved the private chat's conversation");
-        assert_eq!(state(&flow, flow.key(7, 7).business_connection(Some("conn"))).await, Some(2));
+        assert_eq!(state(&flow, flow.key(Some(7), Some(7)).unwrap().business_connection(Some("conn"))).await, Some(2));
     }
 }

@@ -70,7 +70,7 @@ async fn say(recorder: &CallRecorder, chat: &TestChat, user: i64, text: &str) {
 }
 
 async fn state_of(flow: &DialogueRouter<Step>, chat: i64, user: i64) -> Option<Step> {
-    flow.dialogue(flow.key(chat, user)).await.unwrap().state()
+    flow.dialogue(flow.key(Some(chat), Some(user)).unwrap()).await.unwrap().state()
 }
 
 #[tokio::test]
@@ -89,9 +89,9 @@ async fn the_user_scope_follows_a_user_into_another_chat() {
 
     assert_eq!(recorder.sent_texts(group.id()), ["Name?"]);
     assert_eq!(recorder.sent_texts(1), ["Age?"]);
-    // The scope keys by the user alone, so `0` stands for the chat.
-    assert_eq!(probe.dialogue(probe.key(0, 1)).await.unwrap().state(), Some(Step::Age));
-    assert_eq!(probe.dialogue(probe.key(0, 2)).await.unwrap().state(), None);
+    // The scope keys by the user alone.
+    assert_eq!(probe.dialogue(probe.key(None, Some(1)).unwrap()).await.unwrap().state(), Some(Step::Age));
+    assert_eq!(probe.dialogue(probe.key(None, Some(2)).unwrap()).await.unwrap().state(), None);
 }
 
 #[tokio::test]
@@ -110,8 +110,8 @@ async fn the_chat_scope_shares_one_state_between_the_members() {
 
     assert_eq!(recorder.sent_texts(group.id()), ["Name?", "Age?"]);
     assert!(recorder.sent_texts(1).is_empty());
-    // The scope keys by the chat alone, so `0` stands for the user.
-    assert_eq!(probe.dialogue(probe.key(group.id(), 0)).await.unwrap().state(), Some(Step::Age));
+    // The scope keys by the chat alone.
+    assert_eq!(probe.dialogue(probe.key(Some(group.id()), None).unwrap()).await.unwrap().state(), Some(Step::Age));
 }
 
 #[tokio::test]
@@ -149,8 +149,11 @@ async fn the_topic_scope_keeps_a_plain_message_out_of_a_topics_conversation() {
     soon(recorder.feed(in_topic(10, "Ann"))).await;
 
     assert_eq!(recorder.sent_texts(forum.id()), ["Name?", "Age?"]);
-    assert_eq!(probe.dialogue(probe.key(forum.id(), 1).thread(Some(10))).await.unwrap().state(), Some(Step::Age));
-    assert_eq!(probe.dialogue(probe.key(forum.id(), 1)).await.unwrap().state(), None);
+    assert_eq!(
+        probe.dialogue(probe.key(Some(forum.id()), Some(1)).unwrap().thread(Some(10))).await.unwrap().state(),
+        Some(Step::Age)
+    );
+    assert_eq!(probe.dialogue(probe.key(Some(forum.id()), Some(1)).unwrap()).await.unwrap().state(), None);
 }
 
 #[tokio::test]
@@ -172,10 +175,10 @@ async fn the_chat_topic_scope_shares_a_topic_between_the_members() {
     soon(recorder.feed(in_topic(2, 20, "Bob"))).await;
 
     assert_eq!(recorder.sent_texts(forum.id()), ["Name?", "Age?", "Name?", "Age?"]);
-    let ten = probe.dialogue(probe.key(forum.id(), 0).thread(Some(10))).await.unwrap().state();
-    let twenty = probe.dialogue(probe.key(forum.id(), 0).thread(Some(20))).await.unwrap().state();
+    let ten = probe.dialogue(probe.key(Some(forum.id()), None).unwrap().thread(Some(10))).await.unwrap().state();
+    let twenty = probe.dialogue(probe.key(Some(forum.id()), None).unwrap().thread(Some(20))).await.unwrap().state();
     assert_eq!((ten, twenty), (Some(Step::Age), Some(Step::Age)));
-    assert_eq!(probe.dialogue(probe.key(forum.id(), 0)).await.unwrap().state(), None);
+    assert_eq!(probe.dialogue(probe.key(Some(forum.id()), None).unwrap()).await.unwrap().state(), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -200,7 +203,7 @@ async fn updates_for_one_chat_scope_conversation_run_one_at_a_time() {
         recorder.dispatch(TestMessage::in_chat(group.clone(), TestUser::new(user), "tick")).await;
     }
     soon(recorder.settle()).await;
-    assert_eq!(probe.dialogue(probe.key(group.id(), 0)).await.unwrap().state(), Some(10));
+    assert_eq!(probe.dialogue(probe.key(Some(group.id()), None).unwrap()).await.unwrap().state(), Some(10));
 }
 
 #[tokio::test]
@@ -421,7 +424,7 @@ async fn a_press_no_step_takes_goes_on_to_the_later_route() {
     assert_eq!(answers(&recorder), [Some("later".to_owned())]);
 
     // With the state in place the same press is the step's.
-    probe.dialogue(probe.key(42, 42)).await.unwrap().set(Step::Name).await.unwrap();
+    probe.dialogue(probe.key(Some(42), Some(42)).unwrap()).await.unwrap().set(Step::Name).await.unwrap();
     soon(recorder.feed(TestCallbackQuery::new(42, 42, 1, "ok"))).await;
     assert_eq!(answers(&recorder), [Some("later".to_owned()), Some("dialogue".to_owned())]);
 }
@@ -738,8 +741,20 @@ async fn a_state_that_timed_out_starts_over_without_touching_other_conversations
     let probe = flow.clone();
     client.include_router(flow.into_router());
 
-    probe.dialogue(probe.key(42, 42)).await.unwrap().set_for(Step::Age, Duration::ZERO).await.unwrap();
-    probe.dialogue(probe.key(43, 43)).await.unwrap().set_for(Step::Age, Duration::from_secs(600)).await.unwrap();
+    probe
+        .dialogue(probe.key(Some(42), Some(42)).unwrap())
+        .await
+        .unwrap()
+        .set_for(Step::Age, Duration::ZERO)
+        .await
+        .unwrap();
+    probe
+        .dialogue(probe.key(Some(43), Some(43)).unwrap())
+        .await
+        .unwrap()
+        .set_for(Step::Age, Duration::from_secs(600))
+        .await
+        .unwrap();
 
     soon(recorder.feed(TestMessage::private(42, "hi"))).await;
     // The expired state reads as none, so the starting step runs again.
@@ -755,7 +770,7 @@ async fn a_state_that_timed_out_starts_over_without_touching_other_conversations
 #[tokio::test]
 async fn updating_without_a_state_does_nothing_and_a_set_one_is_saved() {
     let flow = DialogueRouter::new("update", DialogueMemoryStorage::<Step>::new());
-    let handle = flow.dialogue(flow.key(7, 7)).await.unwrap();
+    let handle = flow.dialogue(flow.key(Some(7), Some(7)).unwrap()).await.unwrap();
     assert!(!handle.update(|state| *state = Step::Age).await.unwrap(), "an update with no state reported a change");
     assert_eq!(handle.state(), None);
     assert!(!handle.is_active());
@@ -765,13 +780,13 @@ async fn updating_without_a_state_does_nothing_and_a_set_one_is_saved() {
     assert!(handle.update(|state| *state = Step::Age).await.unwrap(), "a set state could not be updated");
     assert_eq!(handle.state(), Some(Step::Age));
     // "saves it": a handle made afresh reads what the update wrote.
-    assert_eq!(flow.dialogue(flow.key(7, 7)).await.unwrap().state(), Some(Step::Age));
+    assert_eq!(flow.dialogue(flow.key(Some(7), Some(7)).unwrap()).await.unwrap().state(), Some(Step::Age));
 }
 
 #[tokio::test]
 async fn clones_of_a_dialogue_share_the_state_they_change() {
     let flow = DialogueRouter::new("clones", DialogueMemoryStorage::<Step>::new());
-    let first = flow.dialogue(flow.key(42, 42)).await.unwrap();
+    let first = flow.dialogue(flow.key(Some(42), Some(42)).unwrap()).await.unwrap();
     let second = first.clone();
 
     first.set(Step::Name).await.unwrap();

@@ -64,7 +64,8 @@ async fn say(recorder: &CallRecorder, chat: &TestChat, user: i64, text: &str) {
 }
 
 async fn state_of(flow: &DialogueRouter<Signup>, chat_id: i64, user_id: i64) -> Result<Option<Signup>> {
-    Ok(flow.dialogue(flow.key(chat_id, user_id)).await?.state())
+    let key = flow.key(Some(chat_id), Some(user_id)).expect("the default scope keys by chat and user");
+    Ok(flow.dialogue(key).await?.state())
 }
 
 #[tokio::test]
@@ -220,7 +221,7 @@ async fn one_users_quick_messages_run_one_at_a_time() {
         recorder.dispatch(TestMessage::private(42, "tick")).await;
     }
     soon(recorder.settle()).await;
-    assert_eq!(probe.dialogue(probe.key(42, 42)).await.unwrap().state(), Some(20));
+    assert_eq!(probe.dialogue(probe.key(Some(42), Some(42)).unwrap()).await.unwrap().state(), Some(20));
 }
 
 #[tokio::test]
