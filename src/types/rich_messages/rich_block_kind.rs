@@ -785,6 +785,29 @@ mod tests {
         assert!(matches!(blocks[0].kind(), K::Paragraph(t) if t.text() == "q"));
         assert_eq!(credit.map(|c| c.text()), Some("me".into()));
 
+        let para = |text| B::PageBlockParagraph(Box::new(types::PageBlockParagraph { text: plain(text) }));
+        let quote = types::PageBlockBlockquoteBlocks {
+            collapsed: true,
+            blocks: vec![para("a"), para("b")],
+            caption: plain("me"),
+        };
+        let K::ExpandableBlockQuote { blocks, credit } = block(B::PageBlockBlockquoteBlocks(Box::new(quote))).kind()
+        else {
+            panic!("not an expandable quote")
+        };
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[1].kind(), K::Paragraph(t) if t.text() == "b"));
+        assert_eq!(credit.map(|c| c.text()), Some("me".into()));
+
+        // A plain text quote that stays collapsed is read as one paragraph block.
+        let quote =
+            types::PageBlockBlockquote { collapsed: true, text: plain("q"), caption: base::RichText::TextEmpty };
+        let K::ExpandableBlockQuote { blocks, credit } = block(B::PageBlockBlockquote(Box::new(quote))).kind() else {
+            panic!("not an expandable quote")
+        };
+        assert!(matches!(blocks[0].kind(), K::Paragraph(t) if t.text() == "q"));
+        assert_eq!(credit, None);
+
         let collage = types::PageBlockCollage { items: vec![], caption: caption("pics", "cam") };
         let K::Collage { caption, .. } = block(B::PageBlockCollage(Box::new(collage))).kind() else {
             panic!("not a collage")
