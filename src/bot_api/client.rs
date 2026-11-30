@@ -59,6 +59,23 @@ pub struct BotApiBuilder {
     timeout: Duration,
 }
 
+// The URLs hold the token, so none of them is printed, or anything built from them.
+impl fmt::Debug for BotApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BotApi").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for BotApiBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BotApiBuilder")
+            .field("token", &"<redacted>")
+            .field("url", &self.url)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
 impl BotApi {
     /// A bot with this token from @BotFather, on `api.telegram.org`.
     pub fn new(token: impl Into<String>) -> Result<BotApi> {
@@ -417,5 +434,17 @@ mod tests {
         let mut file = api(&url, Duration::from_millis(150)).fetch("f").await.unwrap();
         let error = file.read_into(&mut Vec::new()).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
+    }
+
+    #[test]
+    fn debug_hides_the_token() {
+        let built = format!("{:?}", BotApi::new("123:secret").unwrap());
+        assert!(built.contains("BotApi"), "{built}");
+        assert!(!built.contains("secret") && !built.contains("123:"), "{built}");
+
+        let builder = format!("{:?}", BotApi::builder("123:secret"));
+        assert!(builder.contains("BotApiBuilder"), "{builder}");
+        assert!(builder.contains("<redacted>"), "{builder}");
+        assert!(!builder.contains("secret") && !builder.contains("123:"), "{builder}");
     }
 }
