@@ -495,6 +495,7 @@ async fn the_gift_shop_lists_prices_limits_and_colors() {
                 "publisher_chat": { "id": CHANNEL, "type": "channel", "title": "Shop" },
             },
             { "id": "5", "sticker": sticker(), "star_count": 10, "total_count": 10, "remaining_count": 0 },
+            { "id": "6", "sticker": sticker(), "star_count": 10, "total_count": 10 },
         ],
     });
     let mut stub = stub_answering(vec![("getAvailableGifts", gifts)]).await;
@@ -502,7 +503,7 @@ async fn the_gift_shop_lists_prices_limits_and_colors() {
 
     let gifts = client.get_available_gifts().await.unwrap();
     assert_eq!(stub.next().await.method, "getAvailableGifts");
-    assert_eq!(gifts.len(), 2);
+    assert_eq!(gifts.len(), 3);
 
     let gift = &gifts[0];
     assert_eq!(gift.id, 5_170_233_102_089_322_756);
@@ -521,6 +522,11 @@ async fn the_gift_shop_lists_prices_limits_and_colors() {
     assert!(sold_out.is_limited && sold_out.is_sold_out);
     assert_eq!(sold_out.remaining_count, Some(0));
     assert_eq!(sold_out.upgrade_star_count, None);
+
+    // Either count alone still marks the gift limited (tools/botapi/spec.json, Gift.total_count).
+    let one_count = &gifts[2];
+    assert!(one_count.is_limited);
+    assert_eq!(one_count.total_count, Some(10));
 }
 
 #[tokio::test]
