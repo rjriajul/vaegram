@@ -30,6 +30,15 @@ impl Client {
     /// Posts a story to a chat and returns the new [`Story`].
     ///
     /// Awaiting it uploads the media first, then publishes the story.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     media: vaegram::types::InputStoryContent<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.send_story("me", media).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_story<'a>(&'a self, chat_id: impl Into<PeerRef>, media: InputStoryContent<'a>) -> SendStory<'a> {
         SendStory {
             client: self,

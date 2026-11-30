@@ -17,6 +17,14 @@ pub struct GetStoryViewers<'a> {
 
 impl Client {
     /// Lists the people who viewed a story you posted, fetched on demand with [`GetStoryViewers::next`].
+    ///
+    /// Awaiting the pager collects every viewer into a `Vec<StoryViewer>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_story_viewers("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_story_viewers(&self, chat_id: impl Into<PeerRef>, story_id: i32) -> GetStoryViewers<'_> {
         GetStoryViewers { client: self, chat_id: chat_id.into(), story_id, pages: OffsetPages::new(100) }
     }

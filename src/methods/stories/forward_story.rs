@@ -17,6 +17,12 @@ pub struct ForwardStory<'a> {
 impl Client {
     /// Sends a story from `from_chat_id` to `chat_id` as a message and returns the sent [`Message`]. Only public
     /// stories can be forwarded: Telegram answers any other with `STORY_PUBLIC_MISSING`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.forward_story("me", -1001234567890, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn forward_story(
         &self,
         chat_id: impl Into<PeerRef>,

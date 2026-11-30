@@ -29,6 +29,12 @@ impl Client {
     /// Awaiting it fetches the story from `from_chat_id`, reposts its photo or document and returns the new
     /// [`Story`]. Stories with any other media fail with `Unexpected`. The original caption is kept unless
     /// [`caption`](CopyStory::caption) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.copy_story("me", -1001234567890, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn copy_story(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -15,6 +15,15 @@ pub struct EditStoryPrivacy<'a> {
 
 impl Client {
     /// Changes who can see a story and returns the edited [`Story`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     privacy: vaegram::enums::StoriesPrivacyRules,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.edit_story_privacy("me", 10, privacy).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_story_privacy(
         &self,
         chat_id: impl Into<PeerRef>,
