@@ -18,6 +18,15 @@ impl Client {
     ///
     /// [`language_code`](DeleteBotPreviewMedia::language_code) deletes from one language's previews instead. Fails
     /// with `Error::InvalidArgument` if `previews` is empty or one of them holds no media.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     previews: &[vaegram::types::BotPreviewMedia],
+    /// # ) -> vaegram::Result<()> {
+    /// client.delete_bot_preview_media(123456789, previews).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_bot_preview_media<'a>(
         &'a self,
         bot_id: impl Into<PeerRef>,

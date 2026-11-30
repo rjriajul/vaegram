@@ -16,6 +16,12 @@ impl Client {
     ///
     /// The answer reaches only the asking widget and does not change its data. To change widget data, use
     /// [`Client::edit_message_widget_data`] or [`Client::edit_shared_widget_data`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.answer_widget_query(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn answer_widget_query(&self, query_id: i64) -> AnswerWidgetQuery<'_> {
         AnswerWidgetQuery { client: self, query_id, data: None }
     }

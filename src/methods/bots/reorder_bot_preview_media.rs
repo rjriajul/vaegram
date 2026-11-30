@@ -19,6 +19,15 @@ impl Client {
     ///
     /// [`language_code`](ReorderBotPreviewMedia::language_code) reorders one language's previews instead. Fails with
     /// `Error::InvalidArgument` if `order` is empty or a preview has no usable media.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     order: &[vaegram::types::BotPreviewMedia],
+    /// # ) -> vaegram::Result<()> {
+    /// client.reorder_bot_preview_media(123456789, order).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn reorder_bot_preview_media<'a>(
         &'a self,
         bot_id: impl Into<PeerRef>,

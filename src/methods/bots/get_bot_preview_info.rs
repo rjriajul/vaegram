@@ -17,6 +17,12 @@ impl Client {
     ///
     /// [`language_code`](GetBotPreviewInfo::language_code) returns one language's previews instead. For a bot you
     /// don't own, Telegram returns only the previews for the current account's language and no `lang_codes`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_preview_info(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_bot_preview_info(&self, bot_id: impl Into<PeerRef>) -> GetBotPreviewInfo<'_> {
         GetBotPreviewInfo { client: self, bot_id: bot_id.into(), language_code: String::new() }
     }

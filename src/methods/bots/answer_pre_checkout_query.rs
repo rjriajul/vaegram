@@ -13,6 +13,12 @@ pub struct AnswerPreCheckoutQuery<'a> {
 
 impl Client {
     /// Answers a pre-checkout query. The checkout is approved unless [`error`](AnswerPreCheckoutQuery::error) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.answer_pre_checkout_query(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn answer_pre_checkout_query(&self, query_id: i64) -> AnswerPreCheckoutQuery<'_> {
         AnswerPreCheckoutQuery { client: self, query_id, error: None }
     }

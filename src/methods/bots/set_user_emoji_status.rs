@@ -17,6 +17,12 @@ impl Client {
     /// Sets the emoji status of a user who allowed the bot to change it.
     ///
     /// Without [`custom_emoji_id`](SetUserEmojiStatus::custom_emoji_id) it clears the status.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_user_emoji_status(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_user_emoji_status(&self, user_id: impl Into<PeerRef>) -> SetUserEmojiStatus<'_> {
         SetUserEmojiStatus { client: self, user_id: user_id.into(), custom_emoji_id: None, until: None }
     }

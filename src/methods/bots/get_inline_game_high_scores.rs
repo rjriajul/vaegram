@@ -5,6 +5,15 @@ use crate::types::{GameHighScore, InlineMessageId, PeerRef};
 
 impl Client {
     /// Returns the top scores of an inline-mode game, plus `user_id` and their neighbours.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.get_inline_game_high_scores(inline_message_id, 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_inline_game_high_scores(
         &self,
         inline_message_id: InlineMessageId,

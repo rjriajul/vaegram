@@ -18,6 +18,12 @@ impl Client {
     ///
     /// Set either [`shipping_options`](AnswerShippingQuery::shipping_options) or
     /// [`error`](AnswerShippingQuery::error).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.answer_shipping_query(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn answer_shipping_query(&self, query_id: i64) -> AnswerShippingQuery<'_> {
         AnswerShippingQuery { client: self, query_id, shipping_options: None, error: None }
     }

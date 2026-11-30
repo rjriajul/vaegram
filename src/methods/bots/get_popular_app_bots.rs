@@ -14,6 +14,14 @@ pub struct GetPopularAppBots<'a> {
 
 impl Client {
     /// Lists bots with a Mini App, most popular first. Fetches pages of 100 from Telegram as needed.
+    ///
+    /// Awaiting the pager collects every bot into a `Vec<User>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_popular_app_bots().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_popular_app_bots(&self) -> GetPopularAppBots<'_> {
         GetPopularAppBots { client: self, pages: OffsetPages::new(100) }
     }

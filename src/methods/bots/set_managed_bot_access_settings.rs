@@ -26,6 +26,12 @@ impl Client {
     /// [`restrict_to`](SetManagedBotAccessSettings::restrict_to) and
     /// [`restrict_to_owner`](SetManagedBotAccessSettings::restrict_to_owner); the last one called wins. Awaiting the
     /// request with none of them fails with `Error::InvalidArgument` before anything is sent.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_managed_bot_access_settings(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_managed_bot_access_settings(&self, bot_id: impl Into<PeerRef>) -> SetManagedBotAccessSettings<'_> {
         SetManagedBotAccessSettings { client: self, bot_id: bot_id.into(), access: None }
     }

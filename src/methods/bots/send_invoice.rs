@@ -16,6 +16,17 @@ impl Client {
     /// Sends an invoice.
     ///
     /// A custom inline keyboard must start with a Pay button.
+    ///
+    /// Awaiting the request returns the sent `Message`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     invoice: vaegram::types::InputInvoice,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.send_invoice("me", invoice).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_invoice(&self, chat_id: impl Into<PeerRef>, invoice: InputInvoice) -> SendInvoice<'_> {
         SendInvoice { client: self, chat_id: chat_id.into(), invoice, options: SendOptions::default() }
     }

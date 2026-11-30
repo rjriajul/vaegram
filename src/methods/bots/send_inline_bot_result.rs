@@ -28,6 +28,14 @@ impl Client {
     /// Sends a result picked from [`get_inline_bot_results`](Client::get_inline_bot_results) to a chat.
     ///
     /// `query_id` comes from those results and `result_id` from the picked entry.
+    ///
+    /// Awaiting the request returns the sent `Message`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_inline_bot_result("me", 1234567890, "result_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_inline_bot_result(
         &self,
         chat_id: impl Into<PeerRef>,

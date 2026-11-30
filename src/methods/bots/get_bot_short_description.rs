@@ -13,6 +13,12 @@ impl Client {
     /// Returns this bot's default short description, the one users of a language without its own see.
     ///
     /// [`language_code`](GetBotShortDescription::language_code) returns the one for a language instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_short_description().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_bot_short_description(&self) -> GetBotShortDescription<'_> {
         GetBotShortDescription { client: self, language_code: String::new() }
     }
