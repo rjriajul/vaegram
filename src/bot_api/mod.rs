@@ -23,7 +23,7 @@ pub(crate) mod webhook;
 
 pub(crate) use bridge::Transport;
 pub use bridge::Unsupported;
-pub use client::{BotApi, BotApiBuilder, ChatMigrated};
+pub use client::{BotApi, BotApiBuilder};
 pub use input_file::InputFile;
 pub(crate) use media::carried_reply;
 pub(crate) use polling::poll;

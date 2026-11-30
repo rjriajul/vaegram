@@ -7,8 +7,7 @@ use std::time::Duration;
 use vaegram::enums::ChatAction;
 use vaegram::filters;
 use vaegram::handlers::{
-    CallbackAnswer, Dep, FromContext, MissingDependency, Next, Router, UpdateContext, UpdateKind,
-    answer_callback_queries, chat_action,
+    CallbackAnswer, Dep, FromContext, Next, Router, UpdateContext, UpdateKind, answer_callback_queries, chat_action,
 };
 use vaegram::test::{CallKind, CallRecorder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::types::{CallbackQuery, Message};
@@ -295,7 +294,10 @@ async fn a_missing_value_is_an_error_not_a_panic() {
     let log = Log::default();
     let seen = log.clone();
     client.on_error(move |e| {
-        let missing = e.error.downcast_ref::<MissingDependency>().map(|m| m.type_name.ends_with("NeverProvided"));
+        let missing = match e.error {
+            Error::MissingDependency(m) => Some(m.type_name.ends_with("NeverProvided")),
+            _ => None,
+        };
         push(&seen, format!("{missing:?}"));
         async {}
     });
