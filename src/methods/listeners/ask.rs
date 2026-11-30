@@ -37,7 +37,8 @@ impl Client {
 }
 
 impl<'a> Ask<'a> {
-    /// Sets any `send_message` option on the question, e.g. `.prompt(|q| q.reply_markup(keyboard))`.
+    /// Sets any `send_message` option on the question, e.g. `.prompt(|q| q.reply_markup(keyboard))`. Without it the
+    /// question is sent as passed to [`Client::ask`].
     pub fn prompt(mut self, f: impl FnOnce(SendMessage<'a>) -> SendMessage<'a>) -> Self {
         self.prompt = f(self.prompt);
         self
@@ -50,25 +51,29 @@ impl<'a> Ask<'a> {
         self
     }
 
-    /// Only answers from this user; call again to accept another user too.
+    /// Only answers from this user; call again to accept another user too. Without it an answer from any user
+    /// counts.
     pub fn user(mut self, user_id: impl Into<PeerRef>) -> Self {
         self.listen = self.listen.user(user_id);
         self
     }
 
     /// Only answers this filter passes; replaces an earlier filter.
+    /// Without it no filter is applied.
     pub fn filter(mut self, filter: Filter<Message>) -> Self {
         self.listen = self.listen.filter(filter);
         self
     }
 
-    /// How long to wait for the answer; the client's `listener_timeout`, 5 minutes unless set.
+    /// How long to wait for the answer.
+    /// The default is the client's `listener_timeout`, 5 minutes unless set.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.listen = self.listen.timeout(timeout);
         self
     }
 
     /// Waits for the answer for as long as it takes.
+    /// Without it the client's `listener_timeout` applies.
     pub fn no_timeout(mut self) -> Self {
         self.listen = self.listen.no_timeout();
         self
