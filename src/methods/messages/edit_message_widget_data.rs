@@ -22,12 +22,14 @@ impl Client {
     }
 }
 impl EditMessageWidgetData<'_> {
-    /// Sets public data; an empty string clears it. Omit to leave it unchanged.
+    /// Sets public data; an empty string clears it.
+    /// Omitted from the request unless called, which leaves the widget's public data unchanged.
     pub fn public_data(mut self, data: impl Into<String>) -> Self {
         self.public_data = Some(data.into());
         self
     }
-    /// Sets chat data; an empty string clears it. Omit to leave it unchanged.
+    /// Sets chat data; an empty string clears it.
+    /// Omitted from the request unless called, which leaves the widget's chat data unchanged.
     pub fn chat_data(mut self, data: impl Into<String>) -> Self {
         self.chat_data = Some(data.into());
         self

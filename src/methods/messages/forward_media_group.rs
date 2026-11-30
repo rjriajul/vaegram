@@ -44,12 +44,14 @@ impl Client {
 
 impl ForwardMediaGroup<'_> {
     /// Leaves out the "Forwarded from" header.
+    /// Off unless called.
     pub fn hide_sender_name(mut self) -> Self {
         self.hide_sender_name = true;
         self
     }
 
     /// Leaves out the captions of the forwarded media.
+    /// Off unless called.
     pub fn hide_captions(mut self) -> Self {
         self.hide_captions = true;
         self

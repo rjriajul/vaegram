@@ -48,18 +48,21 @@ impl<'a> ComposeTextWithAi<'a> {
 
 impl ComposeTextWithAi<'_> {
     /// Translates the text into this language.
+    /// The text is not translated unless this is called.
     pub fn to_language_code(mut self, language_code: impl Into<String>) -> Self {
         self.to_language_code = Some(language_code.into());
         self
     }
 
     /// Rewrites the text in this tone.
+    /// No tone is sent unless this is called.
     pub fn tone(mut self, tone: impl Into<String>) -> Self {
         self.tone = Some(tone.into());
         self
     }
 
     /// Adds emojis to the text.
+    /// Off unless called.
     pub fn add_emojis(mut self) -> Self {
         self.emojify = true;
         self

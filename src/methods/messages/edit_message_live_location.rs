@@ -52,37 +52,43 @@ impl Client {
 }
 
 impl EditMessageLiveLocation<'_> {
-    /// Radius of uncertainty of the location, in meters.
+    /// Radius of uncertainty of the location, in meters; 0-1500.
+    /// Omitted unless this is called.
     pub fn horizontal_accuracy(mut self, meters: i32) -> Self {
         self.horizontal_accuracy = Some(meters);
         self
     }
 
-    /// Direction of movement, in degrees.
+    /// Direction of movement, in degrees; 1-360.
+    /// Omitted unless this is called.
     pub fn heading(mut self, degrees: i32) -> Self {
         self.heading = Some(degrees);
         self
     }
 
-    /// Distance in meters at which members get an alert when another member comes within it.
+    /// Distance in meters at which members get an alert when another member comes within it; 1-100000.
+    /// Omitted unless this is called.
     pub fn proximity_alert_radius(mut self, meters: i32) -> Self {
         self.proximity_alert_radius = Some(meters);
         self
     }
 
     /// New live period in seconds.
+    /// Omitted unless this is called, so the current period stays unchanged.
     pub fn live_period(mut self, seconds: i32) -> Self {
         self.live_period = Some(seconds);
         self
     }
 
     /// Attaches an inline keyboard to the message.
+    /// No keyboard is attached unless this is called.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self
     }
 
     /// Edits on behalf of this business connection.
+    /// Without it the edit is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

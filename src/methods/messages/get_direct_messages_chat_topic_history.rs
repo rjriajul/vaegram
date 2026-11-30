@@ -34,31 +34,36 @@ impl Client {
 }
 
 impl GetDirectMessagesChatTopicHistory<'_> {
-    /// Stops after this many messages. The default reads the whole topic.
+    /// Stops after this many messages.
+    /// The default reads the whole topic.
     pub fn limit(mut self, limit: usize) -> Self {
         self.0 = self.0.limit(limit);
         self
     }
 
     /// Starts below this message id, so the walk skips it and anything newer.
+    /// Defaults to 0, which starts at the newest message.
     pub fn offset_id(mut self, message_id: i32) -> Self {
         self.0 = self.0.offset_id(message_id);
         self
     }
 
     /// Starts at messages older than this Unix time.
+    /// Defaults to 0, which starts at the newest message.
     pub fn offset_date(mut self, date: i32) -> Self {
         self.0 = self.0.offset_date(date);
         self
     }
 
-    /// Stops before messages with an id up to this one.
+    /// Only messages with an id of at least this one.
+    /// Defaults to 0, which applies no lower bound.
     pub fn min_id(mut self, message_id: i32) -> Self {
         self.0 = self.0.min_id(message_id);
         self
     }
 
-    /// Skips messages with an id from this one up.
+    /// Only messages with an id of at most this one.
+    /// Defaults to 0, which applies no upper bound.
     pub fn max_id(mut self, message_id: i32) -> Self {
         self.0 = self.0.max_id(message_id);
         self

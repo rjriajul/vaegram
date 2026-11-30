@@ -32,7 +32,8 @@ impl Client {
 }
 
 impl GetDiscussionReplies<'_> {
-    /// Stops after this many replies. The default reads them all.
+    /// Stops after this many replies.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

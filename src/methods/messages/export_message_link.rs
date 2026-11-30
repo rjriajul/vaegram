@@ -32,12 +32,14 @@ impl Client {
 
 impl ExportMessageLink<'_> {
     /// Links to the whole album instead of the single message.
+    /// Off unless called.
     pub fn grouped(mut self) -> Self {
         self.grouped = true;
         self
     }
 
     /// Links to the message within its comment thread.
+    /// Off unless called.
     pub fn thread(mut self) -> Self {
         self.thread = true;
         self

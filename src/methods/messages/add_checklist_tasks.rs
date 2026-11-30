@@ -32,7 +32,8 @@ impl Client {
 }
 
 impl AddChecklistTasks<'_> {
-    /// Ids must be new to the checklist and positive.
+    /// Adds a task with this id and text, appended in call order; ids must be new to the checklist and positive.
+    /// Without a `task` call the request has no tasks and awaiting it returns `Error::InvalidArgument`.
     pub fn task(mut self, id: i32, text: impl Into<Text>) -> Self {
         self.tasks.push((id, text.into()));
         self

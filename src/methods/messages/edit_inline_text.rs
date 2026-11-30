@@ -75,24 +75,28 @@ impl Client {
 
 impl EditInlineText<'_> {
     /// Attaches a reply markup to the edited message.
+    /// No reply markup is sent unless this is called.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self
     }
 
     /// Shows the caption above the media, or the link preview above the text.
+    /// Off unless called.
     pub fn show_caption_above_media(mut self) -> Self {
         self.show_caption_above_media = true;
         self
     }
 
-    /// Which link to preview, how, and whether to show it above the text. Replaces the client default.
+    /// Which link to preview, how, and whether to show it above the text.
+    /// Replaces the client default, which applies unless this is called.
     pub fn link_preview_options(mut self, options: LinkPreviewOptions) -> Self {
         self.link_preview_options = Some(options);
         self
     }
 
     /// Edits a message sent through a business connection.
+    /// Without it the edit is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self
