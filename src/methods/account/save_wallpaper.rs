@@ -6,6 +6,15 @@ use crate::types::ChatBackground;
 
 impl Client {
     /// Saves a wallpaper to the account's list.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     wallpaper: &vaegram::types::ChatBackground,
+    /// # ) -> vaegram::Result<()> {
+    /// client.save_wallpaper(wallpaper).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn save_wallpaper(&self, wallpaper: &ChatBackground) -> Result<()> {
         let (settings, wallpaper) = (wallpaper.write_settings(), wallpaper.write());
         accepted(self.invoke(&functions::account::SaveWallPaper { wallpaper, unsave: false, settings }).await?)

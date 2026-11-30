@@ -16,6 +16,15 @@ impl Client {
     /// Creates a theme from its settings and returns the new [`Theme`].
     ///
     /// Fails with `Error::InvalidArgument` when awaited with no settings.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     settings: Vec<vaegram::types::ThemeSettings>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.create_theme("Night Owls", settings).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_theme(
         &self,
         title: impl Into<String>,

@@ -15,6 +15,12 @@ pub struct ToggleNoPaidMessagesException<'a> {
 
 impl Client {
     /// Lets a user message you without paying, or takes the exception back with `require_payment`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.toggle_no_paid_messages_exception(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn toggle_no_paid_messages_exception(&self, user_id: impl Into<PeerRef>) -> ToggleNoPaidMessagesException<'_> {
         ToggleNoPaidMessagesException {
             client: self,
