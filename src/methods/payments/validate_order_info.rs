@@ -34,6 +34,7 @@ impl Client {
 
 impl ValidateOrderInfo<'_> {
     /// Remembers the details for the next order. [`get_saved_order_info`](Client::get_saved_order_info) reads them.
+    /// Off unless called.
     pub fn save(mut self) -> Self {
         self.save = true;
         self

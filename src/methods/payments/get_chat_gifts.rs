@@ -59,42 +59,49 @@ impl<'a> GetChatGifts<'a> {
     }
 
     /// Leaves out gifts that are hidden from the profile.
+    /// Off unless called.
     pub fn exclude_unsaved(mut self) -> Self {
         self.request.exclude_unsaved = true;
         self
     }
 
     /// Leaves out gifts that are shown on the profile.
+    /// Off unless called.
     pub fn exclude_saved(mut self) -> Self {
         self.request.exclude_saved = true;
         self
     }
 
     /// Leaves out gifts that have no limited supply.
+    /// Off unless called.
     pub fn exclude_unlimited(mut self) -> Self {
         self.request.exclude_unlimited = true;
         self
     }
 
     /// Leaves out limited gifts that can still be upgraded.
+    /// Off unless called.
     pub fn exclude_limited_upgradable(mut self) -> Self {
         self.request.exclude_upgradable = true;
         self
     }
 
     /// Leaves out limited gifts that can't be upgraded.
+    /// Off unless called.
     pub fn exclude_limited_non_upgradable(mut self) -> Self {
         self.request.exclude_unupgradable = true;
         self
     }
 
     /// Leaves out unique gifts, the ones that were already upgraded.
+    /// Off unless called.
     pub fn exclude_unique(mut self) -> Self {
         self.request.exclude_unique = true;
         self
     }
 
     /// Orders gifts by their value.
+    /// Off unless called.
     pub fn sort_by_price(mut self) -> Self {
         self.request.sort_by_value = true;
         self
@@ -114,13 +121,15 @@ impl<'a> GetChatGifts<'a> {
         self.pages.offset().map(String::as_str)
     }
 
-    /// Stops after this many gifts in total. The default reads the whole list.
+    /// Stops after this many gifts in total.
+    /// Without it the pager reads the whole list.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// Lists only the gifts in this collection.
+    /// Without it gifts from every collection are listed.
     pub fn collection(mut self, collection_id: i32) -> Self {
         self.request.collection_id = Some(collection_id);
         self

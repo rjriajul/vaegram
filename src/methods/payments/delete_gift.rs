@@ -28,6 +28,7 @@ impl Client {
 
 impl DeleteGift<'_> {
     /// Deletes the gift of the business account behind this connection.
+    /// Without it the request runs as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.connection_id = Some(id.into());
         self

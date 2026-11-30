@@ -48,24 +48,28 @@ impl Client {
 
 impl SearchGiftsForResale<'_> {
     /// Orders the results by price.
+    /// Off unless called.
     pub fn sort_by_price(mut self) -> Self {
         self.request.sort_by_price = true;
         self
     }
 
     /// Orders the results by gift number.
+    /// Off unless called.
     pub fn sort_by_number(mut self) -> Self {
         self.request.sort_by_num = true;
         self
     }
 
     /// Lists only gifts that can be bought with Stars.
+    /// Off unless called.
     pub fn stars_only(mut self) -> Self {
         self.request.stars_only = true;
         self
     }
 
     /// Lists only gifts with these models, symbols and backdrops.
+    /// Without it no attribute filter is applied.
     pub fn attributes(mut self, attributes: impl IntoIterator<Item = UpgradedGiftAttributeId>) -> Self {
         let attributes: Vec<_> = attributes.into_iter().map(UpgradedGiftAttributeId::write).collect();
         self.request.attributes = if attributes.is_empty() { None } else { Some(attributes) };
@@ -73,12 +77,14 @@ impl SearchGiftsForResale<'_> {
     }
 
     /// Lists only gifts that can be used for crafting.
+    /// Off unless called.
     pub fn for_crafting(mut self) -> Self {
         self.request.for_craft = true;
         self
     }
 
-    /// Stops after this many gifts in total. The default reads every match.
+    /// Stops after this many gifts in total.
+    /// Without it the pager reads every match.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

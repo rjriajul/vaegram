@@ -47,24 +47,28 @@ impl Client {
 
 impl GetStarTransactions<'_> {
     /// Lists the transactions of a channel or bot the account owns instead of its own.
+    /// Without it the account's own transactions are listed.
     pub fn chat(mut self, chat_id: impl Into<PeerRef>) -> Self {
         self.chat_id = Some(chat_id.into());
         self
     }
 
     /// Lists only transactions that brought Stars in.
+    /// Off unless called.
     pub fn inbound(mut self) -> Self {
         self.inbound = true;
         self
     }
 
     /// Lists only transactions that took Stars out.
+    /// Off unless called.
     pub fn outbound(mut self) -> Self {
         self.outbound = true;
         self
     }
 
     /// Lists the oldest transactions first.
+    /// Off unless called.
     pub fn ascending(mut self) -> Self {
         self.ascending = true;
         self
@@ -84,7 +88,8 @@ impl GetStarTransactions<'_> {
         self.pages.offset().map(String::as_str)
     }
 
-    /// Stops after this many transactions in total. The default reads the whole history.
+    /// Stops after this many transactions in total.
+    /// Without it the pager reads the whole history.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
