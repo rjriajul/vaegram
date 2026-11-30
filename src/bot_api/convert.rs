@@ -294,8 +294,8 @@ pub(crate) fn update(u: bot::Update, peers: &mut Peers) -> Option<base::Update> 
     None
 }
 
-/// A service message `m` reports: members added or removed, a pin, or a group's migration. `None` for a message
-/// that reports nothing, which is every other message.
+/// A service message `m` reports: members added or removed, a pin, a payment, a title change, or a group's
+/// migration. `None` for a message that reports nothing, which is every other message.
 fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::MessageService> {
     use base::MessageAction as A;
     let pinned = match &m.pinned_message {
@@ -315,6 +315,23 @@ fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::Message
         A::MessageActionChatDeleteUser(types::MessageActionChatDeleteUser { user_id: user.id })
     } else if pinned.is_some() {
         A::MessageActionPinMessage
+    } else if let Some(title) = &m.new_chat_title {
+        A::MessageActionChatEditTitle(Box::new(types::MessageActionChatEditTitle { title: title.clone() }))
+    } else if let Some(p) = &m.successful_payment {
+        A::MessageActionPaymentSentMe(Box::new(types::MessageActionPaymentSentMe {
+            recurring_init: p.is_first_recurring.unwrap_or(false),
+            recurring_used: p.is_recurring.unwrap_or(false) && !p.is_first_recurring.unwrap_or(false),
+            currency: p.currency.clone(),
+            total_amount: p.total_amount,
+            payload: p.invoice_payload.clone().into_bytes(),
+            info: p.order_info.as_ref().map(order_info),
+            shipping_option_id: p.shipping_option_id.clone(),
+            charge: base::PaymentCharge::PaymentCharge(Box::new(types::PaymentCharge {
+                id: p.telegram_payment_charge_id.clone(),
+                provider_charge_id: p.provider_payment_charge_id.clone(),
+            })),
+            subscription_until_date: p.subscription_expiration_date.map(int),
+        }))
     } else if let Some(to) = m.migrate_to_chat_id {
         A::MessageActionChatMigrateTo(types::MessageActionChatMigrateTo { channel_id: channel_id_of(to) })
     } else {

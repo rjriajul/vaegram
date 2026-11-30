@@ -774,6 +774,60 @@ async fn a_group_upgrade_reports_both_chat_ids() {
 }
 
 #[tokio::test]
+async fn successful_payment_and_title_changes_are_service_messages() {
+    let mut paid = service(85, private(7), user(7, "Ann"));
+    paid["successful_payment"] = json!({
+        "currency": "XTR",
+        "total_amount": 5,
+        "invoice_payload": "p",
+        "telegram_payment_charge_id": "t",
+        "provider_payment_charge_id": "pr",
+        "is_recurring": true,
+        "is_first_recurring": true,
+    });
+    let mut renamed = service(86, group(-42), user(8, "Admin"));
+    renamed["new_chat_title"] = json!("T");
+    let updates = vec![update(31, "message", paid), update(32, "message", renamed)];
+    let stub = Stub::start(updates).await;
+    let client = stub.client("bot_api_spec_updates").await;
+
+    let (paid_tx, mut paid_seen) = mpsc::unbounded_channel();
+    client.on_message(filters::successful_payment(), move |m| {
+        let paid_tx = paid_tx.clone();
+        async move {
+            let _ = paid_tx.send(m.service);
+            Ok::<_, Error>(())
+        }
+    });
+    let (title_tx, mut title_seen) = mpsc::unbounded_channel();
+    client.on_message(filters::new_chat_title(), move |m| {
+        let title_tx = title_tx.clone();
+        async move {
+            let _ = title_tx.send(m.service);
+            Ok::<_, Error>(())
+        }
+    });
+    let handle = run(&client);
+
+    let Some(ServiceAction::SuccessfulPayment(p)) = one(&mut paid_seen).await else {
+        panic!("a payment message did not reach the payment filter")
+    };
+    assert_eq!(
+        (
+            p.currency.as_str(),
+            p.total_amount,
+            p.invoice_payload.as_str(),
+            p.telegram_payment_charge_id.as_str(),
+            p.provider_payment_charge_id.as_str(),
+        ),
+        ("XTR", 5, "p", "t", "pr")
+    );
+    assert!(p.is_recurring && p.is_first_recurring);
+    assert!(matches!(one(&mut title_seen).await, Some(ServiceAction::NewChatTitle(title)) if title == "T"));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn a_deleted_business_update_names_its_messages() {
     let deleted = json!({
         "business_connection_id": "conn-1",
