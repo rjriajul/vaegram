@@ -7,6 +7,12 @@ impl Client {
     /// Links a discussion group to a channel.
     ///
     /// `None` unlinks the channel's discussion group.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_discussion_group("me", None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_chat_discussion_group(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -15,6 +15,15 @@ pub struct SetChatWallpaper<'a> {
 
 impl Client {
     /// Sets the wallpaper of a chat from a [`ChatBackground`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     wallpaper: &vaegram::types::ChatBackground,
+    /// # ) -> vaegram::Result<()> {
+    /// client.set_chat_wallpaper("me", wallpaper).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_chat_wallpaper(&self, chat_id: impl Into<PeerRef>, wallpaper: &ChatBackground) -> SetChatWallpaper<'_> {
         let (settings, wallpaper) = (wallpaper.write_settings(), wallpaper.write());
         SetChatWallpaper { client: self, chat_id: chat_id.into(), wallpaper, settings, for_both: false }

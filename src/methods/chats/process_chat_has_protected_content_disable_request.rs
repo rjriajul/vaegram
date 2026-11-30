@@ -6,6 +6,12 @@ use crate::types::{Message, PeerRef};
 impl Client {
     /// Answers the request in `request_message_id` to turn off a chat's protected content: approving turns the
     /// protection off, rejecting keeps it on. Returns the service message Telegram posts, when it posts one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.process_chat_has_protected_content_disable_request("me", 10, true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn process_chat_has_protected_content_disable_request(
         &self,
         chat_id: impl Into<PeerRef>,

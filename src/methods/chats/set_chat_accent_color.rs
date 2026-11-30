@@ -18,6 +18,12 @@ impl Client {
     ///
     /// `None` resets the color.
     /// [`background_custom_emoji_id`](SetChatAccentColor::background_custom_emoji_id) adds an emoji pattern.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_accent_color("me", None).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_chat_accent_color(
         &self,
         chat_id: impl Into<PeerRef>,

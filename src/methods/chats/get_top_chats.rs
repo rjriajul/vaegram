@@ -10,6 +10,15 @@ impl Client {
     /// Returns the chats you use most in a category, best rated first.
     ///
     /// Fails with `Error::InvalidArgument` if `limit` is 0. The result is empty if you turned off chat suggestions.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     category: vaegram::enums::TopChatCategory,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.get_top_chats(category, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_top_chats(&self, category: TopChatCategory, limit: usize) -> Result<Vec<Chat>> {
         use TopChatCategory as C;
         if limit == 0 {

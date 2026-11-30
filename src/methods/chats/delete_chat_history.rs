@@ -18,6 +18,12 @@ impl Client {
     /// Deletes the message history of a chat.
     ///
     /// Without options it deletes every message, only for you.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_chat_history("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_chat_history(&self, chat_id: impl Into<PeerRef>) -> DeleteChatHistory<'_> {
         DeleteChatHistory { client: self, chat_id: chat_id.into(), max_id: 0, revoke: false, just_clear: false }
     }

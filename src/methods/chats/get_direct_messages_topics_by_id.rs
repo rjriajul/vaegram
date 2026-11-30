@@ -5,7 +5,17 @@ use crate::raw::{base, functions};
 use crate::types::{DirectMessagesChatTopic, PeerRef};
 
 impl Client {
+    /// Returns the topics of a direct messages chat, picked by the user ids writing to it.
+    ///
     /// `chat_id` is the direct messages chat, not its channel; `topic_ids` are the users writing to it.
+    ///
+    /// Returns the topics as a `Vec<DirectMessagesChatTopic>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_direct_messages_topics_by_id("me", &[1234567890]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_direct_messages_topics_by_id(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -19,6 +19,14 @@ pub struct GetForumTopics<'a> {
 
 impl Client {
     /// Starts reading the topics of a forum supergroup.
+    ///
+    /// Awaiting the pager collects every topic into a `Vec<ForumTopic>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_forum_topics("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_forum_topics(&self, chat_id: impl Into<PeerRef>) -> GetForumTopics<'_> {
         GetForumTopics {
             client: self,

@@ -17,6 +17,12 @@ impl Client {
     ///
     /// The name doesn't link to the author's profile unless [`profiles`](ToggleSignatures::profiles) is set.
     /// Awaiting the request returns `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_signatures("me", true).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn toggle_signatures(&self, chat_id: impl Into<PeerRef>, enabled: bool) -> ToggleSignatures<'_> {
         ToggleSignatures { client: self, chat_id: chat_id.into(), enabled, profiles: false }
     }

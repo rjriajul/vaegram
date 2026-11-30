@@ -9,6 +9,12 @@ impl Client {
     ///
     /// Keeps the administrator's current rights. Fails with `Error::InvalidArgument` if the user is not an
     /// administrator.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_administrator_custom_title("me", 123456789, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_chat_administrator_custom_title(
         &self,
         chat_id: impl Into<PeerRef>,

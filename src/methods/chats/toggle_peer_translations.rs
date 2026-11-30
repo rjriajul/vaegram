@@ -8,6 +8,12 @@ impl Client {
     /// Turns the translation offer of one chat on or off for this account.
     ///
     /// With `enabled` set to `false`, Telegram stops offering to translate the chat's messages.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_peer_translations("me", true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn toggle_peer_translations(&self, chat_id: impl Into<PeerRef>, enabled: bool) -> Result<()> {
         let peer = self.resolve_peer(chat_id).await?;
         accepted(self.invoke(&functions::messages::TogglePeerTranslations { disabled: !enabled, peer }).await?)

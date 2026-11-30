@@ -14,6 +14,12 @@ impl Client {
     /// Gives your name the colors of an upgraded gift you own.
     ///
     /// Without Premium, Telegram refuses it with `PREMIUM_ACCOUNT_REQUIRED`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_upgraded_gift_colors(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_upgraded_gift_colors(&self, upgraded_gift_colors_id: i64) -> SetUpgradedGiftColors<'_> {
         SetUpgradedGiftColors { client: self, upgraded_gift_colors_id, for_profile: false }
     }

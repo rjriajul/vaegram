@@ -18,6 +18,14 @@ pub struct GetDialogs<'a> {
 
 impl Client {
     /// Starts reading your dialogs from the main chat list.
+    ///
+    /// Awaiting the pager collects every dialog into a `Vec<Dialog>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_dialogs().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_dialogs(&self) -> GetDialogs<'_> {
         GetDialogs { client: self, folder_id: None, total: None, pages: DialogPages::new() }
     }

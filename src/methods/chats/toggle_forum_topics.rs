@@ -18,6 +18,12 @@ impl Client {
     ///
     /// Topics show as a plain list unless [`tabs`](ToggleForumTopics::tabs) or
     /// [`sidebar`](ToggleForumTopics::sidebar) is set. Awaiting the request returns `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_forum_topics("me", true).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn toggle_forum_topics(&self, chat_id: impl Into<PeerRef>, enabled: bool) -> ToggleForumTopics<'_> {
         ToggleForumTopics { client: self, chat_id: chat_id.into(), enabled, tabs: false, sidebar: false }
     }

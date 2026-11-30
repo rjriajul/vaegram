@@ -15,6 +15,12 @@ impl Client {
     /// Returns the owner and administrators of a chat.
     ///
     /// Bot administrators are left out unless [`return_bots`](GetChatAdministrators::return_bots) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_administrators("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_administrators(&self, chat_id: impl Into<PeerRef>) -> GetChatAdministrators<'_> {
         GetChatAdministrators { client: self, chat_id: chat_id.into(), return_bots: false }
     }

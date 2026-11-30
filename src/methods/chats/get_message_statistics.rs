@@ -5,6 +5,12 @@ use crate::types::{MessageStatistics, PeerRef};
 
 impl Client {
     /// Returns the view and reaction graphs of a channel message.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_message_statistics("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_message_statistics(
         &self,
         chat_id: impl Into<PeerRef>,
