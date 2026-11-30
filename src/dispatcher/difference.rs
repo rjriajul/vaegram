@@ -4,7 +4,7 @@ use super::Dispatcher;
 use super::entities::Entities;
 use super::tracker::{Key, channel_of, counter_of};
 use crate::enums::SkipReason;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
 use crate::utils::get_channel_id;
 
@@ -91,6 +91,7 @@ impl Dispatcher {
                 qts: t.state.qts,
                 qts_limit: None,
             };
+            let asked = (request.pts, request.qts, request.date);
             // Straight to the session, not Client::invoke: a FLOOD_WAIT slept here would stop update intake, so it
             // goes to Tracker::recover, which retries after the wait while updates keep flowing.
             let reply = self.client.session().invoke(&request).await?;
@@ -146,6 +147,12 @@ impl Dispatcher {
             t.set_state(&state);
             if done {
                 return Ok(());
+            }
+            // The spec bounds pagination only by the final page, so a slice that leaves the state where the request
+            // began would be asked for again for ever. `Tracker::recover` gives the gap up on this error and
+            // delivers what it holds, instead of retrying a page that would repeat.
+            if (t.state.pts, t.state.qts, t.state.date) == asked {
+                return Err(Error::Unexpected("updates.getDifference repeated a page without moving its state"));
             }
         }
     }
@@ -226,6 +233,12 @@ impl Dispatcher {
                 }
                 base::updates::ChannelDifference::ChannelDifference(d) => {
                     let d = *d;
+                    // A non-final page that leaves the pts where the request began would be asked for for ever.
+                    if !d.r#final && d.pts == pts {
+                        return Err(Error::Unexpected(
+                            "updates.getChannelDifference repeated a page without moving pts",
+                        ));
+                    }
                     let entities = Arc::new(Entities::new(&self.client, d.users, d.chats));
                     self.client.0.caches.store_topics(d.topics.into_iter().flatten(), &entities);
                     for message in d.new_messages.into_iter().filter(keep) {
