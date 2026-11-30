@@ -518,6 +518,7 @@ async fn wait_either_returns_what_came_first() {
                 let reply = match conv.wait_either(filters::text(), filters::data("b")).await? {
                     Answer::Message(m) => format!("typed {}", m.text()),
                     Answer::CallbackQuery(q) => format!("pressed {}", q.data),
+                    other => panic!("unexpected answer: {other:?}"),
                 };
                 msg.reply(reply).await?;
             }
