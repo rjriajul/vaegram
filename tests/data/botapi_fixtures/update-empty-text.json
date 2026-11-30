@@ -1,0 +1,21 @@
+{
+  "update_id": 900000003,
+  "message": {
+    "message_id": 1003,
+    "from": {
+      "id": 111000003,
+      "is_bot": false,
+      "first_name": "Eli",
+      "username": "eli_t",
+      "language_code": "en"
+    },
+    "chat": {
+      "id": 111000003,
+      "type": "private",
+      "first_name": "Eli",
+      "username": "eli_t"
+    },
+    "date": 1790000020,
+    "text": ""
+  }
+}

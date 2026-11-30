@@ -1,0 +1,24 @@
+{
+  "update_id": 900000010,
+  "widget_query": {
+    "id": "8123456789012345678",
+    "from": {
+      "id": 111000010,
+      "is_bot": false,
+      "first_name": "Alice",
+      "language_code": "en"
+    },
+    "chat": {
+      "id": 111000010,
+      "type": "private",
+      "first_name": "Alice"
+    },
+    "message_id": 4242,
+    "chat_instance": "901234567890123456",
+    "type": {
+      "type": "data"
+    },
+    "data": "refresh",
+    "widget_id": "7770011223344556677"
+  }
+}

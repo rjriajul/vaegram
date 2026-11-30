@@ -1,0 +1,28 @@
+{
+  "update_id": 900000009,
+  "message": {
+    "message_id": 0,
+    "ephemeral_message_id": 31,
+    "from": {
+      "id": 111000009,
+      "is_bot": false,
+      "first_name": "Jun",
+      "username": "jun_t",
+      "language_code": "en"
+    },
+    "chat": {
+      "id": -1001234567890,
+      "type": "supergroup",
+      "title": "Test Group"
+    },
+    "date": 1790000070,
+    "text": "/whisper@zavian_test_bot hi",
+    "entities": [
+      {
+        "offset": 0,
+        "length": 24,
+        "type": "bot_command"
+      }
+    ]
+  }
+}

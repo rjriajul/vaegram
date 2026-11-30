@@ -1,0 +1,48 @@
+{
+  "update_id": 900000006,
+  "callback_query": {
+    "id": "4382901234567890123",
+    "from": {
+      "id": 111000006,
+      "is_bot": false,
+      "first_name": "Hana",
+      "last_name": "Ito",
+      "username": "hana_t",
+      "language_code": "ja"
+    },
+    "message": {
+      "message_id": 2001,
+      "from": {
+        "id": 700000001,
+        "is_bot": true,
+        "first_name": "Test Bot",
+        "username": "zavian_test_bot"
+      },
+      "chat": {
+        "id": 111000006,
+        "type": "private",
+        "first_name": "Hana",
+        "last_name": "Ito",
+        "username": "hana_t"
+      },
+      "date": 1790000050,
+      "text": "Order #1042: 2 items",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "Confirm",
+              "callback_data": "order:1042:confirm"
+            },
+            {
+              "text": "Cancel",
+              "callback_data": "order:1042:cancel"
+            }
+          ]
+        ]
+      }
+    },
+    "chat_instance": "-1234567890123456789",
+    "data": "order:1042:confirm"
+  }
+}
