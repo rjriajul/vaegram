@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Deletes a story posted by the business account behind a connection.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_business_story("business_connection_id", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_business_story(&self, business_connection_id: impl Into<String>, story_id: i32) -> Result<()> {
         let business_connection_id: String = business_connection_id.into();
         // The Bot API names the story by the connection alone.

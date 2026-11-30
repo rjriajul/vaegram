@@ -7,6 +7,14 @@ use crate::types::{BusinessChatLinkInfo, PeerRef};
 
 impl Client {
     /// Takes the slug alone or a whole link: `t.me/m/<slug>`, `telegram.me/m/<slug>` or `tg://message?slug=<slug>`.
+    ///
+    /// Returns the `BusinessChatLinkInfo`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.resolve_business_chat_link("t.me/m/abc").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn resolve_business_chat_link(&self, link: impl AsRef<str>) -> Result<BusinessChatLinkInfo> {
         let slug = slug_of(link.as_ref())?;
         check_slug(slug)?;

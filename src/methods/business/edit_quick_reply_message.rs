@@ -21,6 +21,12 @@ impl Client {
     ///
     /// Message ids come from [`get_quick_reply_messages`](Client::get_quick_reply_messages). Awaiting the request
     /// returns the edited [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_quick_reply_message(10, 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_quick_reply_message(
         &self,
         shortcut_id: i32,

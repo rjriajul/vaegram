@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Sets the username of the business account behind a connection.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_business_account_username("business_connection_id", "my_new_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_business_account_username(
         &self,
         business_connection_id: impl Into<String>,

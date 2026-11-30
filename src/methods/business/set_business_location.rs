@@ -18,6 +18,12 @@ impl Client {
     /// The address takes 1 to 96 characters; anything else fails with `Error::InvalidArgument`. Without
     /// [`location`](SetBusinessLocation::location) the address has no point on the map. Awaiting the request returns
     /// `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_business_location("Main Street 1").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_business_location(&self, address: impl Into<String>) -> SetBusinessLocation<'_> {
         SetBusinessLocation { client: self, address: address.into(), location: None }
     }

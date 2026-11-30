@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Marks a chat as read up to `message_id` for the business account behind a connection.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.read_business_message("business_connection_id", "me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn read_business_message(
         &self,
         business_connection_id: impl Into<String>,
