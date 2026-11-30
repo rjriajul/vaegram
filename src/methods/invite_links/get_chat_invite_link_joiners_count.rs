@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Returns how many users joined through the invite link.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_invite_link_joiners_count("me", "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_invite_link_joiners_count(
         &self,
         chat_id: impl Into<PeerRef>,

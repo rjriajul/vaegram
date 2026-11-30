@@ -6,6 +6,12 @@ use crate::types::{ChatInviteLink, PeerRef};
 
 impl Client {
     /// Replaces the chat's primary invite link with a new one and returns it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.export_chat_invite_link("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn export_chat_invite_link(&self, chat_id: impl Into<PeerRef>) -> Result<String> {
         let request = functions::messages::ExportChatInvite {
             legacy_revoke_permanent: true,

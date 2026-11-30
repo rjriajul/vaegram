@@ -19,6 +19,14 @@ pub struct GetChatJoinRequests<'a> {
 
 impl Client {
     /// Lists the requests to join a chat. User accounts only.
+    ///
+    /// Awaiting the pager collects every request into a `Vec<ChatJoiner>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_join_requests("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_join_requests(&self, chat_id: impl Into<PeerRef>) -> GetChatJoinRequests<'_> {
         GetChatJoinRequests { client: self, importers: Importers::new(chat_id.into(), true, None) }
     }
