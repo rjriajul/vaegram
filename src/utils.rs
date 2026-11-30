@@ -58,7 +58,7 @@ pub(crate) fn checked_channel_id(channel_id: i64) -> Option<i64> {
 }
 
 pub(crate) fn channel_id_of(chat_id: i64) -> i64 {
-    -CHANNEL_OFFSET - chat_id
+    (-CHANNEL_OFFSET).wrapping_sub(chat_id)
 }
 
 /// The TL peer of a Bot-API-style id: positive is a user, `-100…` (at most `-1000000000000`) a channel, and any
