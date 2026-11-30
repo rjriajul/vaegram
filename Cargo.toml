@@ -108,6 +108,18 @@ harness = false
 name = "dump_recording"
 required-features = ["json"]
 
+[[example]]
+name = "bot_api"
+required-features = ["bot-api"]
+
+[[example]]
+name = "webhook"
+required-features = ["webhook-server"]
+
+[[example]]
+name = "command_derive"
+required-features = ["macros"]
+
 [[test]]
 name = "command_derive"
 required-features = ["macros"]
