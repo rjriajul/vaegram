@@ -19,6 +19,14 @@ impl Client {
     /// Lists the members of the active video chat in a group or channel.
     ///
     /// The list is empty when no video chat is running. Call [`next`](GetCallMembers::next) for each member.
+    ///
+    /// Returns the members as a `Vec<GroupCallMember>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_call_members("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_call_members(&self, chat_id: impl Into<PeerRef>) -> GetCallMembers<'_> {
         GetCallMembers { client: self, chat_id: chat_id.into(), call: None, pages: OffsetPages::new(100) }
     }
