@@ -32,12 +32,14 @@ impl Client {
 
 impl EnableCloudPassword<'_> {
     /// Hint shown to whoever has to enter the password.
+    /// Without it the hint is sent empty.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
-    /// Recovery email. Telegram answers `EMAIL_UNCONFIRMED` and mails a code for `confirm_password_email`.
+    /// Recovery email. Telegram answers `EMAIL_UNCONFIRMED` and mails a code for `confirm_password_email`. Without
+    /// it no recovery email is set.
     pub fn email(mut self, email: impl Into<String>) -> Self {
         self.email = Some(email.into());
         self
