@@ -150,7 +150,8 @@ impl Dispatcher {
             }
             // The spec bounds pagination only by the final page, so a slice that leaves the state where the request
             // began would be asked for again for ever. `Tracker::recover` gives the gap up on this error and
-            // delivers what it holds, instead of retrying a page that would repeat.
+            // delivers what it holds, instead of retrying a page that would repeat. The state stays at the repeated
+            // values, so a later gap asks that page again: the `Skipped` report is what marks the gap given up.
             if (t.state.pts, t.state.qts, t.state.date) == asked {
                 return Err(Error::Unexpected("updates.getDifference repeated a page without moving its state"));
             }
