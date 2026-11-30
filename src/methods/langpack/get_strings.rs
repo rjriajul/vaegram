@@ -7,6 +7,12 @@ impl Client {
     /// Returns the language pack strings for the given `keys`.
     ///
     /// An empty `keys` fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_strings("android", "en", vec!["key"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_strings(
         &self,
         lang_pack: impl Into<String>,
