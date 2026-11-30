@@ -21,6 +21,12 @@ impl Client {
     ///
     /// Only the options set on the builder change. Awaiting returns the updated [`FolderInviteLink`].
     /// A link with no slug fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_folder_invite_link(10, "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_folder_invite_link(&self, folder_id: i32, invite_link: &str) -> EditFolderInviteLink<'_> {
         let slug = slug(invite_link).map(str::to_owned);
         EditFolderInviteLink { client: self, folder_id, slug, name: None, chat_ids: None }
