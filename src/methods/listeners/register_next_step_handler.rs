@@ -25,7 +25,9 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
-    /// client.register_next_step_handler(|message| async move { message.reply("Hi!").await });
+    /// client.register_next_step_handler(|message: vaegram::types::Message| async move {
+    ///     message.reply("Hi!").await
+    /// });
     /// # Ok(()) }
     /// ```
     pub fn register_next_step_handler<T, F, Fut, R>(&self, f: F) -> RegisterNextStepHandler<'_, T>

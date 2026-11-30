@@ -20,10 +20,13 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
-    /// client.conversation("signup", |conversation: vaegram::conversation::Conversation, message: vaegram::types::Message| async move {
-    ///     let _ = (conversation, message);
-    ///     Ok(())
-    /// });
+    /// client.conversation(
+    ///     "signup",
+    ///     |conversation: vaegram::conversation::Conversation, message: vaegram::types::Message| async move {
+    ///         let _ = (conversation, message);
+    ///         Ok(())
+    ///     },
+    /// );
     /// # Ok(()) }
     /// ```
     pub fn conversation<T, F, Fut, R>(&self, name: &str, f: F) -> ConversationRef<'_>
