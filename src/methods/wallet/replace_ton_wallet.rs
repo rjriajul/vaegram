@@ -43,12 +43,14 @@ impl Client {
 
 impl ReplaceTonWallet<'_> {
     /// Confirms the change with the account's cloud password.
+    /// Without it no password check is sent.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self
     }
 
     /// Sends this key as the imported wallet's `anchor_public_key`, next to the ownership proof.
+    /// Without it no anchor key is sent.
     pub fn anchor_public_key(mut self, key: impl Into<Vec<u8>>) -> Self {
         self.anchor_public_key = Some(key.into());
         self
