@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::key::{sender, topic};
@@ -8,10 +9,11 @@ use super::locks::KeyLocks;
 use super::{Dialogue, DialogueKey, DialogueStorage, Scope};
 use crate::errors::Result;
 use crate::filters::{Filter, StateFilter};
-use crate::handlers::{Next, Router, UpdateContext};
+use crate::handlers::{Next, Routed, Router, Terminal, UpdateContext, chain};
 use crate::types::{CallbackOrigin, CallbackQuery, Message};
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+type StepRun = Pin<Box<dyn Future<Output = Result<bool>> + Send>>;
 type StepHandler<S, T> = Arc<dyn Fn(T, Dialogue<S>) -> StepFuture + Send + Sync>;
 
 struct Step<S, T> {
@@ -218,7 +220,6 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
                 route_callback_query(Arc::clone(&flow), ctx, next)
             });
         }
-        router.0.steps = true;
         router
     }
 
@@ -281,14 +282,46 @@ fn passing<S, T>(steps: &[Step<S, T>], test: impl Fn(&Filter<T>) -> bool) -> Opt
     (!found.is_empty()).then_some(found)
 }
 
+/// Runs `item` through the steps (`run`) under the inner middleware of the routers around this one, which the
+/// update's context carries: a step call is a handler call, so it gets its own pass, and none runs when no step
+/// takes the update. `false` when no step took it.
+async fn step<T, F>(ctx: &UpdateContext, item: T, run: F) -> Result<bool>
+where
+    T: Routed,
+    F: FnOnce() -> StepRun + Send + 'static,
+{
+    if ctx.inner().is_empty() {
+        return run().await;
+    }
+    let ran = Arc::new(AtomicBool::new(false));
+    let taken = Arc::clone(&ran);
+    let terminal: Terminal = Box::new(move |_ctx: UpdateContext| {
+        Box::pin(async move {
+            if run().await? {
+                taken.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        })
+    });
+    let inner = UpdateContext::new(ctx.client().clone(), ctx.kind(), item, ctx.data().clone());
+    chain(ctx.inner(), inner, terminal).await?;
+    Ok(ran.load(Ordering::Relaxed))
+}
+
 async fn route_message<S: Clone + Send + Sync + 'static>(
     flow: Arc<DialogueRouter<S>>,
     ctx: UpdateContext,
     next: Next,
 ) -> Result<()> {
     let picked = ctx.message().and_then(|message| flow.pick_message(message));
-    if let Some((message, steps, key)) = picked {
-        if flow.run(&flow.messages, steps, message, key).await? {
+    if let Some((message, candidates, key)) = picked {
+        let runner = Arc::clone(&flow);
+        let item = message.clone();
+        let ran = step(&ctx, message, move || {
+            Box::pin(async move { runner.run(&runner.messages, candidates, item, key).await })
+        })
+        .await?;
+        if ran {
             return Ok(());
         }
     }
@@ -301,9 +334,15 @@ async fn route_callback_query<S: Clone + Send + Sync + 'static>(
     next: Next,
 ) -> Result<()> {
     let picked = ctx.callback_query().and_then(|query| flow.pick_callback_query(query));
-    if let Some((query, steps)) = picked {
+    if let Some((query, candidates)) = picked {
         if let Some(key) = flow.callback_query_key(&query).await {
-            if flow.run(&flow.callback_queries, steps, query, key).await? {
+            let runner = Arc::clone(&flow);
+            let item = query.clone();
+            let ran = step(&ctx, query, move || {
+                Box::pin(async move { runner.run(&runner.callback_queries, candidates, item, key).await })
+            })
+            .await?;
+            if ran {
                 return Ok(());
             }
         }

@@ -77,8 +77,8 @@ impl Router {
     /// Adds a middleware that runs around each handler of this router, and of the routers included in it, whose
     /// filter matched, after its outer middleware. Returning without running `next` skips that handler, which still
     /// takes its group's turn. A parent router's inner middleware runs outside its children's. A router that runs its
-    /// handlers inside an outer middleware, as a dialogue's steps, has no route to wrap: this middleware wraps that
-    /// middleware instead, and the handlers it runs, also once routes are added to that router.
+    /// handlers inside an outer middleware, as a dialogue's steps, wraps each of those calls, so this middleware runs
+    /// once per step that runs, inside that outer middleware, and not at all when no step does.
     pub fn inner_middleware<F, Fut>(&mut self, f: F) -> &mut Self
     where
         F: Fn(UpdateContext, Next) -> Fut + Send + Sync + 'static,

@@ -550,6 +550,61 @@ async fn a_parents_inner_middleware_keeps_wrapping_a_dialogues_step_after_a_rout
 }
 
 #[tokio::test]
+async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut flow = DialogueRouter::new("unmatched", MemoryStorage::<u8>::new());
+    flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::command("other"), note(&log, "other"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "plain text"))).await;
+    // `Router::inner_middleware`: "runs around each handler ... whose filter matched".
+    assert!(take(&log).is_empty(), "the inner middleware ran for an update nothing took");
+}
+
+#[tokio::test]
+async fn a_parents_inner_middleware_runs_once_for_each_route_that_runs() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut flow = DialogueRouter::new("groups", MemoryStorage::<u8>::new());
+    flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::text(), note(&log, "first"));
+    routed.on_message(filters::text(), note(&log, "second")).group(1);
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    // Once around each handler call, not once around the whole walk.
+    assert_eq!(take(&log), ["inner", "first", "inner", "second"]);
+}
+
+#[tokio::test]
 async fn dialogues_sharing_a_storage_keep_their_records_apart_by_namespace() {
     let (client, recorder) = Client::recording();
     let storage = Arc::new(MemoryStorage::<Step>::new());
