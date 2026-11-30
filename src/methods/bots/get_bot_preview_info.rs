@@ -30,6 +30,8 @@ impl Client {
 
 impl GetBotPreviewInfo<'_> {
     /// Returns the previews for users with this two-letter language code.
+    ///
+    /// Empty by default, which returns the default previews.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

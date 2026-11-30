@@ -39,18 +39,24 @@ impl Client {
 
 impl SavePreparedInlineMessage<'_> {
     /// Lets the message be shared in private chats with users.
+    ///
+    /// Off unless called.
     pub fn allow_user_chats(mut self) -> Self {
         self.peer_types.push(base::InlineQueryPeerType::InlineQueryPeerTypePM);
         self
     }
 
     /// Lets the message be shared in private chats with bots.
+    ///
+    /// Off unless called.
     pub fn allow_bot_chats(mut self) -> Self {
         self.peer_types.push(base::InlineQueryPeerType::InlineQueryPeerTypeBotPM);
         self
     }
 
     /// Lets the message be shared in groups and supergroups.
+    ///
+    /// Off unless called.
     pub fn allow_group_chats(mut self) -> Self {
         self.peer_types.push(base::InlineQueryPeerType::InlineQueryPeerTypeChat);
         self.peer_types.push(base::InlineQueryPeerType::InlineQueryPeerTypeMegagroup);
@@ -58,6 +64,8 @@ impl SavePreparedInlineMessage<'_> {
     }
 
     /// Lets the message be shared in channels.
+    ///
+    /// Off unless called.
     pub fn allow_channel_chats(mut self) -> Self {
         self.peer_types.push(base::InlineQueryPeerType::InlineQueryPeerTypeBroadcast);
         self

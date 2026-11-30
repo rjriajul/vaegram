@@ -50,31 +50,41 @@ impl Client {
 }
 
 impl AnswerInlineQuery<'_> {
-    /// How long, in seconds, Telegram may cache the results. Defaults to 300.
+    /// How long, in seconds, Telegram may cache the results.
+    ///
+    /// Defaults to 300.
     pub fn cache_time(mut self, seconds: i32) -> Self {
         self.cache_time = seconds;
         self
     }
 
     /// Caches the results only for the user who sent the query, not for everyone.
+    ///
+    /// Off unless called.
     pub fn personal(mut self) -> Self {
         self.personal = true;
         self
     }
 
     /// Shows the results as a gallery instead of a list.
+    ///
+    /// Off unless called.
     pub fn gallery(mut self) -> Self {
         self.gallery = true;
         self
     }
 
-    /// Sets the offset the client sends back in the next query to load more results.
+    /// Sets the offset the client sends back in the next query to load more results, up to 64 bytes.
+    ///
+    /// Without it no offset is sent, so there is only one page.
     pub fn next_offset(mut self, offset: impl Into<String>) -> Self {
         self.next_offset = Some(offset.into());
         self
     }
 
     /// Shows a button above the results that opens the bot's chat or a Mini App.
+    ///
+    /// Without it no button is shown.
     pub fn button(mut self, button: InlineQueryResultsButton) -> Self {
         self.button = Some(button);
         self

@@ -50,12 +50,16 @@ impl Client {
 
 impl SetGameScore<'_> {
     /// Sets the score even if it's lower than the user's current one.
+    ///
+    /// Off unless called.
     pub fn force(mut self) -> Self {
         self.force = true;
         self
     }
 
-    /// Keeps the game message as it is instead of showing the new scoreboard. The result is then `None`.
+    /// Keeps the game message as it is instead of showing the new scoreboard; awaiting then returns `None`.
+    ///
+    /// The message is edited unless called.
     pub fn disable_edit_message(mut self) -> Self {
         self.edit_message = false;
         self
