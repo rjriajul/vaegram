@@ -192,6 +192,7 @@ impl Dispatcher {
                 base::updates::ChannelDifference::ChannelDifferenceTooLong(d) => {
                     let d = *d;
                     let entities = Arc::new(Entities::new(&self.client, d.users, d.chats));
+                    self.client.0.caches.store_topics(d.topics.into_iter().flatten(), &entities);
                     for message in d.messages.into_iter().filter(keep) {
                         self.tracker.emit(new_channel_message(message), &entities);
                         self.recovered.0 += 1;
