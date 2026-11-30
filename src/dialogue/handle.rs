@@ -106,8 +106,10 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
     }
 
     /// Changes the state saved under the key with `f` and saves it, as [`set`](Self::set) does: it reads the state
-    /// from the storage at this call, so a change another handle saved first is built on, not overwritten. Returns
-    /// `false`, doing nothing, when the conversation has no state.
+    /// from the storage at this call, so a change another handle saved first is built on, not overwritten. A save
+    /// another handle makes between that read and this write is lost; one it makes after `update` returns stands.
+    /// The storage has no compare-and-set to close that gap. Returns `false`, doing nothing, when the conversation
+    /// has no state.
     pub async fn update(&self, f: impl FnOnce(&mut S) + Send) -> Result<bool> {
         let Some(mut state) = self.load().await? else { return Ok(false) };
         f(&mut state);
