@@ -406,7 +406,34 @@ async fn an_affiliate_program_commission_names_its_sponsor() {
     stub.next().await;
     match &transactions[0].partner {
         TransactionPartner::AffiliateProgram { sponsor_user, commission_per_mille, .. } => {
-            assert_eq!((sponsor_user.id, *commission_per_mille), (USER, 50));
+            let sponsor = sponsor_user.as_ref().unwrap_or_else(|| panic!("the sponsoring bot"));
+            assert_eq!((sponsor.id, *commission_per_mille), (USER, 50));
+        }
+        other => panic!("an affiliate program partner: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_affiliate_program_commission_without_a_sponsor_keeps_its_rate() {
+    // TransactionPartnerAffiliateProgram leaves `sponsor_user` optional but `commission_per_mille` required
+    // (tools/botapi/spec.json), so a commission with only the rate is still a commission.
+    let page = json!({
+        "transactions": [{
+            "id": "f2",
+            "amount": 5,
+            "date": 1_700_000_000,
+            "source": { "type": "affiliate_program", "commission_per_mille": 50 },
+        }],
+    });
+    let mut stub = stub_answering(vec![("getStarTransactions", page)]).await;
+    let client = stub.client("bot_api_spec_payments").await;
+
+    let transactions = client.get_star_transactions().limit(8).await.unwrap();
+    stub.next().await;
+    match &transactions[0].partner {
+        TransactionPartner::AffiliateProgram { sponsor_user, commission_per_mille, .. } => {
+            assert!(sponsor_user.is_none());
+            assert_eq!(*commission_per_mille, 50);
         }
         other => panic!("an affiliate program partner: {other:?}"),
     }
