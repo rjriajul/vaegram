@@ -6,6 +6,14 @@ impl Client {
     /// Counts the gifts on a user's or channel's profile.
     ///
     /// Costs one request, for a page of one gift.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_gifts_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_gifts_count(&self, chat_id: impl Into<PeerRef>) -> Result<i32> {
         self.get_chat_gifts(chat_id).limit(1).total().await
     }

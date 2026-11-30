@@ -8,6 +8,12 @@ impl Client {
     ///
     /// `owned_gift_ids` are `owned_gift_id` values of [`OwnedGift`](crate::types::OwnedGift)s or unique gift slugs.
     /// An empty list fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.add_collection_gifts("me", 10, vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn add_collection_gifts(
         &self,
         owner_id: impl Into<PeerRef>,

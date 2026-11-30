@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Deletes the collection only. Its gifts stay on the profile.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_gift_collection("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_gift_collection(&self, owner_id: impl Into<PeerRef>, collection_id: i32) -> Result<()> {
         let peer = self.resolve_peer(owner_id).await?;
         self.invoke(&functions::payments::DeleteStarGiftCollection { peer, collection_id }).await?;

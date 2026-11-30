@@ -17,6 +17,16 @@ impl Client {
     ///
     /// Awaiting returns a [`ValidatedOrderInfo`] with the id for
     /// [`SendPaymentForm::order_info_id`](crate::methods::SendPaymentForm::order_info_id) and the shipping options.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     form: &vaegram::types::PaymentForm,
+    /// #     info: vaegram::types::OrderInfo,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.validate_order_info(form, info).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn validate_order_info(&self, form: &PaymentForm, info: OrderInfo) -> ValidateOrderInfo<'_> {
         ValidateOrderInfo { client: self, invoice: form.invoice.clone(), info, save: false }
     }

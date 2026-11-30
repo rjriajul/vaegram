@@ -5,6 +5,14 @@ use crate::types::{GiftCollection, PeerRef};
 
 impl Client {
     /// Lists the gift collections on a user's or channel's profile.
+    ///
+    /// Returns the collections as a `Vec<GiftCollection>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_gift_collections("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_gift_collections(&self, owner_id: impl Into<PeerRef>) -> Result<Vec<GiftCollection>> {
         let peer = self.resolve_peer(owner_id).await?;
         Ok(match self.invoke(&functions::payments::GetStarGiftCollections { peer, hash: 0 }).await? {

@@ -5,6 +5,12 @@ use crate::types::StarAmount;
 
 impl Client {
     /// Lists an upgraded gift for sale at `price`, or takes it off sale with `None`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_gift_resale_price("owned_gift_id", None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_gift_resale_price(
         &self,
         owned_gift_id: impl Into<String>,

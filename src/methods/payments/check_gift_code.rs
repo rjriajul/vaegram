@@ -9,6 +9,14 @@ impl Client {
     ///
     /// `slug` is a bare slug or a `t.me/giftcode/...` or `tg://giftcode?slug=...` link. Fails with
     /// `Error::InvalidArgument` if no slug can be read from it.
+    ///
+    /// Returns the `CheckedGiftCode` without redeeming it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_gift_code("gift_code").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_gift_code(&self, slug: &str) -> Result<CheckedGiftCode> {
         let slug = gift_code_slug(slug)?.into();
         let base::payments::CheckedGiftCode::CheckedGiftCode(code) =

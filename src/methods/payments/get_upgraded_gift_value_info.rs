@@ -5,7 +5,17 @@ use crate::raw::functions;
 use crate::types::UpgradedGiftValueInfo;
 
 impl Client {
+    /// Returns what an upgraded gift is worth.
+    ///
     /// `gift` is the gift's name or its `t.me/nft/<name>` link.
+    ///
+    /// Returns the `UpgradedGiftValueInfo`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_upgraded_gift_value_info("gift_name").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_upgraded_gift_value_info(&self, gift: &str) -> Result<UpgradedGiftValueInfo> {
         let request = functions::payments::GetUniqueStarGiftValueInfo { slug: gift_slug(gift)?.into() };
         Ok(UpgradedGiftValueInfo::parse(self.invoke(&request).await?))

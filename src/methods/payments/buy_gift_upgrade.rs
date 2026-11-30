@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Pays for the upgrade of a gift someone else owns; nothing is paid above `star_count`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.buy_gift_upgrade("me", "prepaid_hash", 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn buy_gift_upgrade(
         &self,
         owner_id: impl Into<PeerRef>,

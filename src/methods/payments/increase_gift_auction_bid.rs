@@ -4,6 +4,12 @@ use crate::raw::{base, types};
 
 impl Client {
     /// Raises the user's bid in a gift's auction to `star_count` Stars; nothing is paid above `star_count`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.increase_gift_auction_bid(1234567890, 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn increase_gift_auction_bid(&self, gift_id: i64, star_count: i64) -> Result<()> {
         if star_count <= 0 {
             return Err(Error::InvalidArgument("star_count must be positive"));
