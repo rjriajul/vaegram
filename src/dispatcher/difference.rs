@@ -252,9 +252,9 @@ impl Dispatcher {
                     if d.r#final {
                         break;
                     }
-                    // What the repeated page brought is delivered below and above; the gap goes up for
-                    // `Tracker::recover` to give up on, as the common box's does. The page's updates reach the
-                    // handlers first: a later fetch would repeat them, and `recover` only settles what is held.
+                    // What the repeated page brought was emitted above; the gap goes up for `Tracker::recover` to
+                    // give up on, as the common box's does. The page's updates reach the handlers first: a later
+                    // fetch would repeat them, and `recover` only settles what is held.
                     if repeated {
                         self.dispatch_ready();
                         return Err(Error::Unexpected(
