@@ -65,7 +65,7 @@ impl Client {
     pub(crate) async fn sticker_document(&self, user: &PeerRef, file: StickerFile<'_>) -> Result<base::InputDocument> {
         match file {
             StickerFile::Upload(file) => Ok(input_document(&self.upload_sticker(user, file).await?.location)),
-            StickerFile::Stored(location, _) => match input_document(&location) {
+            StickerFile::Stored(location, ..) => match input_document(&location) {
                 base::InputDocument::InputDocumentEmpty => Err(Error::InvalidArgument("a sticker must be a document")),
                 document => Ok(document),
             },
