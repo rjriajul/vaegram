@@ -513,6 +513,43 @@ async fn a_parents_inner_middleware_runs_around_a_dialogues_step() {
 }
 
 #[tokio::test]
+async fn a_parents_inner_middleware_keeps_wrapping_a_dialogues_step_after_a_route_is_added() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner before");
+            let result = next.run(ctx).await;
+            push(&seen, "inner after");
+            result
+        }
+    });
+    let mut flow = DialogueRouter::new("wrapped-route", MemoryStorage::<u8>::new());
+    let step = log.clone();
+    flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
+        let step = step.clone();
+        async move {
+            push(&step, "step");
+            dlg.set(1).await
+        }
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::command("other"), note(&log, "other"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    assert_eq!(take(&log), ["inner before", "step", "inner after"]);
+
+    // The added route runs inside the dialogue router, so the parent's inner middleware wraps it as it wraps a step.
+    soon(recorder.feed(TestMessage::private(42, "/other"))).await;
+    assert_eq!(take(&log), ["inner before", "other", "inner after"]);
+}
+
+#[tokio::test]
 async fn dialogues_sharing_a_storage_keep_their_records_apart_by_namespace() {
     let (client, recorder) = Client::recording();
     let storage = Arc::new(MemoryStorage::<Step>::new());
