@@ -10,6 +10,12 @@ impl Client {
     /// Registers a handler for stopped streamed message drafts that pass `filter`.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_message_generation_stopped(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_message_generation_stopped<F, Fut, T>(
         &self,
         filter: Filter<MessageGenerationStopped>,

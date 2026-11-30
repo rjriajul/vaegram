@@ -12,6 +12,12 @@ impl Client {
     /// streamed draft goes to [`on_message_generation_stopped`](Client::on_message_generation_stopped).
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_chat_action(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_chat_action<F, Fut, T>(&self, filter: Filter<ChatActionUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(ChatActionUpdated) -> Fut + Send + Sync + 'static,

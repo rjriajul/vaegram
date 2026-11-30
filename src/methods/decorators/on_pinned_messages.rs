@@ -14,6 +14,12 @@ impl Client {
     /// viewing the chat. The update is still on the server: [`recover_gaps`](Client::recover_gaps) fetches it.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_pinned_messages(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_pinned_messages<F, Fut, T>(&self, filter: Filter<PinnedMessagesUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(PinnedMessagesUpdated) -> Fut + Send + Sync + 'static,
