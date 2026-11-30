@@ -216,7 +216,8 @@ impl Client {
     /// Raw requests sent through the business connection `connection_id`, as the account behind it:
     /// `client.business(id).invoke(&request)`. See [`BusinessInvoker::invoke`].
     ///
-    /// Experimental (`unstable-raw`): may change or go away in any release. Available with the `unstable-raw` feature.
+    /// Experimental (`unstable-raw`): may change or go away in any release. Available with the `unstable-raw`
+    /// feature.
     ///
     /// ```no_run
     /// # async fn f<R: vaegram::raw::RemoteCall>(
