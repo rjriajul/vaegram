@@ -38,12 +38,14 @@ impl Client {
 
 impl SetBusinessAccountGiftSettings<'_> {
     /// Shows the gift button in the account's chats when `true` and hides it when `false`.
+    /// Without it the button keeps its current setting.
     pub fn show_gift_button(mut self, show_gift_button: bool) -> Self {
         self.show_gift_button = Some(show_gift_button);
         self
     }
 
     /// Accepts only these kinds of gifts.
+    /// Without it the accepted gift types keep their current setting.
     pub fn accepted_gift_types(mut self, accepted_gift_types: AcceptedGiftTypes) -> Self {
         self.accepted_gift_types = Some(accepted_gift_types);
         self
