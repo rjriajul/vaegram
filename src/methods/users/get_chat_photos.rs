@@ -22,6 +22,14 @@ impl Client {
     ///
     /// A client in Bot API mode reads them with `getUserProfilePhotos`, which gives no upload date: each photo's
     /// `date` is 0.
+    ///
+    /// Returns the photos as a `Vec<Photo>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_photos(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_photos(&self, user_id: impl Into<PeerRef>) -> GetChatPhotos<'_> {
         let pages = OffsetPages::starting_at(100, 0);
         GetChatPhotos { client: self, user_id: user_id.into(), user: None, total: None, pages }

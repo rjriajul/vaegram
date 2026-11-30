@@ -4,7 +4,15 @@ use crate::raw::{base, functions};
 use crate::types::ShareThemeBackdrop;
 
 impl Client {
-    /// The backdrops [`set_share_theme`](Client::set_share_theme) accepts.
+    /// Returns the backdrops [`set_share_theme`](Client::set_share_theme) accepts.
+    ///
+    /// Returns them as a `Vec<ShareThemeBackdrop>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_share_theme_backdrops().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_share_theme_backdrops(&self) -> Result<Vec<ShareThemeBackdrop>> {
         match self.invoke(&functions::messages::GetShareThemeBackdrops { hash: 0 }).await? {
             base::ShareThemeBackdrops::ShareThemeBackdrops(b) => {

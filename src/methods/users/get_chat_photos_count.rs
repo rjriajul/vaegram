@@ -7,6 +7,14 @@ use crate::types::PeerRef;
 impl Client {
     /// How many profile photos a user has, or how many photos a group or channel has had. A bot can't search a
     /// chat's history, so for a group or channel it gets 1 when the chat has a photo now and 0 when it doesn't.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_photos_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_photos_count(&self, chat_id: impl Into<PeerRef>) -> Result<i32> {
         let chat = chat_id.into();
         if self.peer_id(chat.clone()).await? > 0 {

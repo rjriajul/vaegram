@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Removes the profile photo of a bot the account owns.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.remove_bot_profile_photo(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn remove_bot_profile_photo(&self, bot_id: impl Into<PeerRef>) -> Result<()> {
         let bot = self.resolve_user(&bot_id.into()).await?;
         let id = base::InputPhoto::InputPhotoEmpty;
