@@ -366,10 +366,30 @@ impl Transport {
         Message::from_updates(client, base::Updates::Updates(Box::new(updates)), sent)
     }
 
+    /// The Bot API file id of `location`, as the friendly types write their `file_id`. A sticker set thumbnail is
+    /// looked up through the set's short name, the only handle the Bot API gives a set.
+    async fn file_id_of(&self, location: &FileLocation) -> Result<String> {
+        let base::InputFileLocation::InputStickerSetThumb(file_thumb) = &location.location else {
+            return file_id_of(location);
+        };
+        let base::InputStickerSet::InputStickerSetShortName(name) = &file_thumb.stickerset else {
+            return Err(unsupported("downloading this sticker set thumbnail"));
+        };
+        #[derive(Deserialize)]
+        struct Set {
+            #[serde(default)]
+            thumbnail: Option<bot::PhotoSize>,
+        }
+        let value = self.api.call("getStickerSet", &json!({ "name": &name.short_name })).await?;
+        let set: Set = serde_json::from_value(value).map_err(invalid)?;
+        let thumb = set.thumbnail.ok_or(Error::Unexpected("the sticker set has no thumbnail"))?;
+        Ok(thumb.file_id)
+    }
+
     /// `getFile` for the file at `location`, then the start of its download from the file server, with the size
     /// `getFile` gave. A file over the limit of `api.telegram.org` fails here, before any byte is read.
     pub(crate) async fn open_file(&self, location: &FileLocation) -> Result<(FileBody, Option<i64>)> {
-        let file_id = file_id_of(location)?;
+        let file_id = self.file_id_of(location).await?;
         let file = match self.api.call("getFile", &json!({ "file_id": file_id })).await {
             Ok(file) => bot::File::deserialize(&file).map_err(invalid)?,
             Err(Error::Rpc(e)) if e.name == "FILE_IS_TOO_BIG" => return Err(Error::InvalidArgument(TOO_BIG)),
