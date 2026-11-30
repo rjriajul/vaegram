@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use vaegram::dialogue::{Dialogue, DialogueKey, DialogueRouter, DialogueStorage, MemoryStorage, Scope};
 use vaegram::filters;
+use vaegram::handlers::{Router, answer_callback_queries};
 use vaegram::test::{CallKind, Recorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::{Client, Result};
 
@@ -89,6 +90,32 @@ async fn three_steps_collect_name_and_age_then_a_press_confirms() {
     assert_eq!(recorder.sent_texts(42).last().map(String::as_str), Some("Saved Ann, 30."));
     assert_eq!(state_of(&probe, 42, 42).await.unwrap(), None);
     assert!(storage.is_empty());
+}
+
+#[tokio::test]
+async fn answer_callback_queries_answers_a_dialogue_buttons_press() {
+    let (client, recorder) = Client::recording();
+    let mut router = Router::new();
+    router.callback_query().inner_middleware(answer_callback_queries());
+    let mut flow = DialogueRouter::new("press", MemoryStorage::<u8>::new());
+    let always = filters::any_state() | filters::no_state();
+    flow.on_callback_query(always, filters::data("go"), |query, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await?;
+        let chat = query.chat().map_or(query.from_user.id, |chat| chat.id);
+        query.client().send_message(chat, "step ran").await?;
+        Ok(())
+    });
+    router.include_router(flow.into_router());
+    client.include_router(router);
+
+    soon(recorder.feed(TestCallbackQuery::new(42, 42, 1, "go").query_id(7))).await;
+    let calls = recorder.calls();
+    let answered =
+        calls.iter().position(|c| matches!(c.kind, CallKind::AnswerCallbackQuery { query_id: 7, text: None, .. }));
+    let stepped = calls.iter().position(|c| c.method == "messages.sendMessage");
+    let (answered, stepped) =
+        (answered.unwrap_or_else(|| panic!("{calls:?}")), stepped.unwrap_or_else(|| panic!("{calls:?}")));
+    assert!(stepped < answered, "the step must run inside the answering middleware: {calls:?}");
 }
 
 #[tokio::test]
