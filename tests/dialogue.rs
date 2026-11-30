@@ -107,8 +107,8 @@ async fn answer_callback_queries_answers_a_dialogue_buttons_press() {
     });
     router.include_router({
         let mut routed = flow.into_router();
-        // A route of the same kind: without the `steps` marker the router is no longer "empty" for button
-        // presses, so its inner middleware would not reach the step.
+        // A route of the same kind beside the steps: the parent's inner middleware must still wrap the step that
+        // runs, not only the routes.
         routed.on_callback_query(filters::data("other"), |query| async move { query.answer().text("other").await });
         routed
     });
