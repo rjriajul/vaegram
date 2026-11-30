@@ -6,6 +6,12 @@ use crate::types::User;
 
 impl Client {
     /// Returns all your contacts.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_contacts().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_contacts(&self) -> Result<Vec<User>> {
         let found = match self.invoke(&functions::contacts::GetContacts { hash: 0 }).await? {
             base::contacts::Contacts::Contacts(found) => found,

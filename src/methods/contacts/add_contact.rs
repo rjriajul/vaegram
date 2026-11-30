@@ -16,6 +16,12 @@ pub struct AddContact<'a> {
 
 impl Client {
     /// Adds a user to your contacts under the given first name.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.add_contact(123456789, "Alice").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn add_contact(&self, user_id: impl Into<PeerRef>, first_name: impl Into<String>) -> AddContact<'_> {
         AddContact {
             client: self,
