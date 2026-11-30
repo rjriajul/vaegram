@@ -31,6 +31,7 @@ impl Client {
 
 impl<'a> UploadFile<'a> {
     /// Calls `progress(done, total)` with byte counts after each part.
+    /// Without it no progress is reported.
     pub fn progress(mut self, progress: impl FnMut(u64, u64) + Send + 'a) -> Self {
         self.save = self.save.progress(Some(Box::new(progress)));
         self
