@@ -5,6 +5,12 @@ use crate::utils::input_sticker_set;
 
 impl Client {
     /// Archives the installed sticker set with this short `name`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.archive_sticker_set("cats_by_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn archive_sticker_set(&self, name: &str) -> Result<()> {
         self.toggle_sticker_set_archived(name, true).await
     }

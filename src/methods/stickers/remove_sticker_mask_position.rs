@@ -12,6 +12,12 @@ impl Client {
     ///
     /// In Bot API mode (`ClientBuilder::bot_api`) this is `setStickerMaskPosition` with no position, and `sticker`
     /// must name its set, as one from [`get_sticker_set`](Client::get_sticker_set) does.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, sticker: &vaegram::types::Sticker) -> vaegram::Result<()> {
+    /// let _ = client.remove_sticker_mask_position(sticker).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn remove_sticker_mask_position(&self, sticker: &Sticker) -> Result<StickerSet> {
         // The Bot API's `setStickerMaskPosition` with no position clears it.
         #[cfg(feature = "bot-api")]

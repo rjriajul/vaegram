@@ -6,6 +6,12 @@ impl Client {
     /// Searches custom emoji by an emoji, returning their document ids.
     ///
     /// [`get_custom_emoji_stickers`](Client::get_custom_emoji_stickers) turns the ids into stickers.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_custom_emoji("👍").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn search_custom_emoji(&self, emoji: impl Into<String>) -> Result<Vec<i64>> {
         let request = functions::messages::SearchCustomEmoji { emoticon: emoji.into(), hash: 0 };
         Ok(match self.invoke(&request).await? {

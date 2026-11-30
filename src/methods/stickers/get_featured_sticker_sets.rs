@@ -21,6 +21,14 @@ impl Client {
     /// Lists the sticker sets Telegram currently features.
     ///
     /// Setting [`offset`](GetFeaturedStickerSets::offset) lists the older featured sets instead.
+    ///
+    /// Awaiting the pager collects every set into a `Vec<StickerSet>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_featured_sticker_sets().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_featured_sticker_sets(&self) -> GetFeaturedStickerSets<'_> {
         let pages = OffsetPages::starting_at(100, 0);
         GetFeaturedStickerSets { client: self, custom_emoji: false, older: false, pages }

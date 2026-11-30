@@ -6,6 +6,14 @@ use crate::utils::input_sticker_set;
 
 impl Client {
     /// Shows one of the set's custom emoji as its thumbnail, or the first one with `None`.
+    ///
+    /// Returns the updated `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_custom_emoji_sticker_set_thumbnail("cats_by_bot", None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_custom_emoji_sticker_set_thumbnail(
         &self,
         name: &str,
