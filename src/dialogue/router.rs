@@ -254,7 +254,8 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
 
     /// Locks `key`'s conversation, loads its state and runs the first of `candidates` whose state filter accepts
     /// it, under the inner middleware of the routers around this dialogue when `ctx` is one of their updates.
-    /// `false` when none does.
+    /// `false` when none does. The state filter is checked against the state the step starts from: a state a
+    /// middleware changes while the step runs picks no other step.
     async fn run<T: Routed>(
         &self,
         steps: &[Step<S, T>],
