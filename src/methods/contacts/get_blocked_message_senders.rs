@@ -35,19 +35,22 @@ impl Client {
 }
 
 impl GetBlockedMessageSenders<'_> {
-    /// Chooses the block list. Defaults to [`BlockList::Main`].
+    /// Chooses the block list.
+    /// Defaults to [`BlockList::Main`].
     pub fn block_list(mut self, list: BlockList) -> Self {
         self.list = list;
         self
     }
 
     /// Skips this many entries from the start of the list.
+    /// Starts at 0, the beginning of the list, unless called.
     pub fn offset(mut self, offset: i32) -> Self {
         self.pages.set_offset(offset);
         self
     }
 
-    /// Stops after this many entries in total. The default reads the whole list.
+    /// Stops after this many entries in total.
+    /// The default reads the whole list.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
