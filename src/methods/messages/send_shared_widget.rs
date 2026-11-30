@@ -41,16 +41,19 @@ impl Client {
 }
 impl SendSharedWidget<'_> {
     /// Sets the chat-specific data.
+    /// Without it the field is left out of the request.
     pub fn chat_data(mut self, data: impl Into<String>) -> Self {
         self.chat_data = Some(data.into());
         self
     }
     /// Sets the caption.
+    /// Empty by default.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = caption.into();
         self
     }
     /// Shows the caption above the widget.
+    /// Off unless called.
     pub fn show_caption_above_media(mut self) -> Self {
         self.options.invert_media = true;
         self

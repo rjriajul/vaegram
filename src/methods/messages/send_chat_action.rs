@@ -84,7 +84,8 @@ impl<'a> SendChatAction<'a> {
 }
 
 impl RepeatChatAction<'_> {
-    /// Changes the time between two sends from the default 4 seconds. Zero fails with `Error::InvalidArgument`.
+    /// Changes the time between two sends from the default 4 seconds.
+    /// Zero fails with `Error::InvalidArgument`.
     pub fn repeat_delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self

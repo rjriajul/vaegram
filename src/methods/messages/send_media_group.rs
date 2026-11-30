@@ -102,6 +102,7 @@ async fn single_media(
 
 impl SendMediaGroup<'_> {
     /// Sends on behalf of the business account behind this connection id.
+    /// Without it the album is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.options.business_connection_id = Some(id.into());
         self

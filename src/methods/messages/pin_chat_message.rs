@@ -38,18 +38,21 @@ impl Client {
 
 impl PinChatMessage<'_> {
     /// Pins without notifying the members.
+    /// Off unless called.
     pub fn disable_notification(mut self) -> Self {
         self.disable_notification = true;
         self
     }
 
     /// Pins for both sides of a private chat instead of only for you.
+    /// Off unless called.
     pub fn both_sides(mut self) -> Self {
         self.both_sides = true;
         self
     }
 
     /// Pins on behalf of this business connection.
+    /// Without it the pin is made as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

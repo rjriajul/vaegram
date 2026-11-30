@@ -84,6 +84,7 @@ impl Client {
 
 impl StreamMessage<'_> {
     /// Starts the background task that sends drafts, and returns the stream to push text into.
+    /// Nothing is sent until it is called.
     pub fn start(self) -> MessageStream {
         MessageStream::spawn(self.client, self.chat_id, self.options, Kind::Text)
     }
@@ -116,7 +117,8 @@ impl MessageStream {
         true
     }
 
-    /// Returns whether the user pressed stop on the draft. Only reported when `can_stop` is set.
+    /// Returns whether the user pressed stop on the draft.
+    /// Only reported when `can_stop` is set.
     pub fn is_stopped(&self) -> bool {
         self.shared.stopped.load(Ordering::Relaxed)
     }

@@ -39,12 +39,14 @@ impl Client {
 
 impl ReportMessages<'_> {
     /// The `option` of a [`ReportOption`](crate::types::ReportOption) or of [`ReportResult::AddComment`].
+    /// Without it the request asks Telegram for the options to choose from.
     pub fn option(mut self, option: impl Into<Vec<u8>>) -> Self {
         self.option = option.into();
         self
     }
 
     /// Free-text comment to send with the report, for when Telegram asks for one.
+    /// Without it no comment is sent.
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = comment.into();
         self
