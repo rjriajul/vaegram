@@ -72,7 +72,7 @@ impl SendWidget<'_> {
         self.public_data = Some(data.into());
         self
     }
-    /// Data for this message only, up to 1024 bytes, which forwards don't carry.
+    /// Data for this message only, up to 1024 bytes.
     /// Without it the field is left out of the request.
     pub fn chat_data(mut self, data: impl Into<String>) -> Self {
         self.chat_data = Some(data.into());

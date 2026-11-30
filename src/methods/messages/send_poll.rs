@@ -115,14 +115,16 @@ impl<'a> SendPoll<'a> {
         self
     }
 
-    /// Closes the poll this many seconds after it is sent, 5-2628000.
+    /// Closes the poll this many seconds after it is sent, 5-2628000. Can't be combined with
+    /// [`close_date`](Self::close_date).
     /// Without it the poll stays open until it is closed.
     pub fn open_period(mut self, seconds: i32) -> Self {
         self.poll.close_period = Some(seconds);
         self
     }
 
-    /// Closes the poll at this Unix timestamp, at least 5 and at most 2628000 seconds in the future.
+    /// Closes the poll at this Unix timestamp, at least 5 and at most 2628000 seconds in the future. Can't be
+    /// combined with [`open_period`](Self::open_period).
     /// Without it the poll stays open until it is closed.
     pub fn close_date(mut self, unix_time: i32) -> Self {
         self.poll.close_date = Some(unix_time);

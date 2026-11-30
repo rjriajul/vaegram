@@ -67,7 +67,7 @@ impl EditMessageText<'_> {
     }
 
     /// For captions of photos, videos and animations.
-    /// Off unless called.
+    /// Off unless called, or unless the link preview options show above the text.
     pub fn show_caption_above_media(mut self) -> Self {
         self.show_caption_above_media = true;
         self
@@ -81,7 +81,7 @@ impl EditMessageText<'_> {
     }
 
     /// Which link to preview, how, and whether to show it above the text.
-    /// Replaces the client default, which applies unless this is called.
+    /// Replaces the client default, which applies unless this is called; caption edits never apply it.
     pub fn link_preview_options(mut self, options: LinkPreviewOptions) -> Self {
         self.link_preview_options = Some(options);
         self
