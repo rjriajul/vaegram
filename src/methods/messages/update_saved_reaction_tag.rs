@@ -7,6 +7,12 @@ impl Client {
     /// Sets the title of a saved messages tag.
     ///
     /// An empty `title` removes the title.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.update_saved_reaction_tag("👍", "Title").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn update_saved_reaction_tag(
         &self,
         reaction: impl Into<ReactionType>,

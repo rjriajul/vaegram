@@ -22,6 +22,12 @@ pub struct EditMessageLiveLocation<'a> {
 
 impl Client {
     /// Moves the live location in `message_id` to the new coordinates and returns the edited [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_live_location("me", 10, 52.52, 13.405).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_live_location(
         &self,
         chat_id: impl Into<PeerRef>,

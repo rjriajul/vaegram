@@ -25,6 +25,12 @@ impl Client {
     /// The items share one caption, set with [`caption`](SendPaidMedia::caption), and their own captions are
     /// ignored. Any other count or kind fails with `Error::InvalidArgument`. Awaiting the request returns the
     /// sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_paid_media("me", 100, vec![vaegram::types::InputMedia::photo("photo.jpg")]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_paid_media<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

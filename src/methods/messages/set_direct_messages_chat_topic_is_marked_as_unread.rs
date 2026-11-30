@@ -7,6 +7,12 @@ impl Client {
     /// Sets or clears the unread mark on a direct-messages topic.
     ///
     /// `chat_id` is the direct messages chat. `topic_id` is the id of the user writing to it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_direct_messages_chat_topic_is_marked_as_unread("me", 123456789, true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_direct_messages_chat_topic_is_marked_as_unread(
         &self,
         chat_id: impl Into<PeerRef>,

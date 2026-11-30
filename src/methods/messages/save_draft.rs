@@ -19,6 +19,12 @@ impl Client {
     /// Saves a draft in a chat, replacing the one there.
     ///
     /// Empty text clears the draft.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.save_draft("me", "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn save_draft(&self, chat_id: impl Into<PeerRef>, text: impl Into<Text>) -> SaveDraft<'_> {
         SaveDraft { client: self, chat_id: chat_id.into(), text: text.into(), parse_mode: None, reply_to: None }
     }

@@ -14,6 +14,12 @@ pub struct DeclineSuggestedPost<'a> {
 
 impl Client {
     /// Declines the suggested post in `message_id`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.decline_suggested_post("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn decline_suggested_post(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> DeclineSuggestedPost<'_> {
         DeclineSuggestedPost { client: self, chat_id: chat_id.into(), message_id, comment: None }
     }

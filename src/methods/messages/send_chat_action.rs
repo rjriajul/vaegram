@@ -40,6 +40,12 @@ impl Client {
     /// Shows an action such as typing or uploading in a chat for about 5 seconds.
     ///
     /// Call [`repeat`](SendChatAction::repeat) to keep it showing.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_chat_action("me", vaegram::enums::ChatAction::Typing).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_chat_action(&self, chat_id: impl Into<PeerRef>, action: ChatAction) -> SendChatAction<'_> {
         SendChatAction { client: self, chat_id: chat_id.into(), action, business_connection_id: None, top_msg_id: None }
     }

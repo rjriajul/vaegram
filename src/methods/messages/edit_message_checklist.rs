@@ -19,6 +19,15 @@ impl Client {
     /// Replaces the checklist in `message_id` and returns the edited [`Message`].
     ///
     /// The whole checklist is replaced. `InputChecklist::from(checklist)` keeps the formatting of an existing one.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     checklist: vaegram::types::InputChecklist,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_checklist("me", 10, checklist).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_checklist(
         &self,
         chat_id: impl Into<PeerRef>,

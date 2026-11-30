@@ -19,6 +19,12 @@ impl Client {
     ///
     /// `chat_id` is the direct messages chat and `topic_id` is the id of the user writing to it. Telegram deletes in
     /// batches, so awaiting repeats the request until nothing is left.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_direct_messages_chat_topic_history("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_direct_messages_chat_topic_history(
         &self,
         chat_id: impl Into<PeerRef>,

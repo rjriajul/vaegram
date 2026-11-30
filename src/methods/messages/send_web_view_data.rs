@@ -8,6 +8,12 @@ impl Client {
     /// Sends `data` from a web app to a bot, naming the opening button `button_text`.
     ///
     /// An empty `button_text` or `data` fails with `Error::InvalidArgument` before any request is sent.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_web_view_data(123456789, "Open", "{}").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_web_view_data(&self, bot_id: impl Into<PeerRef>, button_text: &str, data: &str) -> Result<()> {
         if button_text.is_empty() || data.is_empty() {
             return Err(Error::InvalidArgument("send_web_view_data takes a button text and data"));

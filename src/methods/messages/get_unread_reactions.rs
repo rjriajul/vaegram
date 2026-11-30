@@ -16,6 +16,14 @@ pub struct GetUnreadReactions<'a> {
 
 impl Client {
     /// Walks your messages in a chat that have reactions you haven't seen, newest first.
+    ///
+    /// Awaiting the pager collects every message into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_unread_reactions("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_unread_reactions(&self, chat_id: impl Into<PeerRef>) -> GetUnreadReactions<'_> {
         GetUnreadReactions { client: self, chat_id: chat_id.into(), top_msg_id: None, pages: Pages::new() }
     }

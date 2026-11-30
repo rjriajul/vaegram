@@ -20,6 +20,12 @@ impl Client {
     /// Sends a point on the map.
     ///
     /// Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_location("me", 52.52, 13.405).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_location(&self, chat_id: impl Into<PeerRef>, latitude: f64, longitude: f64) -> SendLocation<'_> {
         SendLocation {
             client: self,

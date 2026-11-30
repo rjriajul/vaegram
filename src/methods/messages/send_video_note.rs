@@ -18,6 +18,12 @@ impl Client {
     /// Sends a round video message.
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`crate::types::Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_video_note("me", "note.mp4").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_video_note<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

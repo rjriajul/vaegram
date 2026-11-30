@@ -23,6 +23,12 @@ pub struct EditMessageText<'a> {
 
 impl Client {
     /// Replaces the text of `message_id` and returns the edited [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_text("me", 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_text(
         &self,
         chat_id: impl Into<PeerRef>,

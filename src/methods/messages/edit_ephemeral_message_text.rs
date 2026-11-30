@@ -23,6 +23,12 @@ impl Client {
     /// Replaces the text of an ephemeral message that `receiver_user_id` sees.
     ///
     /// Awaiting the request returns the edited [`EphemeralMessage`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_ephemeral_message_text("me", 123456789, 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_ephemeral_message_text(
         &self,
         chat_id: impl Into<PeerRef>,

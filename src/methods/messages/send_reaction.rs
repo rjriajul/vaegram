@@ -20,6 +20,12 @@ impl Client {
     /// Sets the current account's reactions on a message.
     ///
     /// Awaiting the request without adding any reaction removes the existing ones.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_reaction("me", 10).reaction("👍").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_reaction(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> SendReaction<'_> {
         SendReaction {
             client: self,

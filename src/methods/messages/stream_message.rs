@@ -68,6 +68,15 @@ impl Client {
     ///
     /// Long text continues in a new message every 4096 UTF-16 units. Parts are formatted separately, so with a
     /// parse mode keep each tag inside one chunk. Call [`start`](StreamMessage::start) to begin.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let stream = client.stream_message("me").start();
+    /// stream.push("Hello, ");
+    /// stream.push("world!");
+    /// let messages = stream.finish().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn stream_message(&self, chat_id: impl Into<PeerRef>) -> StreamMessage<'_> {
         StreamMessage { client: self, chat_id: chat_id.into(), options: DraftOptions::default() }
     }

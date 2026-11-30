@@ -5,6 +5,12 @@ use crate::types::ReactionType;
 
 impl Client {
     /// Returns the reactions Telegram suggests as tags in Saved Messages.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_default_tag_reactions().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_default_tag_reactions(&self) -> Result<Vec<ReactionType>> {
         match self.invoke(&functions::messages::GetDefaultTagReactions { hash: 0 }).await? {
             base::messages::Reactions::Reactions(r) => Ok(r.reactions.iter().filter_map(ReactionType::parse).collect()),

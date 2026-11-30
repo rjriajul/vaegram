@@ -3,8 +3,19 @@ use crate::Client;
 use crate::types::{InlineMessageId, MessageText, Text};
 
 impl Client {
+    /// Replaces the caption of an inline message.
+    ///
     /// An empty caption removes it. An inline message id the Bot API layer couldn't decode is refused like
     /// [`edit_inline_text`](Client::edit_inline_text).
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// # ) -> vaegram::Result<()> {
+    /// client.edit_inline_caption(inline_message_id, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_inline_caption(
         &self,
         inline_message_id: InlineMessageId,

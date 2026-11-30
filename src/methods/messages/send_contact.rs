@@ -17,6 +17,12 @@ impl Client {
     /// Sends a phone contact card.
     ///
     /// Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_contact("me", "+15551234567", "Alice").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_contact(
         &self,
         chat_id: impl Into<PeerRef>,

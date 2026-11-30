@@ -18,6 +18,14 @@ pub struct GetDiscussionReplies<'a> {
 
 impl Client {
     /// Walks the replies to `message_id` in `chat_id`.
+    ///
+    /// Awaiting the pager collects every reply into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_discussion_replies("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_discussion_replies(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> GetDiscussionReplies<'_> {
         GetDiscussionReplies { client: self, chat_id: chat_id.into(), message_id, pages: Pages::new() }
     }

@@ -11,6 +11,12 @@ impl Client {
     ///
     /// Telegram takes 200 ids per call, so longer lists go in several calls and the stickers come back in the
     /// order of the ids. Ids Telegram doesn't know are skipped.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_custom_emoji_stickers(&[1234567890]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_custom_emoji_stickers(&self, custom_emoji_ids: &[i64]) -> Result<Vec<Sticker>> {
         let mut stickers = Vec::with_capacity(custom_emoji_ids.len());
         for chunk in custom_emoji_ids.chunks(MAX_IDS_PER_CALL) {

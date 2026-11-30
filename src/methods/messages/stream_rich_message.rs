@@ -30,6 +30,14 @@ impl Client {
     /// [`finish`](RichMessageStream::finish) sends it as one message with
     /// [`send_rich_message`](Client::send_rich_message). There is no local length limit: a message too long for
     /// Telegram fails at `finish` with Telegram's error. Call [`start`](StreamRichMessage::start) to begin.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let stream = client.stream_rich_message("me").start();
+    /// stream.push("Hello, ");
+    /// let message = stream.finish().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn stream_rich_message(&self, chat_id: impl Into<PeerRef>) -> StreamRichMessage<'_> {
         StreamRichMessage { client: self, chat_id: chat_id.into(), html: false, options: DraftOptions::default() }
     }

@@ -6,6 +6,12 @@ use crate::types::{EphemeralMessage, PeerRef};
 
 impl Client {
     /// Returns the welcome messages of a chat as [`EphemeralMessage`]s. Empty if there are none.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_welcome_messages("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_welcome_messages(&self, chat_id: impl Into<PeerRef>) -> Result<Vec<EphemeralMessage>> {
         let request = functions::ephemeral::GetWelcomeMessages { peer: self.resolve_peer(chat_id).await?, hash: 0 };
         Ok(match self.invoke(&request).await? {

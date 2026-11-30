@@ -18,6 +18,12 @@ impl Client {
     /// Pins a message in a chat.
     ///
     /// In private chats the pin is only for you unless [`PinChatMessage::both_sides`] is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.pin_chat_message("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn pin_chat_message(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> PinChatMessage<'_> {
         PinChatMessage {
             client: self,

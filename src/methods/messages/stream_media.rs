@@ -8,6 +8,12 @@ impl Client {
     ///
     /// For a byte range, use [`DownloadMedia::offset`](super::DownloadMedia::offset) and
     /// [`limit`](super::DownloadMedia::limit): `client.download_media(media).offset(o).limit(n).stream()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _stream = client.stream_media("AgACAgQAAxkBAAIAAAA");
+    /// # Ok(()) }
+    /// ```
     pub fn stream_media(&self, media: impl TryInto<FileLocation, Error: Into<Error>>) -> MediaStream<'_> {
         self.download_media(media).stream()
     }

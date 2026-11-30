@@ -20,6 +20,14 @@ impl Client {
     ///
     /// Without [`query`](SearchMessagesCount::query), [`from_user`](SearchMessagesCount::from_user) or
     /// [`filter`](SearchMessagesCount::filter) it counts every message.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_messages_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_messages_count(&self, chat_id: impl Into<PeerRef>) -> SearchMessagesCount<'_> {
         SearchMessagesCount {
             client: self,

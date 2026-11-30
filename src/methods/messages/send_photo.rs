@@ -18,6 +18,12 @@ impl Client {
     /// Sends a photo.
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`crate::types::Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_photo("me", "photo.jpg").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_photo<'a>(&'a self, chat_id: impl Into<PeerRef>, photo: impl Into<FileSource<'a>>) -> SendPhoto<'a> {
         let media = InputMedia::photo(photo);
         SendPhoto { client: self, chat_id: chat_id.into(), media, options: SendOptions::default(), progress: None }

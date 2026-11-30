@@ -7,6 +7,15 @@ impl Client {
     ///
     /// Sending again with the same `draft_id` updates the draft. Same as [`Client::send_message_draft`] with a rich
     /// message; the parse mode setters of the request don't apply to it.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     rich_message: vaegram::types::InputRichMessage,
+    /// # ) -> vaegram::Result<()> {
+    /// client.send_rich_message_draft("me", 1, rich_message).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_rich_message_draft(
         &self,
         chat_id: impl Into<PeerRef>,

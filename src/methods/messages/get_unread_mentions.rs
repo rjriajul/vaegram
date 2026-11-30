@@ -16,6 +16,14 @@ pub struct GetUnreadMentions<'a> {
 
 impl Client {
     /// Walks the unread messages that mention you in a chat, newest first.
+    ///
+    /// Awaiting the pager collects every mention into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_unread_mentions("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_unread_mentions(&self, chat_id: impl Into<PeerRef>) -> GetUnreadMentions<'_> {
         GetUnreadMentions { client: self, chat_id: chat_id.into(), top_msg_id: None, pages: Pages::new() }
     }

@@ -7,6 +7,12 @@ impl Client {
     ///
     /// Awaiting the [`EditEphemeralMessage`] returns the edited
     /// [`EphemeralMessage`](crate::types::EphemeralMessage).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_ephemeral_message_caption("me", 123456789, 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_ephemeral_message_caption(
         &self,
         chat_id: impl Into<PeerRef>,

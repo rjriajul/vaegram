@@ -8,6 +8,12 @@ impl Client {
     /// Reports the reaction one member put on a message in a group or channel the account administers.
     ///
     /// `reaction_peer` is the user or chat that reacted.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.report_reaction("-1001234567890", 10, 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn report_reaction(
         &self,
         chat_id: impl Into<PeerRef>,

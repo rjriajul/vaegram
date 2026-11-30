@@ -19,6 +19,12 @@ impl Client {
     /// Opens a mini app of a bot, picked by its `short_name`, from a chat.
     ///
     /// Returns the [`WebView`] to load.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.request_app_web_view("me", 123456789, "app").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn request_app_web_view(
         &self,
         chat_id: impl Into<PeerRef>,
