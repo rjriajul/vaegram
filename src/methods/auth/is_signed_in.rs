@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn the_cached_account_is_a_signed_in_client() {
-        let (client, _recorder) = Client::recording();
+        let client = Client::offline();
         client.0.me.lock().unwrap().id = 1001;
         assert!(client.is_signed_in());
         client.0.me.lock().unwrap().id = 0;
