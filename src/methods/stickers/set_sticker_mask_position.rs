@@ -19,7 +19,7 @@ impl Client {
     /// #     sticker: &vaegram::types::Sticker,
     /// #     position: vaegram::types::MaskPosition,
     /// # ) -> vaegram::Result<()> {
-    /// let _ = client.set_sticker_mask_position(sticker, mask_position).await?;
+    /// let _ = client.set_sticker_mask_position(sticker, position).await?;
     /// # Ok(()) }
     /// ```
     pub async fn set_sticker_mask_position(&self, sticker: &Sticker, position: MaskPosition) -> Result<StickerSet> {
