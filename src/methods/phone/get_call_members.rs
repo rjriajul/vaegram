@@ -33,7 +33,8 @@ impl Client {
 }
 
 impl GetCallMembers<'_> {
-    /// Stops after this many members. The default reads them all.
+    /// Stops after this many members.
+    /// Without it the pager reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
