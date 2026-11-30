@@ -52,19 +52,24 @@ impl Client {
 }
 
 impl<'a> SendChatAction<'a> {
-    /// Sends the action through this business connection.
+    /// Sends the action through this business connection. Without it the action goes out as the
+    /// account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self
     }
 
     /// Shows the action in this forum topic or thread. A repeating action keeps it.
+    ///
+    /// Without it the action is sent with no thread, so it shows in the chat itself.
     pub fn message_thread_id(mut self, id: i32) -> Self {
         self.top_msg_id = Some(id);
         self
     }
 
     /// Repeats the action every 4 seconds, since Telegram shows it for about 5.
+    ///
+    /// Without it the action is sent once and stops after those 5 seconds.
     pub fn repeat(self) -> RepeatChatAction<'a> {
         RepeatChatAction { send: self, delay: REPEAT_DELAY }
     }
