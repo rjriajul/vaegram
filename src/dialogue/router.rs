@@ -1,7 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::key::{sender, topic};
@@ -281,17 +280,13 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         // The step runs as a handler call, wrapped by the inner middleware of the routers around this one, once the
         // state said a step takes the update.
         let ctx_item = UpdateContext::new(ctx.client().clone(), ctx.kind(), item.clone(), ctx.data().clone());
-        let ran = Arc::new(AtomicBool::new(false));
-        let taken = Arc::clone(&ran);
         let terminal: Terminal = Box::new(move |_ctx: UpdateContext| -> BoxFuture {
-            Box::pin(async move {
-                (handler)(item, dialogue).await?;
-                taken.store(true, Ordering::Relaxed);
-                Ok(())
-            })
+            Box::pin(async move { (handler)(item, dialogue).await })
         });
         chain(ctx.inner(), ctx_item, terminal).await?;
-        Ok(ran.load(Ordering::Relaxed))
+        // A middleware that returns without running `next` skips the step, and the update counts as taken: its group's
+        // turn is over, as it is for a route the middleware skipped (`handlers/router.rs`, `inner_middleware`).
+        Ok(true)
     }
 }
 

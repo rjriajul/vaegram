@@ -579,6 +579,39 @@ async fn a_step_whose_state_does_not_match_does_not_run_the_inner_middleware() {
 }
 
 #[tokio::test]
+async fn an_inner_middleware_that_skips_takes_the_dialogues_turn() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |_ctx: UpdateContext, _next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            Ok(())
+        }
+    });
+    let mut flow = DialogueRouter::new("skip", MemoryStorage::<u8>::new());
+    let step = log.clone();
+    flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
+        let step = step.clone();
+        async move {
+            push(&step, "step");
+            dlg.set(1).await
+        }
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::text(), note(&log, "sibling"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    // Returning without `next` skips the step, and still takes the group's turn: the added route after it gets
+    // nothing, as `Router::inner_middleware` says of a skipped handler.
+    assert_eq!(take(&log), ["inner"]);
+}
+
+#[tokio::test]
 async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes() {
     let (client, recorder) = Client::recording();
     let log = log();
