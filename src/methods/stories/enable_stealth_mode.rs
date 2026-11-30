@@ -28,13 +28,15 @@ impl Client {
 }
 
 impl EnableStealthMode<'_> {
-    /// Hides the stories you viewed in the recent past from their authors.
+    /// Hides the stories the account viewed recently from their authors.
+    /// Off unless called.
     pub fn past(mut self) -> Self {
         self.past = true;
         self
     }
 
-    /// Hides the stories you view in the coming period from their authors.
+    /// Hides the stories the account views in the coming period from their authors.
+    /// Off unless called.
     pub fn future(mut self) -> Self {
         self.future = true;
         self

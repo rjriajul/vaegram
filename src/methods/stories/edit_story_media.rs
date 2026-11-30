@@ -54,12 +54,14 @@ impl Client {
 
 impl EditStoryMedia<'_> {
     /// Replaces the story's media areas. An empty list removes them.
+    /// Without it the existing areas stay as they are.
     pub fn media_areas(mut self, areas: impl IntoIterator<Item = StoryArea>) -> Self {
         self.areas = Some(areas.into_iter().collect());
         self
     }
 
-    /// Replaces the caption. An empty one removes it.
+    /// Replaces the caption. An empty one removes it; without it the caption stays as it is.
+    /// Telegram allows 0-2048 characters after entities parsing.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = Some(caption.into());
         self

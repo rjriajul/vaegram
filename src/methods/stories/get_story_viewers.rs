@@ -31,7 +31,8 @@ impl Client {
 }
 
 impl GetStoryViewers<'_> {
-    /// Stops after this many viewers in total. The default reads them all.
+    /// Stops after this many viewers in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

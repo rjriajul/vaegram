@@ -70,6 +70,7 @@ impl SendStory<'_> {
     }
 
     /// Chooses who can see the story.
+    /// Without it everyone can see it.
     pub fn privacy(mut self, privacy: StoriesPrivacyRules) -> Self {
         self.privacy = privacy;
         self
@@ -84,18 +85,21 @@ impl SendStory<'_> {
     }
 
     /// Pins the story to the chat's profile.
+    /// Off unless called.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
         self
     }
 
     /// Attaches interactive areas to the story, such as locations or reactions.
+    /// Without it the story has no interactive areas.
     pub fn media_areas(mut self, areas: impl IntoIterator<Item = StoryArea>) -> Self {
         self.areas = areas.into_iter().collect();
         self
     }
 
     /// Stops viewers from forwarding or saving the story.
+    /// Off unless called.
     pub fn protect_content(mut self) -> Self {
         self.protect_content = true;
         self
@@ -110,18 +114,21 @@ impl SendStory<'_> {
     }
 
     /// Adds the story to the albums with these ids.
+    /// Without it the story joins no albums.
     pub fn albums(mut self, album_ids: impl IntoIterator<Item = i32>) -> Self {
         self.albums = Some(album_ids.into_iter().collect());
         self
     }
 
     /// Posts the story as a repost of another chat's story.
+    /// Without it the story is posted as the account's own content.
     pub fn fwd_from(mut self, chat_id: impl Into<PeerRef>, story_id: i32) -> Self {
         self.repost = Some((chat_id.into(), story_id));
         self
     }
 
     /// Marks a repost as changed from the original.
+    /// Off unless called.
     pub fn fwd_modified(mut self) -> Self {
         self.repost_modified = true;
         self
