@@ -5,10 +5,9 @@ use crate::Client;
 impl Client {
     /// Closes the session like [`disconnect`](Self::disconnect), but awaits the storage's last save.
     ///
-    /// [`disconnect`](Self::disconnect), awaiting the storage's last save instead of blocking the thread on it: on a
-    /// `current_thread` runtime every other task keeps running meanwhile. When it returns, the update state is saved
-    /// and the storage closed, so a new client can open the same session; an engine that takes longer than 10 seconds
-    /// is given up on and reported as
+    /// On a `current_thread` runtime every other task keeps running meanwhile. When it returns, the update state is
+    /// saved and the storage closed, so a new client can open the same session; an engine that takes longer than
+    /// 10 seconds is given up on and reported as
     /// [`ClientEvent::StorageFailed`](crate::enums::ClientEvent::StorageFailed).
     ///
     /// Dropping the last clone saves too, but on a runtime's thread in the background (see [`Client`]): await this
