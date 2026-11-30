@@ -9,6 +9,14 @@ impl Client {
     /// Logs in by QR code: `show` gets each fresh `tg://login` link to render until someone scans it.
     ///
     /// With two-step verification on this fails with `SESSION_PASSWORD_NEEDED`; call `check_password` then.
+    ///
+    /// Returns the signed-in `User`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _user = client.authorize_qr(|link| println!("{link}")).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn authorize_qr(&self, mut show: impl FnMut(&str)) -> Result<User> {
         loop {
             let expires = match self.sign_in_qrcode().await? {

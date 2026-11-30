@@ -13,6 +13,12 @@ impl Client {
     /// This is [`send_phone_number_code`](Client::send_phone_number_code) with its defaults: a login code and
     /// Telegram's default delivery settings. Use that builder instead to change the delivery settings, pass a
     /// reCAPTCHA token Telegram asked for, or send a code for changing or verifying a number.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_code("+15551234567").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_code(&self, phone_number: &str) -> Result<SentCode> {
         self.send_phone_number_code(phone_number).await
     }

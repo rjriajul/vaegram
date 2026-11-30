@@ -8,6 +8,14 @@ impl Client {
     ///
     /// Pass the `phone_code_hash` of the login code, after [`sign_in`](Client::sign_in) failed with
     /// `Error::SignUpRequired`.
+    ///
+    /// Returns the new `User`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _user = client.sign_up("+15551234567", "phone_code_hash", "Alice", "Smith").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn sign_up(
         &self,
         phone_number: &str,

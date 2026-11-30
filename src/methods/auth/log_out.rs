@@ -8,6 +8,12 @@ impl Client {
     /// was built with another [`storage_engine`](crate::ClientBuilder::storage_engine).
     ///
     /// After this the client saves nothing more, a later sign-in included. Build a new `Client` to log in again.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.log_out().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn log_out(&self) -> Result<()> {
         self.invoke(&functions::auth::LogOut {}).await?;
         self.forget_account();

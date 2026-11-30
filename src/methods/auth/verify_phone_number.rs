@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Checks the code `send_phone_number_code` with `PhoneNumberCodeType::Verify` sent, with the hash it returned.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.verify_phone_number("+15551234567", "phone_code_hash", "12345").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn verify_phone_number(&self, phone_number: &str, phone_code_hash: &str, phone_code: &str) -> Result<()> {
         let request = functions::account::VerifyPhone {
             phone_number: phone_number.into(),

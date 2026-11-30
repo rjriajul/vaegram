@@ -5,6 +5,12 @@ use crate::types::TermsOfService;
 
 impl Client {
     /// Returns the terms of service Telegram wants accepted. `None` if there is nothing new.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_terms_of_service_update().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_terms_of_service_update(&self) -> Result<Option<TermsOfService>> {
         let update = self.invoke(&functions::help::GetTermsOfServiceUpdate {}).await?;
         let base::help::TermsOfServiceUpdate::TermsOfServiceUpdate(u) = update else { return Ok(None) };
