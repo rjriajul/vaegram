@@ -79,6 +79,8 @@ pub struct ClientBuilder {
     bot_api: Option<String>,
     #[cfg(feature = "bot-api")]
     bot_api_url: Option<String>,
+    #[cfg(feature = "bot-api")]
+    bot_api_timeout: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -120,6 +122,15 @@ impl ClientBuilder {
     #[cfg(feature = "bot-api")]
     pub fn bot_api_url(mut self, url: impl Into<String>) -> Self {
         self.bot_api_url = Some(url.into());
+        self
+    }
+
+    /// How long one JSON Bot API request may take, 75 seconds unless set; it must be longer than any `getUpdates`
+    /// long-poll timeout. File downloads aren't bounded as a whole, but wait this long at most for each piece.
+    /// Same as [`BotApiBuilder::timeout`](crate::bot_api::BotApiBuilder::timeout).
+    #[cfg(feature = "bot-api")]
+    pub fn bot_api_timeout(mut self, timeout: Duration) -> Self {
+        self.bot_api_timeout = Some(timeout);
         self
     }
 
@@ -747,6 +758,9 @@ impl ClientBuilder {
         if let Some(url) = self.bot_api_url.take() {
             api = api.url(url);
         }
+        if let Some(timeout) = self.bot_api_timeout.take() {
+            api = api.timeout(timeout);
+        }
         let events = Arc::new(Events::default());
         let store = Arc::new(Store::new(Arc::new(MemoryStorage::new()), events.clone()));
         store.open().await?;
@@ -1110,6 +1124,8 @@ impl Client {
             bot_api: None,
             #[cfg(feature = "bot-api")]
             bot_api_url: None,
+            #[cfg(feature = "bot-api")]
+            bot_api_timeout: None,
         }
     }
 
@@ -1487,6 +1503,13 @@ mod tests {
         let device = &set.options.device;
         assert_eq!((device.lang_pack.as_str(), device.system_lang_code.as_deref()), ("android", Some("fr")));
         assert_eq!(device.tz_offset, Some(60));
+    }
+
+    #[cfg(feature = "bot-api")]
+    #[test]
+    fn a_bot_api_timeout_reaches_the_builder() {
+        let builder = Client::builder("t", 1, "h").bot_api_timeout(Duration::from_secs(5));
+        assert_eq!(builder.bot_api_timeout, Some(Duration::from_secs(5)));
     }
 
     #[test]
