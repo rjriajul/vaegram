@@ -19,6 +19,14 @@ impl Client {
     /// Lists the boosts a chat received.
     ///
     /// Call [`next`](GetBoostsList::next) to get each [`ChatBoost`].
+    ///
+    /// Returns the boosts as a `Vec<ChatBoost>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_boosts_list("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_boosts_list(&self, chat_id: impl Into<PeerRef>) -> GetBoostsList<'_> {
         GetBoostsList { client: self, chat_id: chat_id.into(), gifts: false, pages: OffsetPages::new(100) }
     }
