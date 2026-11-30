@@ -797,7 +797,10 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
         return Some(base::Update::UpdateBotStopped(Box::new(update)));
     }
     let user_id = chat_member_user(&c.new_chat_member).or_else(|| chat_member_user(&c.old_chat_member))?.id;
-    let invite = exported_invite(c.invite_link.as_ref());
+    // TL marks a join request with the public-join-requests invite; the Bot API says it with `via_join_request`.
+    let invite = c.invite_link.as_ref().map(|link| exported_invite(Some(link))).or_else(|| {
+        c.via_join_request.unwrap_or(false).then_some(base::ExportedChatInvite::ChatInvitePublicJoinRequests)
+    });
     if c.chat.id > -CHANNEL_OFFSET {
         let update = types::UpdateChatParticipant {
             chat_id: c.chat.id.checked_neg()?,
@@ -806,7 +809,7 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
             user_id,
             prev_participant: chat_participant(&c.old_chat_member, int(c.date)),
             new_participant: chat_participant(&c.new_chat_member, int(c.date)),
-            invite: Some(invite),
+            invite,
             qts: 0,
         };
         return Some(base::Update::UpdateChatParticipant(Box::new(update)));
@@ -819,7 +822,7 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
         user_id,
         prev_participant: channel_participant(&c.old_chat_member),
         new_participant: channel_participant(&c.new_chat_member),
-        invite: Some(invite),
+        invite,
         qts: 0,
     };
     Some(base::Update::UpdateChannelParticipant(Box::new(update)))

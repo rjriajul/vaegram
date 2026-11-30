@@ -481,14 +481,22 @@ async fn a_chat_member_change_reaches_chat_member_updated() {
         "old_chat_member": member("member", 7),
         "new_chat_member": administrator(7),
     });
-    let stub = Stub::start(vec![update(18, "chat_member", change)]).await;
+    let joined = json!({
+        "chat": supergroup(CHANNEL),
+        "from": user(8, "Admin"),
+        "date": DATE,
+        "old_chat_member": member("left", 7),
+        "new_chat_member": member("member", 7),
+        "via_join_request": true,
+    });
+    let stub = Stub::start(vec![update(18, "chat_member", change), update(19, "chat_member", joined)]).await;
     let client = stub.client("bot_api_spec_updates").await;
     let (tx, mut seen) = mpsc::unbounded_channel();
     client.on_chat_member_updated(filters::all(), move |c| {
         let tx = tx.clone();
         async move {
             let statuses = (c.old_chat_member.map(|m| m.status), c.new_chat_member.map(|m| (m.status, m.user.id)));
-            let _ = tx.send((c.chat.id, c.from_user.id, c.date, statuses));
+            let _ = tx.send((c.chat.id, c.from_user.id, c.date, statuses, c.invite_link.is_some(), c.via_join_request));
             Ok::<_, Error>(())
         }
     });
@@ -498,6 +506,11 @@ async fn a_chat_member_change_reaches_chat_member_updated() {
     assert_eq!((change.0, change.1, change.2), (-42, 8, DATE));
     assert_eq!(change.3.0, Some(ChatMemberStatus::Member));
     assert_eq!(change.3.1, Some((ChatMemberStatus::Administrator, 7)));
+    // No invite link and no join request: the member was added directly.
+    assert_eq!((change.4, change.5), (false, false));
+
+    let joined = one(&mut seen).await;
+    assert_eq!((joined.0, joined.4, joined.5), (CHANNEL, false, true));
     end(&client, handle).await;
 }
 
