@@ -527,6 +527,9 @@ async fn the_gift_shop_lists_prices_limits_and_colors() {
     let one_count = &gifts[2];
     assert!(one_count.is_limited);
     assert_eq!(one_count.total_count, Some(10));
+    // The Bot API sent no `remaining_count`; the bridge mirrors `total_count` into it, so nothing is sold out.
+    assert_eq!(one_count.remaining_count, Some(10));
+    assert!(!one_count.is_sold_out);
 }
 
 #[tokio::test]
