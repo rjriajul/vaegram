@@ -17,7 +17,7 @@ pub struct ChatMember {
     pub is_member: bool,
     /// The member's custom title or rank. `None` if they have none.
     pub custom_title: Option<String>,
-    /// Unix time the member joined. `None` for owners and members who left.
+    /// Unix time the member joined. `None` for owners and for members who left or were removed.
     pub joined_date: Option<i32>,
     /// Unix time a restriction or ban ends, or a paid subscription expires. `None` if there is none.
     pub until_date: Option<i32>,
@@ -104,7 +104,8 @@ impl ChatMember {
                 };
                 ChatMember {
                     custom_title: p.rank.clone(),
-                    joined_date: Some(p.date),
+                    // A member who left keeps the date it left in, not a join date.
+                    joined_date: (!p.left).then_some(p.date),
                     until_date: (rights.until_date != 0).then_some(rights.until_date),
                     permissions,
                     is_member: !p.left && !rights.view_messages,
