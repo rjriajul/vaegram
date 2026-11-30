@@ -599,6 +599,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_repeated_channel_difference_page_delivers_its_messages_then_gives_up() {
+        let page = types::updates::ChannelDifference {
+            topics: None,
+            r#final: false,
+            pts: 1,
+            timeout: None,
+            new_messages: vec![base::Message::Message(Box::new(Message::bare(42, get_peer(get_channel_id(9)), 0)))],
+            other_updates: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        let page = base::updates::ChannelDifference::ChannelDifference(Box::new(page));
+        let (client, _sent) = Client::scripted_raw(vec![Ok(page.to_bytes())]);
+        let seen = raw_updates(&client);
+        let peer = types::InputPeerChannel { channel_id: 9, access_hash: 1 };
+        client.0.peers.lock().unwrap().insert(get_channel_id(9), base::InputPeer::InputPeerChannel(Box::new(peer)));
+        let mut d = Dispatcher::new(client, &state());
+        d.tracker.state.channels.insert(9, 1);
+        // The page names the pts the request began from and is not final: asked again, it would be the same page.
+        let result = d.channel_difference(9).await;
+        assert!(result.is_err(), "{result:?}");
+        settle().await;
+        assert_eq!((d.recovered.0, seen.lock().unwrap().len()), (1, 1), "the page's message was lost");
+    }
+
+    #[tokio::test]
     async fn channel_difference_topics_are_cached() {
         let page = types::updates::ChannelDifference {
             topics: Some(vec![full_topic()]),

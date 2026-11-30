@@ -233,12 +233,6 @@ impl Dispatcher {
                 }
                 base::updates::ChannelDifference::ChannelDifference(d) => {
                     let d = *d;
-                    // A non-final page that leaves the pts where the request began would be asked for for ever.
-                    if !d.r#final && d.pts == pts {
-                        return Err(Error::Unexpected(
-                            "updates.getChannelDifference repeated a page without moving pts",
-                        ));
-                    }
                     let entities = Arc::new(Entities::new(&self.client, d.users, d.chats));
                     self.client.0.caches.store_topics(d.topics.into_iter().flatten(), &entities);
                     for message in d.new_messages.into_iter().filter(keep) {
@@ -249,11 +243,20 @@ impl Dispatcher {
                         self.tracker.emit(update, &entities);
                         self.recovered.1 += 1;
                     }
+                    // A non-final page that leaves the pts where the request began would be asked for for ever.
+                    let repeated = !d.r#final && d.pts == pts;
                     pts = d.pts;
                     // Stored per page: a failure on a later page retries from here, not from page 1 again.
                     self.tracker.state.channels.insert(channel_id, pts);
                     if d.r#final {
                         break;
+                    }
+                    // What the repeated page brought is delivered above; the gap goes up for `Tracker::recover` to
+                    // give up on, as the common box's does.
+                    if repeated {
+                        return Err(Error::Unexpected(
+                            "updates.getChannelDifference repeated a page without moving pts",
+                        ));
                     }
                 }
             }
