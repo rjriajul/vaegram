@@ -314,6 +314,10 @@ impl Transport {
             last_name: Option<String>,
             username: Option<String>,
             #[serde(default)]
+            active_usernames: Option<Vec<String>>,
+            #[serde(default)]
+            inline_query_placeholder: Option<String>,
+            #[serde(default)]
             can_join_groups: bool,
             #[serde(default)]
             can_read_all_group_messages: bool,
@@ -349,13 +353,34 @@ impl Transport {
         user.access_hash = Some(0);
         user.first_name = Some(me.first_name);
         user.last_name = me.last_name;
-        user.username = me.username;
+        // A bot with several names sends its active ones in the list; the single `username` may be absent.
+        let active_usernames = me.active_usernames.unwrap_or_default();
+        if !active_usernames.is_empty() {
+            user.usernames = Some(
+                active_usernames
+                    .iter()
+                    .map(|username| {
+                        let u = types::Username {
+                            editable: false,
+                            active: true,
+                            deletable: false,
+                            expired: false,
+                            username: username.clone(),
+                        };
+                        base::Username::Username(u.into())
+                    })
+                    .collect(),
+            );
+        }
+        user.username = me.username.or_else(|| active_usernames.first().cloned());
         // The friendly `User` reads every capability from TL's bot flags, so the Bot API's names are mapped onto them.
         user.bot_nochats = me.is_bot && !me.can_join_groups;
         user.bot_chat_history = me.can_read_all_group_messages;
         user.bot_guestchat = me.supports_guest_queries;
         user.bot_guard = me.supports_join_request_queries;
-        user.bot_inline_placeholder = me.supports_inline_queries.then(String::new);
+        // The default placeholder is sent as nothing; the friendly flag only asks whether one is set at all.
+        user.bot_inline_placeholder =
+            me.supports_inline_queries.then(|| me.inline_query_placeholder.clone().unwrap_or_default());
         user.bot_business = me.can_connect_to_business;
         user.bot_has_main_app = me.has_main_web_app;
         user.bot_can_manage_bots = me.can_manage_bots;
