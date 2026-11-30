@@ -828,6 +828,33 @@ async fn successful_payment_and_title_changes_are_service_messages() {
 }
 
 #[tokio::test]
+async fn a_story_reply_and_a_poll_option_reply_keep_their_targets() {
+    let mut story = sent(52, private(7), user(7, "Ann"), "story answer");
+    story["reply_to_story"] = json!({ "chat": private(7), "id": 44 });
+    let mut poll = sent(53, private(7), user(7, "Ann"), "poll answer");
+    poll["reply_to_message"] = sent(12, private(7), user(8, "Bo"), "the poll");
+    poll["reply_to_poll_option_id"] = json!("a");
+    let stub = Stub::start(vec![update(33, "message", story), update(34, "message", poll)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let mut got = BTreeMap::new();
+    for _ in 0..2 {
+        let m = one(&mut seen).await;
+        got.insert(m.id, m);
+    }
+    let story = &got[&52];
+    assert_eq!(
+        (story.reply_to_story_id, story.reply_to_story_user_id, story.reply_to_message_id),
+        (Some(44), Some(7), None)
+    );
+    let poll = &got[&53];
+    assert_eq!((poll.reply_to_message_id, poll.reply_to_poll_option_id.clone()), (Some(12), Some(b"a".to_vec())));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn a_deleted_business_update_names_its_messages() {
     let deleted = json!({
         "business_connection_id": "conn-1",

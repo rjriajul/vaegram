@@ -1270,6 +1270,11 @@ pub(crate) fn inline_query(q: bot::InlineQuery, peers: &mut Peers) -> Option<bas
 }
 
 fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageReplyHeader> {
+    if let Some(story) = &m.reply_to_story {
+        peers.chat(&story.chat);
+        let header = types::MessageReplyStoryHeader { peer: get_peer(story.chat.id), story_id: int(story.id) };
+        return Some(base::MessageReplyHeader::MessageReplyStoryHeader(Box::new(header)));
+    }
     let replied = m.reply_to_message.as_ref().map(|r| int(r.message_id));
     let topic = m.message_thread_id.map(int).filter(|_| m.is_topic_message.unwrap_or(false));
     let external = m.external_reply.as_deref();
@@ -1297,6 +1302,7 @@ fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageRepl
         quote_entities: quote.and_then(|q| q.entities.as_ref()).map(|list| entities(list, peers)),
         quote_offset: quote.map(|q| int(q.position)),
         todo_item_id: m.reply_to_checklist_task_id.map(int),
+        poll_option: m.reply_to_poll_option_id.clone().map(String::into_bytes),
         ..Default::default()
     };
     Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(header)))
