@@ -11,9 +11,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
 ### Added
 
 - **Dialogues:** the `dialogue` module keeps a multi-step flow's state in a storage between updates, so it carries
-  on after a restart with a persistent one: `DialogueRouter`, `Dialogue`, the `MemoryStorage` and `JsonFileStorage`
-  (feature `dialogue-json`) stores, the scope and timeout settings, and the state filters `filters::state`,
-  `state_is`, `any_state` and `no_state`.
+  on after a restart with a persistent one: `DialogueRouter`, `Dialogue`, the `DialogueMemoryStorage` and
+  `JsonFileStorage` (feature `dialogue-json`) stores, the scope and timeout settings, and the state filters
+  `filters::state`, `state_is`, `any_state` and `no_state`.
 - **Conversations:** `Client::conversation` registers a multi-step flow written as one async function, and
   `Client::enter_conversation`/`exit_conversation` start and end it. `Conversation` awaits each next answer with
   `wait`, `wait_for`, `wait_for_callback_query` and the other `wait_*` methods, or reads a typed value with
@@ -40,7 +40,7 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   user account gets, and `daily_limit` caps a category for 24 hours.
 - **Test kit:** the `test` module runs a bot without Telegram: `Client::recording` answers the common bot requests
   itself and records what was sent, `Client::scripted` answers request by request, `TestBuilder` sets the account
-  first, and `Recorder::feed`/`push_stream` hand it updates built from `TestMessage`, `TestCallbackQuery` and
+  first, and `CallRecorder::feed`/`push_stream` hand it updates built from `TestMessage`, `TestCallbackQuery` and
   `TestUpdate`.
 - **New handlers:** `on_draft`, `on_new_login`, `on_service_notification`, `on_transcription` and
   `on_unhandled_update`; the `Update` an unhandled update arrives as names its `UpdateKind`.
@@ -62,12 +62,35 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   `From<RpcError> for Error`.
 - `Client::stop_with_timeout`, which stops the client and gives its running handlers until the deadline, and
   `Client::close`, which stops the client and saves and closes its storage in place of blocking the thread.
+- `KeyboardButton::with_contact`, `with_location`, `with_managed_bot`, `with_users`, `with_chat`, `with_poll` and
+  `with_web_app` build a button that sends or opens exactly one thing, instead of setting a request field by hand.
+- Typed errors for vaegram's own failures: `Error::MissingDependency(..)`, `Error::Conversation(ConversationError)`
+  and `Error::ChatMigrated { chat_id }`; `Error::Other` stays for a handler's own error, and
+  `Error::downcast_ref` still looks only inside it.
+- `CommandDescription::owned` and `CommandDescriptions::owned` (with `CommandDescription::aliases` taking owned
+  strings) let a command set built at run time write its help text; the derive keeps its literals static.
 - Telegram API layer 234: 11 new functions, forum topics in the difference and in dialog replies, and the changed
   literals.
 
 ### Changed
 
-- **Breaking:** the friendly types and handlers follow API layer 234 rather than 233. New enum variants and struct
+- **Breaking:** `User::has_topics_sidebar` is now `User::has_topic_sidebar`, and `User::inline_needs_location` is now
+  `User::needs_inline_query_location`, matching Bot API 10.5.
+- **Breaking:** `TransactionPartner::AffiliateProgram`'s `sponsor_user` is `Option<User>` instead of `User`: a
+  commission can arrive with no sponsoring bot named. See the migration guide for both renames.
+- **Breaking:** `dialogue::MemoryStorage` is `dialogue::DialogueMemoryStorage` and `dialogue::Record` is
+  `dialogue::DialogueRecord`, apart from the session `storage::MemoryStorage` and `storage::recording::Record`;
+  `test::Recorder` is `test::CallRecorder`, apart from `storage::recording::Recorder`. All three are new in 0.4.0, so
+  no released code breaks.
+- **Breaking:** `conversation::Answer` is `#[non_exhaustive]`, so an exhaustive `match` over it needs a `_` arm.
+- **Breaking:** the command help types drop their lifetime: `CommandDescription` and `CommandDescriptions` hold
+  `Cow<'static, …>` strings and slices, so `CommandDescriptions<'static>` is now `CommandDescriptions`, and neither
+  is `Copy`. A hand-written impl updates its return type.
+- **Breaking:** `DialogueRouter::key` takes `Option<i64>` ids and returns `Option<DialogueKey>`, keyed under the
+  dialogue's `Scope`, so no `0` sentinel; steps are documented to run in registration order, first match wins.
+- `bot_api::raw` is documented as exempt from semver: a Bot API update may add or change a raw type, field or method
+  in any 0.4.x release.
+- The friendly types and handlers follow API layer 234 rather than 233. New enum variants and struct
   fields make exhaustive `match`es and struct literals fail until the new cases are handled; see the migration
   guide for the list.
 - **Breaking:** `CallbackQuery::answer_ephemeral` now returns `SendEphemeralMessage` instead of `Result<...>`. A
