@@ -165,15 +165,7 @@ fn enter<T: Routed + Subject + Inspect>(mount: &Mount<T>, item: T, parent: &Scop
     let mut scope = parent.clone();
     scope.data.extend(&node.layer.data);
     scope.inner.extend(for_kind(&node.layer.inner, kind));
-    let mut outer: Vec<Mw> = for_kind(&node.layer.outer, kind).collect();
-    // A router with no route of this kind may still run handlers of it inside outer middleware. A dialogue's router
-    // wraps each of its steps itself from the update's context, so it is left alone; any other one, whose middleware
-    // the walk can't reach, is wrapped here, and so are the handlers it runs.
-    if handlers.is_empty() && !node.steps {
-        outer.splice(0..0, scope.inner.iter().cloned());
-        // What the outer middleware runs is wrapped by these already.
-        scope.inner.clear();
-    }
+    let outer: Vec<Mw> = for_kind(&node.layer.outer, kind).collect();
     let on_error = node.on_error.clone();
     Box::pin(async move {
         if handlers.filter.as_ref().is_some_and(|filter| !scope.test(filter, &item)) {

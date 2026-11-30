@@ -612,7 +612,7 @@ async fn an_inner_middleware_that_skips_takes_the_dialogues_turn() {
 }
 
 #[tokio::test]
-async fn a_parents_inner_middleware_wraps_a_routers_own_outer_middleware() {
+async fn a_parents_inner_middleware_does_not_wrap_a_route_less_router() {
     let (client, recorder) = Client::recording();
     let log = log();
     let mut parent = Router::new();
@@ -634,12 +634,18 @@ async fn a_parents_inner_middleware_wraps_a_routers_own_outer_middleware() {
         }
     });
     parent.include_router(only_outer);
+    parent.on_message(filters::command("go"), note(&log, "h"));
     client.include_router(parent);
 
+    // Nothing matches: the route-less router's own outer middleware runs, and no handler matched, so the inner
+    // middleware runs not at all.
     soon(recorder.feed(TestMessage::private(42, "hi"))).await;
-    // The router has no route of this kind to wrap, so the parent's inner middleware wraps its outer middleware, the
-    // walk having no other way to reach it.
-    assert_eq!(take(&log), ["inner", "outer"]);
+    assert_eq!(take(&log), ["outer"]);
+
+    // The sibling is a matched handler: the inner middleware wraps it once, and the route-less router's outer
+    // middleware stays outside it, as `Router::inner_middleware` says.
+    soon(recorder.feed(TestMessage::private(42, "/go"))).await;
+    assert_eq!(take(&log), ["outer", "inner", "h"]);
 }
 
 #[tokio::test]

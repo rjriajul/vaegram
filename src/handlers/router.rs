@@ -79,6 +79,11 @@ impl Router {
     /// takes its group's turn. A parent router's inner middleware runs outside its children's. A router that runs its
     /// handlers inside an outer middleware, as a dialogue's steps, wraps each of those calls, so this middleware runs
     /// once per step that runs, inside that outer middleware, and not at all when no step does.
+    ///
+    /// It wraps handlers, never a router's outer middleware on its own: an included router with no route of the kind
+    /// keeps its outer middleware outside this one. Work that must run per update without a handler of its own goes
+    /// in a catch-all handler (a filter like [`filters::all`](crate::filters::all)), or in this router's
+    /// [`outer_middleware`](Self::outer_middleware).
     pub fn inner_middleware<F, Fut>(&mut self, f: F) -> &mut Self
     where
         F: Fn(UpdateContext, Next) -> Fut + Send + Sync + 'static,

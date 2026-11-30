@@ -218,7 +218,6 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
                 route_callback_query(Arc::clone(&flow), ctx, next)
             });
         }
-        router.0.steps = true;
         router
     }
 
