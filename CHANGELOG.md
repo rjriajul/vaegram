@@ -120,7 +120,8 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   security guidelines recommend; the reconnect resends the pending requests, which then complete.
 - A session string, or a session file record, whose auth key is all zero is refused when it is read, instead of
   reaching the data center and failing there with `Transport(404)`. A session with no connection (offline, Bot API
-  mode, the test kit) carries a placeholder key, so the sessions it saves still open.
+  mode, the test kit) carries a placeholder key, so the sessions it saves still open. A zero-key session saved by an
+  earlier nightly is refused once: log in again to replace it.
 
 ### Removed
 
