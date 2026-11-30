@@ -80,8 +80,8 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
         Ok(state)
     }
 
-    /// The current state, `None` when the conversation has none: the snapshot this handle loaded, which a change
-    /// saved by another handle isn't in (that handle's [`update`](Self::update) is).
+    /// The current state, `None` when the conversation has none: the snapshot this handle loaded. A change saved by
+    /// another handle after that load isn't in it; [`update`](Self::update) builds on the saved state instead.
     pub fn state(&self) -> Option<S> {
         self.snapshot().clone()
     }
@@ -109,7 +109,7 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
     /// from the storage at this call, so a change another handle saved first is built on, not overwritten. A save
     /// another handle makes between that read and this write is lost; one it makes after `update` returns stands.
     /// The storage has no compare-and-set to close that gap. Returns `false`, doing nothing, when the conversation
-    /// has no state.
+    /// has no state, or when its state timed out during a long step: the expired record is removed and reads as none.
     pub async fn update(&self, f: impl FnOnce(&mut S) + Send) -> Result<bool> {
         let Some(mut state) = self.load().await? else { return Ok(false) };
         f(&mut state);
