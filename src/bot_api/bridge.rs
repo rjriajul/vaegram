@@ -212,11 +212,12 @@ impl Transport {
             Some(SEND_MESSAGE) => self.send_message(f::messages::SendMessage::from_bytes(body)?, None).await,
             Some(EDIT_MESSAGE) => self.edit_message(f::messages::EditMessage::from_bytes(body)?, None).await,
             Some(DELETE_MESSAGES) => {
-                self.delete_messages(f::messages::DeleteMessages::from_bytes(body)?.id, None).await
+                let r = f::messages::DeleteMessages::from_bytes(body)?;
+                self.delete_messages(r.id, None, r.revoke).await
             }
             Some(DELETE_CHANNEL_MESSAGES) => {
                 let r = f::channels::DeleteMessages::from_bytes(body)?;
-                self.delete_messages(r.id, Some(channel_chat_id(&r.channel)?)).await
+                self.delete_messages(r.id, Some(channel_chat_id(&r.channel)?), true).await
             }
             Some(FORWARD_MESSAGES) => self.forward_messages(f::messages::ForwardMessages::from_bytes(body)?).await,
             Some(SET_CALLBACK_ANSWER) => {
@@ -559,8 +560,9 @@ impl Transport {
         }
     }
 
-    /// `chat` for a channel's messages; other ids name their chat only through the messages the bridge saw.
-    async fn delete_messages(&self, ids: Vec<i32>, chat: Option<i64>) -> Result<Vec<u8>> {
+    /// `chat` for a channel's messages; other ids name their chat only through the messages the bridge saw. The Bot
+    /// API has no "only for me" delete, so a request that didn't ask for everyone fails outside channels.
+    async fn delete_messages(&self, ids: Vec<i32>, chat: Option<i64>, revoke: bool) -> Result<Vec<u8>> {
         let mut by_chat: Vec<(i64, Vec<i32>)> = Vec::new();
         for id in ids {
             let chat = match chat.or_else(|| self.chat_of(id)) {
@@ -571,6 +573,11 @@ impl Transport {
                     ));
                 }
             };
+            // A channel's delete always goes for everyone, whatever the flag; any other chat can only be deleted
+            // for everyone, so a request that asked for less is refused before anything is sent.
+            if !revoke && chat > -CHANNEL_OFFSET {
+                return Err(unsupported("deleting messages only for this account"));
+            }
             match by_chat.iter_mut().find(|(known, _)| *known == chat) {
                 Some((_, ids)) => ids.push(id),
                 None => by_chat.push((chat, vec![id])),
