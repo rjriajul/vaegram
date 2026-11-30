@@ -147,20 +147,36 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
                 continue;
             }
         };
-        failures = 0;
         if skip {
             skip = false;
+            failures = 0;
             if let Some(last) = updates.last().and_then(update_id) {
                 transport.handed.fetch_max(last.saturating_add(1), Ordering::AcqRel);
             }
             continue;
         }
+        let handed = transport.handed.load(Ordering::Acquire);
+        let count = updates.len();
         for value in updates {
             if !hand_on(transport, value).await {
                 return None;
             }
         }
+        // A reply whose updates couldn't move the offset (`update_id` missing, say) would be asked for again at
+        // once, with the same offset, for ever: it counts as a failed poll and waits as one does. An empty reply is
+        // the long poll's own wait and asks again at once.
+        if !progressed(handed, transport.handed.load(Ordering::Acquire), count) {
+            backoff(&mut failures, None).await;
+            continue;
+        }
+        failures = 0;
     }
+}
+
+/// Whether a `getUpdates` reply moved the offset, or carried nothing to move it: no update at all, or one with an
+/// id not below what was already handed.
+fn progressed(before: i64, after: i64, count: usize) -> bool {
+    count == 0 || after != before
 }
 
 /// Waits, woken by the queue itself, until the dispatcher took every queued update: all of the queue's room is
@@ -259,7 +275,7 @@ mod tests {
     use serde_json::json;
     use tokio::sync::mpsc;
 
-    use super::{Transport, backoff_wait, fatal, hand_on, queue};
+    use super::{Transport, backoff, backoff_wait, fatal, hand_on, progressed, queue};
     use crate::bot_api::BotApi;
     use crate::enums::ClientEvent;
     use crate::errors::{Error, RpcError};
@@ -304,6 +320,31 @@ mod tests {
             matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
             "the update was dropped without a word"
         );
+        assert!(reported.try_recv().is_err(), "more than one event per poll");
+    }
+
+    #[test]
+    fn a_reply_that_moves_the_offset_nothing_is_no_progress() {
+        // An id-less update: the offset stays, so polling would ask for it again at once.
+        assert!(!progressed(7, 7, 1));
+        // The long poll's own empty answer is not a failed poll.
+        assert!(progressed(7, 7, 0));
+        // A handed-on update moves the offset.
+        assert!(progressed(7, 8, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_without_progress_waits_before_asking_again() {
+        let mut failures = 0;
+        let mut waiting = Box::pin(backoff(&mut failures, None));
+        // A wait, not an immediate retry: a millisecond of the paused clock passes with the backoff still running.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), &mut waiting).await.is_err(),
+            "the poll would ask again at once"
+        );
+        tokio::time::advance(Duration::from_millis(999)).await;
+        waiting.await;
+        assert_eq!(failures, 1);
     }
 
     #[test]
