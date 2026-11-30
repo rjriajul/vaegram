@@ -775,8 +775,9 @@ fn reaction(kind: &bot::ReactionType) -> Option<base::Reaction> {
     })
 }
 
-/// A member's status change, as a channel's participant update or a basic group's. `None` for a status this layer
-/// has no TL participant for.
+/// A member's status change, as a channel's participant update or a basic group's; a private chat's, which the Bot
+/// API sends only for a block or unblock, as `updateBotStopped`. `None` for a status this layer has no TL
+/// participant for.
 fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<base::Update> {
     peers.user(&c.from);
     peers.chat(&c.chat);
@@ -784,6 +785,16 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
         if let Some(user) = chat_member_user(member) {
             peers.user(user);
         }
+    }
+    // A private chat has no participant list: a block or unblock is what the Bot API reports here.
+    if c.chat.id > 0 {
+        let update = types::UpdateBotStopped {
+            user_id: c.chat.id,
+            date: int(c.date),
+            stopped: matches!(c.new_chat_member, bot::ChatMember::Banned(_)),
+            qts: 0,
+        };
+        return Some(base::Update::UpdateBotStopped(Box::new(update)));
     }
     let user_id = chat_member_user(&c.new_chat_member).or_else(|| chat_member_user(&c.old_chat_member))?.id;
     let invite = exported_invite(c.invite_link.as_ref());

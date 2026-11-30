@@ -502,6 +502,35 @@ async fn a_chat_member_change_reaches_chat_member_updated() {
 }
 
 #[tokio::test]
+async fn a_private_chat_block_reaches_my_chat_member() {
+    let change = json!({
+        "chat": private(7),
+        "from": user(7, "Ann"),
+        "date": DATE,
+        "old_chat_member": { "status": "member", "user": bot(BOT) },
+        "new_chat_member": { "status": "kicked", "user": bot(BOT) },
+    });
+    let stub = Stub::start(vec![update(20, "my_chat_member", change)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    client.on_my_chat_member(filters::private(), move |c| {
+        let tx = tx.clone();
+        async move {
+            let statuses = (c.old_chat_member.map(|m| m.status), c.new_chat_member.map(|m| (m.status, m.user.id)));
+            let _ = tx.send((c.chat.id, c.chat.kind, c.from_user.id, statuses));
+            Ok::<_, Error>(())
+        }
+    });
+    let handle = run(&client);
+
+    let change = one(&mut seen).await;
+    assert_eq!((change.0, change.1, change.2), (7, ChatType::Private, 7));
+    assert_eq!(change.3.0, Some(ChatMemberStatus::Member));
+    assert_eq!(change.3.1, Some((ChatMemberStatus::Banned, BOT)));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn the_bots_own_membership_change_reaches_my_chat_member() {
     let change = json!({
         "chat": supergroup(CHANNEL),
