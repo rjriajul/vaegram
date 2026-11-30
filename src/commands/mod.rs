@@ -21,7 +21,7 @@
 //!     Ban(i64),
 //! }
 //!
-//! static HELP: [CommandDescription<'static>; 2] =
+//! static HELP: [CommandDescription; 2] =
 //!     [CommandDescription::new("/", "start", "Start the bot"), CommandDescription::new("/", "ban", "Ban a user")];
 //!
 //! impl BotCommands for Cmd {
@@ -42,10 +42,10 @@
 //!     }
 //!
 //!     fn bot_commands() -> Vec<BotCommand> {
-//!         HELP.iter().map(|d| BotCommand::new(d.command, d.description)).collect()
+//!         HELP.iter().map(|d| BotCommand::new(d.command.as_ref(), d.description.as_ref())).collect()
 //!     }
 //!
-//!     fn descriptions() -> CommandDescriptions<'static> {
+//!     fn descriptions() -> CommandDescriptions {
 //!         CommandDescriptions::new(&HELP)
 //!     }
 //! }
@@ -80,6 +80,7 @@
 //! # }
 //! ```
 
+use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 use std::str::FromStr;
@@ -117,7 +118,7 @@ pub trait BotCommands: Sized {
     }
 
     /// The help text, shown with `to_string()`.
-    fn descriptions() -> CommandDescriptions<'static>;
+    fn descriptions() -> CommandDescriptions;
 }
 
 /// Why text didn't parse as a command of a [`BotCommands`](trait@BotCommands) set.
@@ -319,36 +320,56 @@ where
 }
 
 /// One command's line in the help text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandDescription<'a> {
+///
+/// The strings are static when built with [`new`](Self::new), as the derive does, and owned when built with
+/// [`owned`](Self::owned), for a help text whose commands are known only at run time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandDescription {
     /// Prefix shown before the name, such as `/`.
-    pub prefix: &'a str,
+    pub prefix: Cow<'static, str>,
     /// Command name.
-    pub command: &'a str,
+    pub command: Cow<'static, str>,
     /// Other names the command answers to.
-    pub aliases: &'a [&'a str],
+    pub aliases: Cow<'static, [Cow<'static, str>]>,
     /// What the command does; empty for none. A description that also goes to the bot's menu must be 3 to 256
     /// characters long, or Telegram refuses the menu.
-    pub description: &'a str,
+    pub description: Cow<'static, str>,
 }
 
-impl<'a> CommandDescription<'a> {
-    /// A command without aliases.
-    pub const fn new(prefix: &'a str, command: &'a str, description: &'a str) -> Self {
-        CommandDescription { prefix, command, aliases: &[], description }
+impl CommandDescription {
+    /// A command without aliases, from static text, for a `static` list.
+    pub const fn new(prefix: &'static str, command: &'static str, description: &'static str) -> Self {
+        CommandDescription {
+            prefix: Cow::Borrowed(prefix),
+            command: Cow::Borrowed(command),
+            aliases: Cow::Owned(Vec::new()),
+            description: Cow::Borrowed(description),
+        }
+    }
+
+    /// A command without aliases, from text built at run time.
+    #[must_use]
+    pub fn owned(prefix: impl Into<String>, command: impl Into<String>, description: impl Into<String>) -> Self {
+        CommandDescription {
+            prefix: Cow::Owned(prefix.into()),
+            command: Cow::Owned(command.into()),
+            aliases: Cow::Owned(Vec::new()),
+            description: Cow::Owned(description.into()),
+        }
     }
 
     /// Sets the aliases shown after the name.
     #[must_use]
-    pub const fn aliases(self, aliases: &'a [&'a str]) -> Self {
-        CommandDescription { aliases, ..self }
+    pub fn aliases(self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let aliases: Vec<Cow<'static, str>> = aliases.into_iter().map(|alias| Cow::Owned(alias.into())).collect();
+        CommandDescription { aliases: Cow::Owned(aliases), ..self }
     }
 }
 
-impl fmt::Display for CommandDescription<'_> {
+impl fmt::Display for CommandDescription {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}{}", self.prefix, self.command)?;
-        for alias in self.aliases {
+        for alias in self.aliases.iter() {
             write!(f, ", {}{alias}", self.prefix)?;
         }
         if !self.description.is_empty() {
@@ -359,30 +380,36 @@ impl fmt::Display for CommandDescription<'_> {
 }
 
 /// The help text of a [`BotCommands`](trait@BotCommands) set: an optional header, then one line per shown command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandDescriptions<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandDescriptions {
     /// Text before the command list.
-    pub header: Option<&'a str>,
+    pub header: Option<Cow<'static, str>>,
     /// The shown commands, in order.
-    pub commands: &'a [CommandDescription<'a>],
+    pub commands: Cow<'static, [CommandDescription]>,
 }
 
-impl<'a> CommandDescriptions<'a> {
-    /// A help text without a header.
-    pub const fn new(commands: &'a [CommandDescription<'a>]) -> Self {
-        CommandDescriptions { header: None, commands }
+impl CommandDescriptions {
+    /// A help text without a header, from a `static` list.
+    pub const fn new(commands: &'static [CommandDescription]) -> Self {
+        CommandDescriptions { header: None, commands: Cow::Borrowed(commands) }
+    }
+
+    /// A help text without a header, from a list built at run time.
+    #[must_use]
+    pub fn owned(commands: Vec<CommandDescription>) -> Self {
+        CommandDescriptions { header: None, commands: Cow::Owned(commands) }
     }
 
     /// Sets the text shown before the command list.
     #[must_use]
-    pub const fn header(self, header: &'a str) -> Self {
-        CommandDescriptions { header: Some(header), ..self }
+    pub fn header(self, header: impl Into<Cow<'static, str>>) -> Self {
+        CommandDescriptions { header: Some(header.into()), ..self }
     }
 }
 
-impl fmt::Display for CommandDescriptions<'_> {
+impl fmt::Display for CommandDescriptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(header) = self.header {
+        if let Some(header) = &self.header {
             f.write_str(header)?;
             if !self.commands.is_empty() {
                 f.write_str("\n\n")?;
@@ -400,6 +427,8 @@ impl fmt::Display for CommandDescriptions<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use crate::Client;
     use crate::dispatcher::Entities;
@@ -416,9 +445,16 @@ mod tests {
         Debug(String),
     }
 
-    static SHOWN: [CommandDescription<'static>; 3] = [
+    static BAN_ALIASES: [Cow<'static, str>; 1] = [Cow::Borrowed("b")];
+
+    static SHOWN: [CommandDescription; 3] = [
         CommandDescription::new("/", "start", "Start the bot"),
-        CommandDescription::new("/", "ban", "Ban a user").aliases(&["b"]),
+        CommandDescription {
+            prefix: Cow::Borrowed("/"),
+            command: Cow::Borrowed("ban"),
+            aliases: Cow::Borrowed(&BAN_ALIASES),
+            description: Cow::Borrowed("Ban a user"),
+        },
         CommandDescription::new("/", "help", "Show this help"),
     ];
 
@@ -449,10 +485,10 @@ mod tests {
         }
 
         fn bot_commands() -> Vec<BotCommand> {
-            SHOWN.iter().map(|d| BotCommand::new(d.command, d.description)).collect()
+            SHOWN.iter().map(|d| BotCommand::new(d.command.as_ref(), d.description.as_ref())).collect()
         }
 
-        fn descriptions() -> CommandDescriptions<'static> {
+        fn descriptions() -> CommandDescriptions {
             CommandDescriptions::new(&SHOWN).header("Commands:")
         }
     }
@@ -536,6 +572,13 @@ mod tests {
     }
 
     #[test]
+    fn help_text_builds_at_run_time() {
+        let command = CommandDescription::owned(String::from("/"), String::from("start"), String::from("Start"));
+        let help = CommandDescriptions::owned(vec![command.aliases(["s"])]).header(String::from("Commands:"));
+        assert_eq!(help.to_string(), "Commands:\n\n/start, /s - Start");
+    }
+
+    #[test]
     fn bot_commands_skip_hidden() {
         let names: Vec<String> = Cmd::bot_commands().into_iter().map(|c| c.command).collect();
         assert_eq!(names, ["start", "ban", "help"]);
@@ -550,7 +593,7 @@ mod tests {
         assert_eq!(passes("/help@other", Some("mybot")), Some(false));
         assert_eq!(passes("/help@MyBot", Some("mybot")), Some(true));
         for shown in &SHOWN {
-            for name in std::iter::once(&shown.command).chain(shown.aliases) {
+            for name in std::iter::once(&shown.command).chain(shown.aliases.iter()) {
                 assert_eq!(passes(&format!("/{name}"), None), Some(true), "{name}");
             }
         }
@@ -614,7 +657,7 @@ mod tests {
             Vec::new()
         }
 
-        fn descriptions() -> CommandDescriptions<'static> {
+        fn descriptions() -> CommandDescriptions {
             CommandDescriptions::new(&[])
         }
     }

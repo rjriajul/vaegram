@@ -325,16 +325,31 @@ fn generate(input: &DeriveInput, attrs: &EnumAttrs, commands: &[Command]) -> Tok
     });
 
     let prefix = &prefixes[0];
+    let mut alias_statics = Vec::new();
     let shown: Vec<TokenStream> = commands
         .iter()
         .filter(|c| !c.attrs.hide)
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let (name, description) = (&c.names[0].0, &c.description);
-            let aliases = (!c.attrs.hide_aliases && c.names.len() > 1).then(|| {
-                let aliases = c.names[1..].iter().map(|(alias, _)| alias);
-                quote!(.aliases(&[#(#aliases),*]))
+            if c.attrs.hide_aliases || c.names.len() <= 1 {
+                return quote!(#krate::commands::CommandDescription::new(#prefix, #name, #description));
+            }
+            let alias_static = format_ident!("__VAEGRAM_ALIASES_{i}");
+            let aliases = c.names[1..].iter().map(|(alias, _)| alias);
+            let alias_count = Literal::usize_unsuffixed(c.names.len() - 1);
+            alias_statics.push(quote! {
+                static #alias_static: [::std::borrow::Cow<'static, str>; #alias_count] =
+                    [#(::std::borrow::Cow::Borrowed(#aliases)),*];
             });
-            quote!(#krate::commands::CommandDescription::new(#prefix, #name, #description) #aliases)
+            quote! {
+                #krate::commands::CommandDescription {
+                    prefix: ::std::borrow::Cow::Borrowed(#prefix),
+                    command: ::std::borrow::Cow::Borrowed(#name),
+                    aliases: ::std::borrow::Cow::Borrowed(&#alias_static),
+                    description: ::std::borrow::Cow::Borrowed(#description),
+                }
+            }
         })
         .collect();
     let shown_count = Literal::usize_unsuffixed(shown.len());
@@ -362,8 +377,9 @@ fn generate(input: &DeriveInput, attrs: &EnumAttrs, commands: &[Command]) -> Tok
                 ::std::vec![#(#menu),*]
             }
 
-            fn descriptions() -> #krate::commands::CommandDescriptions<'static> {
-                static COMMANDS: [#krate::commands::CommandDescription<'static>; #shown_count] = [#(#shown),*];
+            fn descriptions() -> #krate::commands::CommandDescriptions {
+                #(#alias_statics)*
+                static COMMANDS: [#krate::commands::CommandDescription; #shown_count] = [#(#shown),*];
                 #krate::commands::CommandDescriptions::new(&COMMANDS) #header
             }
         }
