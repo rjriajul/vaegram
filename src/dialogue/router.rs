@@ -56,7 +56,7 @@ where
 /// wait with it; a step per question avoids that.
 ///
 /// ```no_run
-/// use vaegram::dialogue::{Dialogue, DialogueRouter, MemoryStorage};
+/// use vaegram::dialogue::{Dialogue, DialogueRouter, DialogueMemoryStorage};
 /// use vaegram::prelude::*;
 ///
 /// #[derive(Clone)]
@@ -66,7 +66,7 @@ where
 /// }
 ///
 /// # fn f(client: Client) {
-/// let mut signup = DialogueRouter::new("signup", MemoryStorage::new());
+/// let mut signup = DialogueRouter::new("signup", DialogueMemoryStorage::new());
 /// signup.on_message(filters::no_state(), filters::command("signup"), |msg, dlg: Dialogue<Signup>| async move {
 ///     dlg.set(Signup::Name).await?;
 ///     msg.reply("Your name?").await
@@ -331,7 +331,7 @@ async fn route_callback_query<S: Clone + Send + Sync + 'static>(
 mod tests {
     use super::*;
     use crate::Client;
-    use crate::dialogue::MemoryStorage;
+    use crate::dialogue::DialogueMemoryStorage;
     use crate::dispatcher::Entities;
     use crate::dispatcher::listeners::tests::query;
     use crate::errors::{Error, RpcError};
@@ -355,7 +355,7 @@ mod tests {
 
     /// A dialogue whose one step takes every press and moves its conversation to `2`.
     fn pressing(scope: Scope) -> DialogueRouter<u8> {
-        let mut flow = DialogueRouter::new("press", MemoryStorage::new()).scope(scope);
+        let mut flow = DialogueRouter::new("press", DialogueMemoryStorage::new()).scope(scope);
         let always = filters::any_state() | filters::no_state();
         flow.on_callback_query(always, filters::all(), |_query, dlg: Dialogue<u8>| async move { dlg.set(2).await });
         flow

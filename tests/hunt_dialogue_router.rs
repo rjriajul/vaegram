@@ -6,7 +6,7 @@ use std::future::{Future, Ready, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use vaegram::dialogue::{Dialogue, DialogueKey, DialogueRouter, DialogueStorage, MemoryStorage, Scope};
+use vaegram::dialogue::{Dialogue, DialogueKey, DialogueMemoryStorage, DialogueRouter, DialogueStorage, Scope};
 use vaegram::enums::ClientEvent;
 use vaegram::filters;
 use vaegram::handlers::{Next, Router, UpdateContext, UpdateKind};
@@ -49,7 +49,7 @@ enum Step {
 
 /// `/signup` asks for a name, a text answers it and asks for an age, another text ends the conversation.
 fn signup() -> DialogueRouter<Step> {
-    let mut flow = DialogueRouter::new("signup", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("signup", DialogueMemoryStorage::<Step>::new());
     flow.on_message(filters::no_state(), filters::command("signup"), |msg, dlg: Dialogue<Step>| async move {
         dlg.set(Step::Name).await?;
         msg.reply("Name?").await
@@ -181,7 +181,7 @@ async fn the_chat_topic_scope_shares_a_topic_between_the_members() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn updates_for_one_chat_scope_conversation_run_one_at_a_time() {
     let (client, recorder) = Client::recording();
-    let mut counter = DialogueRouter::new("count", MemoryStorage::<u32>::new()).scope(Scope::Chat);
+    let mut counter = DialogueRouter::new("count", DialogueMemoryStorage::<u32>::new()).scope(Scope::Chat);
     counter.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u32>| async move {
         dlg.set(0).await
     });
@@ -243,7 +243,7 @@ async fn stopping_the_include_ends_the_later_groups_only_for_updates_a_step_took
 async fn an_update_no_step_takes_goes_on_to_the_later_routes() {
     let (client, recorder) = Client::recording();
     let log = log();
-    let mut flow = DialogueRouter::new("signup", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("signup", DialogueMemoryStorage::<Step>::new());
     // The state filter misses: the conversation hasn't started.
     flow.on_message(filters::state_is(Step::Name), filters::text(), |msg, _dlg: Dialogue<Step>| async move {
         msg.reply("step").await
@@ -270,7 +270,7 @@ async fn an_update_no_step_takes_goes_on_to_the_later_routes() {
 #[tokio::test]
 async fn only_the_first_step_whose_filter_and_state_match_runs() {
     let (client, recorder) = Client::recording();
-    let mut flow = DialogueRouter::new("first", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("first", DialogueMemoryStorage::<Step>::new());
     flow.on_message(
         filters::any_state() | filters::no_state(),
         filters::text(),
@@ -302,7 +302,7 @@ async fn a_failing_step_reaches_on_error_and_stops_the_later_groups() {
         seen.lock().unwrap().push((error.kind, error.chat_id, error.user_id));
         async {}
     });
-    let mut flow = DialogueRouter::new("fail", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("fail", DialogueMemoryStorage::<Step>::new());
     flow.on_message(filters::no_state(), filters::command("signup"), |msg, dlg: Dialogue<Step>| async move {
         dlg.set(Step::Name).await?;
         msg.reply("Name?").await
@@ -341,7 +341,7 @@ async fn a_panicking_step_is_reported_as_a_panic_and_leaves_the_conversation_usa
         }
     });
     let log = log();
-    let mut flow = DialogueRouter::new("panic", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("panic", DialogueMemoryStorage::<Step>::new());
     flow.on_message(filters::no_state(), filters::text(), |msg, dlg: Dialogue<Step>| async move {
         if msg.text() == "boom" {
             panic!("step boom");
@@ -380,7 +380,7 @@ fn answers(recorder: &Recorder) -> Vec<Option<String>> {
 #[tokio::test]
 async fn a_callback_step_moves_the_conversation_a_message_started() {
     let (client, recorder) = Client::recording();
-    let mut flow = DialogueRouter::new("signup", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("signup", DialogueMemoryStorage::<Step>::new());
     flow.on_message(filters::no_state(), filters::command("signup"), |msg, dlg: Dialogue<Step>| async move {
         dlg.set(Step::Name).await?;
         msg.reply("Name?").await
@@ -406,7 +406,7 @@ async fn a_callback_step_moves_the_conversation_a_message_started() {
 #[tokio::test]
 async fn a_press_no_step_takes_goes_on_to_the_later_route() {
     let (client, recorder) = Client::recording();
-    let mut flow = DialogueRouter::new("press", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("press", DialogueMemoryStorage::<Step>::new());
     flow.on_callback_query(
         filters::state_is(Step::Name),
         filters::data("ok"),
@@ -444,7 +444,7 @@ async fn an_outer_middleware_that_skips_next_keeps_the_update_from_the_dialogue_
             }
         }
     });
-    let mut flow = DialogueRouter::new("gate", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("gate", DialogueMemoryStorage::<u8>::new());
     flow.on_message(filters::no_state(), filters::text(), |msg, dlg: Dialogue<u8>| async move {
         dlg.set(1).await?;
         msg.reply("step").await
@@ -495,7 +495,7 @@ async fn a_parents_inner_middleware_runs_around_a_dialogues_step() {
             result
         }
     });
-    let mut flow = DialogueRouter::new("wrapped", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("wrapped", DialogueMemoryStorage::<u8>::new());
     let step = log.clone();
     flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
         let step = step.clone();
@@ -527,7 +527,7 @@ async fn a_parents_inner_middleware_keeps_wrapping_a_dialogues_step_after_a_rout
             result
         }
     });
-    let mut flow = DialogueRouter::new("wrapped-route", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("wrapped-route", DialogueMemoryStorage::<u8>::new());
     let step = log.clone();
     flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
         let step = step.clone();
@@ -562,7 +562,7 @@ async fn a_step_whose_state_does_not_match_does_not_run_the_inner_middleware() {
             next.run(ctx).await
         }
     });
-    let mut flow = DialogueRouter::new("state", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("state", DialogueMemoryStorage::<u8>::new());
     flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
         dlg.set(1).await
     });
@@ -591,7 +591,7 @@ async fn an_inner_middleware_that_skips_takes_the_dialogues_turn() {
             Ok(())
         }
     });
-    let mut flow = DialogueRouter::new("skip", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("skip", DialogueMemoryStorage::<u8>::new());
     let step = log.clone();
     flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
         let step = step.clone();
@@ -661,7 +661,7 @@ async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes(
             next.run(ctx).await
         }
     });
-    let mut flow = DialogueRouter::new("unmatched", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("unmatched", DialogueMemoryStorage::<u8>::new());
     flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
         dlg.set(1).await
     });
@@ -688,7 +688,7 @@ async fn a_parents_inner_middleware_runs_once_for_each_route_that_runs() {
             next.run(ctx).await
         }
     });
-    let mut flow = DialogueRouter::new("groups", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("groups", DialogueMemoryStorage::<u8>::new());
     flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
         dlg.set(1).await
     });
@@ -706,7 +706,7 @@ async fn a_parents_inner_middleware_runs_once_for_each_route_that_runs() {
 #[tokio::test]
 async fn dialogues_sharing_a_storage_keep_their_records_apart_by_namespace() {
     let (client, recorder) = Client::recording();
-    let storage = Arc::new(MemoryStorage::<Step>::new());
+    let storage = Arc::new(DialogueMemoryStorage::<Step>::new());
     let mut first = DialogueRouter::new("first", Arc::clone(&storage));
     first.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<Step>| async move {
         dlg.set(Step::Name).await
@@ -730,7 +730,7 @@ async fn dialogues_sharing_a_storage_keep_their_records_apart_by_namespace() {
 #[tokio::test]
 async fn a_state_that_timed_out_starts_over_without_touching_other_conversations() {
     let (client, recorder) = Client::recording();
-    let mut flow = DialogueRouter::new("timed", MemoryStorage::<Step>::new());
+    let mut flow = DialogueRouter::new("timed", DialogueMemoryStorage::<Step>::new());
     flow.on_message(filters::no_state(), filters::text(), |msg, dlg: Dialogue<Step>| async move {
         dlg.set(Step::Name).await?;
         msg.reply("started").await
@@ -754,7 +754,7 @@ async fn a_state_that_timed_out_starts_over_without_touching_other_conversations
 
 #[tokio::test]
 async fn updating_without_a_state_does_nothing_and_a_set_one_is_saved() {
-    let flow = DialogueRouter::new("update", MemoryStorage::<Step>::new());
+    let flow = DialogueRouter::new("update", DialogueMemoryStorage::<Step>::new());
     let handle = flow.dialogue(flow.key(7, 7)).await.unwrap();
     assert!(!handle.update(|state| *state = Step::Age).await.unwrap(), "an update with no state reported a change");
     assert_eq!(handle.state(), None);
@@ -770,7 +770,7 @@ async fn updating_without_a_state_does_nothing_and_a_set_one_is_saved() {
 
 #[tokio::test]
 async fn clones_of_a_dialogue_share_the_state_they_change() {
-    let flow = DialogueRouter::new("clones", MemoryStorage::<Step>::new());
+    let flow = DialogueRouter::new("clones", DialogueMemoryStorage::<Step>::new());
     let first = flow.dialogue(flow.key(42, 42)).await.unwrap();
     let second = first.clone();
 
@@ -785,7 +785,7 @@ async fn clones_of_a_dialogue_share_the_state_they_change() {
 mod json_file {
     use std::path::PathBuf;
 
-    use vaegram::dialogue::{JsonFileStorage, Record};
+    use vaegram::dialogue::{DialogueRecord, JsonFileStorage};
 
     use super::*;
 
@@ -870,7 +870,7 @@ mod json_file {
         let file = TempJson::new("shape");
         let key = DialogueKey::new("signup", 42, 42);
         let old = JsonFileStorage::new(file.0.clone());
-        let record = Record::new(serde_json::json!({ "step": 1 }));
+        let record = DialogueRecord::new(serde_json::json!({ "step": 1 }));
         DialogueStorage::<serde_json::Value>::set(&old, &key, record).await.unwrap();
 
         let (client, recorder) = Client::recording();

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use vaegram::dialogue::{Dialogue, DialogueKey, DialogueRouter, DialogueStorage, MemoryStorage, Scope};
+use vaegram::dialogue::{Dialogue, DialogueKey, DialogueMemoryStorage, DialogueRouter, DialogueStorage, Scope};
 use vaegram::filters;
 use vaegram::handlers::{Router, answer_callback_queries};
 use vaegram::test::{CallKind, Recorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
@@ -22,7 +22,7 @@ enum Signup {
 }
 
 /// Name, then age, then a button press to confirm; `/cancel` at any point.
-fn signup(storage: Arc<MemoryStorage<Signup>>) -> DialogueRouter<Signup> {
+fn signup(storage: Arc<DialogueMemoryStorage<Signup>>) -> DialogueRouter<Signup> {
     let mut flow = DialogueRouter::new("signup", storage);
     flow.on_message(filters::any_state(), filters::command("cancel"), |msg, dlg: Dialogue<Signup>| async move {
         dlg.clear().await?;
@@ -70,7 +70,7 @@ async fn state_of(flow: &DialogueRouter<Signup>, chat_id: i64, user_id: i64) -> 
 #[tokio::test]
 async fn three_steps_collect_name_and_age_then_a_press_confirms() {
     let (client, recorder) = Client::recording();
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = Arc::new(DialogueMemoryStorage::new());
     let flow = signup(Arc::clone(&storage));
     let probe = flow.clone();
     client.include_router(flow.into_router());
@@ -97,7 +97,7 @@ async fn answer_callback_queries_answers_a_dialogue_buttons_press() {
     let (client, recorder) = Client::recording();
     let mut router = Router::new();
     router.callback_query().inner_middleware(answer_callback_queries());
-    let mut flow = DialogueRouter::new("press", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("press", DialogueMemoryStorage::<u8>::new());
     let always = filters::any_state() | filters::no_state();
     flow.on_callback_query(always, filters::data("go"), |query, dlg: Dialogue<u8>| async move {
         dlg.set(1).await?;
@@ -127,7 +127,7 @@ async fn answer_callback_queries_answers_a_dialogue_buttons_press() {
 #[tokio::test]
 async fn updates_no_step_takes_go_on_to_later_routes() {
     let (client, recorder) = Client::recording();
-    client.include_router(signup(Arc::new(MemoryStorage::new())).into_router());
+    client.include_router(signup(Arc::new(DialogueMemoryStorage::new())).into_router());
     client.on_message(filters::text(), |msg| async move { msg.reply("echo").await });
 
     // No conversation yet: plain text isn't the dialogue's, so the echo gets it.
@@ -141,7 +141,7 @@ async fn updates_no_step_takes_go_on_to_later_routes() {
 #[tokio::test]
 async fn handle_message_runs_the_steps_without_a_router() {
     let (client, recorder) = Client::recording();
-    let flow = Arc::new(signup(Arc::new(MemoryStorage::new())));
+    let flow = Arc::new(signup(Arc::new(DialogueMemoryStorage::new())));
     let taken = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&taken);
     client.on_message(filters::all(), move |msg| {
@@ -163,7 +163,7 @@ async fn handle_message_runs_the_steps_without_a_router() {
 #[tokio::test]
 async fn two_users_in_one_group_keep_their_own_state() {
     let (client, recorder) = Client::recording();
-    let flow = signup(Arc::new(MemoryStorage::new()));
+    let flow = signup(Arc::new(DialogueMemoryStorage::new()));
     let probe = flow.clone();
     client.include_router(flow.into_router());
     let group = TestChat::supergroup(77);
@@ -186,7 +186,7 @@ async fn two_users_in_one_group_keep_their_own_state() {
 #[tokio::test]
 async fn under_the_topic_scope_each_topic_has_its_own_state() {
     let (client, recorder) = Client::recording();
-    let flow = signup(Arc::new(MemoryStorage::new())).scope(Scope::UserInTopic);
+    let flow = signup(Arc::new(DialogueMemoryStorage::new())).scope(Scope::UserInTopic);
     client.include_router(flow.into_router());
     let forum = TestChat::supergroup(77).forum(true);
     let in_topic =
@@ -202,7 +202,7 @@ async fn under_the_topic_scope_each_topic_has_its_own_state() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_users_quick_messages_run_one_at_a_time() {
     let (client, recorder) = Client::recording();
-    let mut counter = DialogueRouter::new("count", MemoryStorage::<u32>::new());
+    let mut counter = DialogueRouter::new("count", DialogueMemoryStorage::<u32>::new());
     counter.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u32>| async move {
         dlg.set(0).await
     });
@@ -226,7 +226,7 @@ async fn one_users_quick_messages_run_one_at_a_time() {
 #[tokio::test]
 async fn a_conversation_ends_when_it_times_out_or_is_cancelled() {
     let (client, recorder) = Client::recording();
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = Arc::new(DialogueMemoryStorage::new());
     client.include_router(signup(Arc::clone(&storage)).timeout(Duration::ZERO).into_router());
 
     soon(recorder.feed(TestMessage::private(42, "/signup"))).await;
@@ -236,7 +236,7 @@ async fn a_conversation_ends_when_it_times_out_or_is_cancelled() {
     assert!(storage.is_empty());
 
     let (client, recorder) = Client::recording();
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = Arc::new(DialogueMemoryStorage::new());
     client.include_router(signup(Arc::clone(&storage)).into_router());
     for text in ["/signup", "Ann", "/cancel", "30"] {
         soon(recorder.feed(TestMessage::private(42, text))).await;
@@ -248,7 +248,7 @@ async fn a_conversation_ends_when_it_times_out_or_is_cancelled() {
 
 #[tokio::test]
 async fn the_storage_keeps_the_state_for_the_next_client() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = Arc::new(DialogueMemoryStorage::new());
     let (first, recorder) = Client::recording();
     first.include_router(signup(Arc::clone(&storage)).timeout(Duration::from_secs(600)).into_router());
     for text in ["/signup", "Ann"] {
@@ -271,7 +271,7 @@ async fn the_storage_keeps_the_state_for_the_next_client() {
 async fn a_topic_press_whose_message_cannot_be_read_goes_on_to_later_routes() {
     // A recording client has no answer for `messages.getMessages`, so the pressed message can't be read.
     let (client, recorder) = Client::recording();
-    let mut flow = DialogueRouter::new("topic", MemoryStorage::<u8>::new()).scope(Scope::UserInTopic);
+    let mut flow = DialogueRouter::new("topic", DialogueMemoryStorage::<u8>::new()).scope(Scope::UserInTopic);
     let always = filters::any_state() | filters::no_state();
     flow.on_callback_query(always, filters::all(), |query, _dlg: Dialogue<u8>| async move {
         query.answer().text("dialogue").await
@@ -296,7 +296,7 @@ async fn a_conversation_waiting_for_its_turn_holds_no_handler_slot() {
     let (client, recorder) = TestBuilder::new().max_concurrent_handlers(2).recording();
     let done = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&done);
-    let mut flow = DialogueRouter::new("slow", MemoryStorage::<u8>::new());
+    let mut flow = DialogueRouter::new("slow", DialogueMemoryStorage::<u8>::new());
     let always = filters::any_state() | filters::no_state();
     flow.on_message(always, filters::text(), move |msg, dlg: Dialogue<u8>| {
         let log = Arc::clone(&log);

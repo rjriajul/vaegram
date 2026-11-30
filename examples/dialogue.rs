@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vaegram::dialogue::{Dialogue, DialogueRouter, MemoryStorage};
+use vaegram::dialogue::{Dialogue, DialogueMemoryStorage, DialogueRouter};
 use vaegram::prelude::*;
 
 #[derive(Clone)]
@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
         .start()
         .await?;
 
-    let mut signup = DialogueRouter::new("signup", MemoryStorage::new()).timeout(Duration::from_secs(600));
+    let mut signup = DialogueRouter::new("signup", DialogueMemoryStorage::new()).timeout(Duration::from_secs(600));
 
     // While the form is under way: `/cancel` clears it from any step. Before it starts there is nothing to clear.
     signup.on_message(filters::any_state(), filters::command("cancel"), |msg, dlg: Dialogue<Signup>| async move {
