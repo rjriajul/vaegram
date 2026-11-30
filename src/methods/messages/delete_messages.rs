@@ -44,6 +44,14 @@ impl DeleteMessages<'_> {
         if !(1..=100).contains(&message_ids.len()) {
             return Err(Error::InvalidArgument("deletes take 1 to 100 message ids"));
         }
+        // Over the Bot API the request names the chat itself, so no message has to be seen first.
+        #[cfg(feature = "bot-api")]
+        if let Some(bot) = client.0.bot_api.as_deref() {
+            let chat_id = client.peer_id(chat_id).await?;
+            bot.delete_in_chat(chat_id, &message_ids).await?;
+            client.0.caches.evict(chat_id, &message_ids);
+            return Ok(());
+        }
         let chat_id = client.peer_id(chat_id).await?;
         let id = message_ids.clone();
         let (channel_id, affected) = if chat_id <= -CHANNEL_OFFSET {

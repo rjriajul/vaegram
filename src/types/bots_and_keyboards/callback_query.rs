@@ -184,9 +184,12 @@ impl CallbackQuery {
         }
     }
 
-    /// The inline message id. `None` unless the button is on an inline message.
+    /// The inline message id. `None` unless the button is on an inline message, or if the id doesn't decode.
     pub fn inline_message_id(&self) -> Option<&InlineMessageId> {
-        if let CallbackOrigin::Inline(id) = &self.origin { Some(id) } else { None }
+        match &self.origin {
+            CallbackOrigin::Inline(id) if !id.is_placeholder() => Some(id),
+            _ => None,
+        }
     }
 
     /// The business connection of the message. `None` unless it belongs to a business account.

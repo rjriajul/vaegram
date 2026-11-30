@@ -3,8 +3,8 @@
 use serde_json::{Map, Value};
 
 use super::content;
-use super::json::{checklist, live, place};
-use super::send::CHECKLISTS;
+use super::json::{checklist, live, place, rich_message};
+use super::send::{CHECKLISTS, link_preview_json};
 use super::{empty_updates, updates_of};
 use crate::bot_api::bridge::{Transport, unsupported};
 use crate::bot_api::client::invalid;
@@ -13,9 +13,77 @@ use crate::bot_api::raw::types as bot;
 use crate::errors::{Error, Result};
 use crate::raw::{Serializable, base, functions as f, types};
 use crate::session::internals::now;
+use crate::types::InlineMessageId;
 use crate::utils::get_peer;
 
 impl Transport {
+    /// `messages.editInlineBotMessage`: `editMessageText` for text or a rich message, `editMessageCaption` when the
+    /// message turns out to be a media one, `editMessageReplyMarkup` without either. The request names the inline
+    /// message by the Bot API's `inline_message_id` and no chat, through the business connection `business` if set.
+    ///
+    /// A TL media carries no Bot API file id, so editing an inline message's file fails; a web page goes as its
+    /// `link_preview_options`.
+    pub(super) async fn edit_inline(
+        &self,
+        r: f::messages::EditInlineBotMessage,
+        business: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let me = self.me();
+        let mut body = Map::new();
+        if let Some(connection) = business {
+            body.insert("business_connection_id".into(), connection.into());
+        }
+        body.insert("inline_message_id".into(), InlineMessageId(r.id.clone()).to_string().into());
+        if let Some(markup) = &r.reply_markup {
+            body.insert("reply_markup".into(), convert::markup_json(markup, me)?);
+        }
+        let page = match &r.media {
+            Some(base::InputMedia::InputMediaWebPage(page)) => Some(page),
+            Some(_) => return Err(unsupported("editing an inline message's media over the Bot API")),
+            None => None,
+        };
+        let preview = link_preview_json(page.map(|page| &**page), r.no_webpage, r.invert_media);
+        if let Some(rich) = &r.rich_message {
+            if let Some(preview) = preview {
+                body.insert("link_preview_options".into(), preview);
+            }
+            body.insert("rich_message".into(), rich_message(rich)?);
+            self.call("editMessageText", Value::Object(body)).await?;
+            return Ok(true.to_bytes());
+        }
+        let Some(text) = &r.message else {
+            self.call("editMessageReplyMarkup", Value::Object(body)).await?;
+            return Ok(true.to_bytes());
+        };
+        if let Some(preview) = preview {
+            body.insert("link_preview_options".into(), preview);
+        }
+        body.insert("text".into(), text.clone().into());
+        if let Some(list) = &r.entities {
+            body.insert("entities".into(), convert::entities_json(list, me));
+        }
+        // A media message refuses a text edit; it takes the text as its caption then.
+        let mut caption = body.clone();
+        for key in ["text", "entities", "link_preview_options"] {
+            caption.remove(key);
+        }
+        match self.call("editMessageText", Value::Object(body)).await {
+            Ok(_) => {}
+            Err(Error::Rpc(e)) if e.name == "THERE_IS_NO_TEXT_IN_THE_MESSAGE_TO_EDIT" => {
+                caption.insert("caption".into(), text.clone().into());
+                if let Some(list) = &r.entities {
+                    caption.insert("caption_entities".into(), convert::entities_json(list, me));
+                }
+                if r.invert_media {
+                    caption.insert("show_caption_above_media".into(), true.into());
+                }
+                self.call("editMessageCaption", Value::Object(caption)).await?;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(true.to_bytes())
+    }
+
     /// `messages.editMessage` with a live location, a checklist or a closed poll, through the business connection
     /// `business` if set: `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageChecklist` or
     /// `stopPoll`. The core bridge's `messages.editMessage` hands here any media other than a link preview.

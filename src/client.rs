@@ -1359,8 +1359,13 @@ impl Client {
     }
 
     /// Sends a request about an inline message to `dc_id`, the DC its id names, which is the only one that
-    /// serves it.
+    /// serves it. A client in Bot API mode has no data centers: the API serves every inline message itself,
+    /// whatever DC the id names, so the request goes through the bridge.
     pub(crate) async fn invoke_inline<R: RemoteCall>(&self, dc_id: i32, request: R) -> Result<R::Return> {
+        #[cfg(feature = "bot-api")]
+        if self.0.bot_api.is_some() {
+            return self.invoke(&request).await;
+        }
         self.invoke_in_dc(dc_id, &request).await
     }
 

@@ -63,6 +63,7 @@ struct Set {
     sticker_type: String,
     #[serde(default)]
     stickers: Vec<Sticker>,
+    thumbnail: Option<bot::PhotoSize>,
 }
 
 impl Transport {
@@ -102,6 +103,16 @@ impl Transport {
         let mut raw = types::StickerSet::new(0, 0, set.title, set.name, count, 0);
         raw.masks = set.sticker_type == "mask";
         raw.emojis = set.sticker_type == "custom_emoji";
+        // `thumbs`, `thumb_dc_id` and `thumb_version` all share TL flag 4: setting only one would leave the
+        // readers expecting the other two and fail the decode, so all three go together.
+        if let Some(photo) = &set.thumbnail {
+            if let Some(thumb) = thumbnail(photo) {
+                let dc_id = FileId::decode(&photo.file_id).map_or(0, |id| id.dc_id);
+                raw.thumbs = Some(vec![thumb]);
+                raw.thumb_dc_id = Some(dc_id);
+                raw.thumb_version = Some(1);
+            }
+        }
         let packs = packs
             .into_iter()
             .map(|(emoticon, documents)| {

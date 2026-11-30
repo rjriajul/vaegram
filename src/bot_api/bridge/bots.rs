@@ -109,30 +109,7 @@ fn no_updates() -> Vec<u8> {
     types::Updates { updates: Vec::new(), users: Vec::new(), chats: Vec::new(), date: 0, seq: 0 }.to_bytes()
 }
 
-/// The Bot API's `ChatAdministratorRights` of TL admin rights.
-fn admin_rights_json(rights: &base::ChatAdminRights) -> Value {
-    let base::ChatAdminRights::ChatAdminRights(r) = rights;
-    json!({
-        "is_anonymous": r.anonymous,
-        "can_manage_chat": r.other,
-        "can_delete_messages": r.delete_messages,
-        "can_manage_video_chats": r.manage_call,
-        "can_restrict_members": r.ban_users,
-        "can_promote_members": r.add_admins,
-        "can_change_info": r.change_info,
-        "can_invite_users": r.invite_users,
-        "can_post_stories": r.post_stories,
-        "can_edit_stories": r.edit_stories,
-        "can_delete_stories": r.delete_stories,
-        "can_post_messages": r.post_messages,
-        "can_edit_messages": r.edit_messages,
-        "can_pin_messages": r.pin_messages,
-        "can_manage_topics": r.manage_topics,
-        "can_manage_direct_messages": r.manage_direct_messages,
-        "can_manage_tags": r.manage_ranks,
-        "can_send_welcome_messages": r.manage_welcome_messages,
-    })
-}
+pub(super) use crate::bot_api::convert::admin_rights_json;
 
 /// TL admin rights of the Bot API's `ChatAdministratorRights`; a right it leaves out is off.
 fn admin_rights_tl(rights: &Value) -> types::ChatAdminRights {

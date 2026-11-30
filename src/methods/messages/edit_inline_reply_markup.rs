@@ -1,5 +1,5 @@
 use crate::Client;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::methods::accepted;
 use crate::raw::functions;
 use crate::types::{InlineKeyboardMarkup, InlineMessageId};
@@ -15,6 +15,9 @@ pub struct EditInlineReplyMarkup<'a> {
 
 impl Client {
     /// Replaces the inline keyboard of an inline message. `None` removes the keyboard.
+    ///
+    /// An inline message id the Bot API layer couldn't decode makes awaiting return `Error::InvalidArgument`
+    /// without sending anything.
     pub fn edit_inline_reply_markup(
         &self,
         inline_message_id: InlineMessageId,
@@ -32,6 +35,9 @@ impl EditInlineReplyMarkup<'_> {
     }
 
     async fn send(self) -> Result<()> {
+        if self.inline_message_id.is_placeholder() {
+            return Err(Error::InvalidArgument("the Bot API sent an inline message id this layer can't decode"));
+        }
         let dc_id = self.inline_message_id.dc_id();
         let request = functions::messages::EditInlineBotMessage {
             no_webpage: false,

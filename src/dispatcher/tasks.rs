@@ -80,8 +80,15 @@ impl Tasks {
             let error = match &self.on_error {
                 Some(on_error) if Instant::now() < until => {
                     let again = like(&error, Error::Timeout);
-                    match tokio::time::timeout_at(until, on_error(error)).await {
-                        Ok(()) => continue,
+                    let (kind, chat_id) = (error.kind, error.chat_id);
+                    let reporting = report(Some(on_error.clone()), self.events.clone(), error);
+                    // Caught as in `spawn`: a panic in `on_error` must not end `run`, which promises `Ok(())`.
+                    match tokio::time::timeout_at(until, caught(reporting)).await {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(payload)) => {
+                            self.events.emit(panicked(kind, chat_id, payload));
+                            continue;
+                        }
                         Err(_) => again,
                     }
                 }
@@ -247,7 +254,11 @@ pub(crate) async fn run_hook(client: Client, kind: UpdateKind, hook: Callback<Cl
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             let on_error = client.0.handlers.current().on_error.clone();
-            report(on_error, client.0.events.clone(), HandlerError::bare(kind, error)).await;
+            let events = client.0.events.clone();
+            // Caught as in `spawn`: a panic in `on_error` must not end `run` here either.
+            if let Err(payload) = caught(report(on_error, events.clone(), HandlerError::bare(kind, error))).await {
+                events.emit(panicked(kind, None, payload));
+            }
         }
         Err(payload) => client.0.events.emit(panicked(kind, None, payload)),
     }

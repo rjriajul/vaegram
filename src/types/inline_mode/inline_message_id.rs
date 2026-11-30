@@ -18,6 +18,19 @@ impl InlineMessageId {
             base::InputBotInlineMessageID::InputBotInlineMessageID64(m) => m.dc_id,
         }
     }
+
+    /// Whether this is the zeroed id the Bot API layer builds for an `inline_message_id` it can't decode, which
+    /// names no message and can't be edited.
+    pub(crate) fn is_placeholder(&self) -> bool {
+        match &self.0 {
+            base::InputBotInlineMessageID::InputBotInlineMessageID(m) => {
+                m.dc_id == 0 && m.id == 0 && m.access_hash == 0
+            }
+            base::InputBotInlineMessageID::InputBotInlineMessageID64(m) => {
+                m.dc_id == 0 && m.owner_id == 0 && m.id == 0 && m.access_hash == 0
+            }
+        }
+    }
 }
 
 // The TL type has only integer fields, so its derived `PartialEq` is a full equivalence. `Hash` names every field,

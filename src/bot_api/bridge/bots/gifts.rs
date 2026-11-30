@@ -369,13 +369,20 @@ fn star_gift(gift: &Gift, peers: &mut Peers) -> Option<base::StarGift> {
     raw.upgrade_stars = gift.upgrade_star_count;
     raw.require_premium = gift.is_premium;
     raw.peer_color_available = gift.has_colors;
-    raw.limited = gift.total_count.is_some();
-    raw.availability_total = gift.total_count.map(int);
-    raw.availability_remains = gift.remaining_count.map(int);
-    raw.sold_out = gift.remaining_count == Some(0);
-    raw.limited_per_user = gift.personal_total_count.is_some();
-    raw.per_user_total = gift.personal_total_count.map(int);
-    raw.per_user_remains = gift.personal_remaining_count.map(int);
+    // Each of these flags shares its bit with the fields beside it (bit 0 with the availability, bit 8 with the
+    // per-user limit), and the writer sets the bit if any of them is set while writing only the ones that are:
+    // setting one without the other would leave the reader short. Bit 1 also holds the sale dates, which the Bot
+    // API doesn't send, so `sold_out` stays unset and the friendly type reads it from `availability_remains`.
+    if let (Some(total), Some(remains)) = (gift.total_count, gift.remaining_count) {
+        raw.limited = true;
+        raw.availability_total = Some(int(total));
+        raw.availability_remains = Some(int(remains));
+    }
+    if let (Some(total), Some(remains)) = (gift.personal_total_count, gift.personal_remaining_count) {
+        raw.limited_per_user = true;
+        raw.per_user_total = Some(int(total));
+        raw.per_user_remains = Some(int(remains));
+    }
     raw.upgrade_variants = gift.unique_gift_variant_count.map(int);
     raw.background = gift.background.as_ref().map(|c| {
         let colors = types::StarGiftBackground {
@@ -451,8 +458,8 @@ fn unique_star_gift(gift: &UniqueGift, peers: &mut Peers) -> Result<base::StarGi
 }
 
 /// An owned gift as TL's `savedStarGift`; `None` for a kind added after this layer, or a regular gift whose
-/// sticker doesn't decode. Its `owned_gift_id` comes back as a message id or a saved id when it has one of the
-/// forms `owned_gift_id` in the friendly types has, else the gift has none.
+/// sticker doesn't decode. The `owned_gift_id` the Bot API gave is opaque, so it travels whole in
+/// `prepaid_upgrade_hash`; its message and saved id parts also fill `msg_id` and `saved_id`.
 fn saved_star_gift(owned: OwnedGift, peers: &mut Peers) -> Result<Option<types::SavedStarGift>> {
     let gift = match owned.kind.as_str() {
         "regular" => {
@@ -488,9 +495,14 @@ fn saved_star_gift(owned: OwnedGift, peers: &mut Peers) -> Result<Option<types::
         raw.message =
             Some(base::TextWithEntities::TextWithEntities(Box::new(types::TextWithEntities { text, entities })));
     }
-    if let Some((msg_id, saved_id)) = owned.owned_gift_id.as_deref().map(split_owned_gift_id) {
+    // TL's `savedStarGift` has no field for an address the Bot API made up, and a channel gift's address holds a
+    // chat id its `msg_id`/`saved_id` can't: `prepaid_upgrade_hash` carries it, as the Bot API never sends a
+    // prepaid hash. The friendly types read it back only in Bot API mode.
+    if let Some(id) = owned.owned_gift_id {
+        let (msg_id, saved_id) = split_owned_gift_id(&id);
         raw.msg_id = msg_id;
         raw.saved_id = saved_id;
+        raw.prepaid_upgrade_hash = Some(id);
     }
     Ok(Some(raw))
 }
