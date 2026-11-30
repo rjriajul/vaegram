@@ -78,7 +78,7 @@ async fn a_repeated_non_final_page_is_given_up_instead_of_looped() {
     let record = Arc::clone(&asked);
     script.on_call("updates.getDifference", move |call| {
         let mut asked = record.lock().unwrap();
-        // Ten is enough to tell a loop (thousands) from the back-off's handful.
+        // Ten is enough to tell a loop (thousands) from the one request a give-up makes.
         if asked.len() < 10 {
             asked.push(difference_request(call));
         }
