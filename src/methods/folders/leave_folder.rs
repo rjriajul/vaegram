@@ -30,6 +30,7 @@ impl Client {
 
 impl LeaveFolder<'_> {
     /// Also leaves the chats Telegram suggests leaving along with the folder.
+    /// Off unless called.
     pub fn leave_chats(mut self) -> Self {
         self.leave_chats = true;
         self

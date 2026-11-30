@@ -33,7 +33,8 @@ impl Client {
 }
 
 impl CreateFolderInviteLink<'_> {
-    /// Gives the link a title. Empty by default.
+    /// Gives the link a title.
+    /// Empty unless called.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
