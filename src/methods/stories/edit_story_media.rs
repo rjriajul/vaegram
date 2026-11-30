@@ -61,7 +61,7 @@ impl EditStoryMedia<'_> {
     }
 
     /// Replaces the caption. An empty one removes it; without it the caption stays as it is.
-    /// Telegram allows 0-2048 characters after entities parsing.
+    /// Telegram's app config caps a story caption at 200 characters, or 2048 with Premium.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = Some(caption.into());
         self
