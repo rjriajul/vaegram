@@ -128,7 +128,7 @@ async fn answer(method: &str, body: &Value, pending: &Pending) -> Result<Value, 
             "first_name": "Bot",
             "username": "stub_bot",
             "needs_inline_query_location": true,
-            "has_topic_sidebar": false,
+            "has_topic_sidebar": true,
         }),
         "getChat" => chat(body["chat_id"].as_i64().unwrap_or(0)),
         "getUpdates" => {
@@ -189,7 +189,7 @@ async fn friendly_methods_go_out_as_bot_api_methods() {
 
     let me = client.get_me().await.unwrap();
     assert_eq!((me.id, me.is_bot, me.username.as_deref()), (BOT, true, Some("stub_bot")));
-    assert_eq!((me.inline_needs_location, me.has_topics_sidebar), (true, false));
+    assert_eq!((me.inline_needs_location, me.has_topics_sidebar), (true, true));
 
     let sent = client.send_message(USER, "hello").await.unwrap();
     assert_eq!((sent.id, sent.chat.id, sent.text()), (50, USER, "hello"));
