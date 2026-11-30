@@ -116,6 +116,8 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   longer resolves the same topic again.
 - The client-passed-in handler style of `0.4.0-nightly.1` was reverted: handlers are written as `|msg|` and
   shortcuts as `msg.reply(..)`, as in 0.3.0.
+- A packet that fails decryption or the MTProto checks now closes the connection and re-dials, as Telegram's
+  security guidelines recommend; the reconnect resends the pending requests, which then complete.
 
 ### Removed
 

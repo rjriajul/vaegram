@@ -1356,11 +1356,13 @@ impl Runner {
     }
 
     async fn handle_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
-        // Drop anything that fails decryption or the MTProto checks: it isn't from the server.
+        // A packet that fails decryption or the MTProto checks is discarded as the security guidelines say, and the
+        // connection is closed: nothing on it can be trusted. `run` reconnects with backoff, resends the pending
+        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`).
         let Ok((msg_id, seq_no, at)) = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id)
         else {
             self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
-            return Ok(());
+            return Err(Error::Disconnected);
         };
         let body = &packet[at];
         const REPLAYED: &str = "msg_id seen before, even or outside the time window";
