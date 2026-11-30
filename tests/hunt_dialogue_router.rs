@@ -649,6 +649,27 @@ async fn a_parents_inner_middleware_does_not_wrap_a_route_less_router() {
 }
 
 #[tokio::test]
+async fn a_router_with_no_routes_does_not_run_the_inner_middleware() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    // No route, and no outer middleware either: the walk has nothing to wrap.
+    parent.include_router(Router::new());
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    assert!(take(&log).is_empty(), "the inner middleware ran for a router with no routes");
+}
+
+#[tokio::test]
 async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes() {
     let (client, recorder) = Client::recording();
     let log = log();
