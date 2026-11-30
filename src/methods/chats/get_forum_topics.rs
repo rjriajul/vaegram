@@ -12,13 +12,22 @@ pub struct GetForumTopics<'a> {
     client: &'a Client,
     chat_id: PeerRef,
     offset_topic: i32,
+    icon_emoji_id: Option<i64>,
+    closed: Option<bool>,
     pages: DialogPages<ForumTopic>,
 }
 
 impl Client {
     /// Starts reading the topics of a forum supergroup.
     pub fn get_forum_topics(&self, chat_id: impl Into<PeerRef>) -> GetForumTopics<'_> {
-        GetForumTopics { client: self, chat_id: chat_id.into(), offset_topic: 0, pages: DialogPages::new() }
+        GetForumTopics {
+            client: self,
+            chat_id: chat_id.into(),
+            offset_topic: 0,
+            icon_emoji_id: None,
+            closed: None,
+            pages: DialogPages::new(),
+        }
     }
 }
 
@@ -26,6 +35,18 @@ impl GetForumTopics<'_> {
     /// Stops after this many topics in total. The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
+        self
+    }
+
+    /// Only topics whose icon is this custom emoji.
+    pub fn icon_emoji_id(mut self, icon_emoji_id: i64) -> Self {
+        self.icon_emoji_id = Some(icon_emoji_id);
+        self
+    }
+
+    /// Only closed topics when true, only open ones when false.
+    pub fn closed(mut self, closed: bool) -> Self {
+        self.closed = Some(closed);
         self
     }
 
@@ -41,8 +62,8 @@ impl GetForumTopics<'_> {
             let request = functions::messages::GetForumTopics {
                 peer,
                 q: None,
-                icon_emoji_id: None,
-                closed: None,
+                icon_emoji_id: self.icon_emoji_id,
+                closed: self.closed,
                 offset_date: self.pages.offset_date,
                 offset_id: self.pages.offset_id,
                 offset_topic: self.offset_topic,
