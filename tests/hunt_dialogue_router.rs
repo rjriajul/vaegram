@@ -10,7 +10,7 @@ use vaegram::dialogue::{Dialogue, DialogueKey, DialogueMemoryStorage, DialogueRo
 use vaegram::enums::ClientEvent;
 use vaegram::filters;
 use vaegram::handlers::{Next, Router, UpdateContext, UpdateKind};
-use vaegram::test::{CallKind, Recorder, TestCallbackQuery, TestChat, TestMessage, TestUser};
+use vaegram::test::{CallKind, CallRecorder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::{Client, Error, Result};
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -65,7 +65,7 @@ fn signup() -> DialogueRouter<Step> {
     flow
 }
 
-async fn say(recorder: &Recorder, chat: &TestChat, user: i64, text: &str) {
+async fn say(recorder: &CallRecorder, chat: &TestChat, user: i64, text: &str) {
     soon(recorder.feed(TestMessage::in_chat(chat.clone(), TestUser::new(user), text))).await;
 }
 
@@ -366,7 +366,7 @@ async fn a_panicking_step_is_reported_as_a_panic_and_leaves_the_conversation_usa
 }
 
 /// The texts of the button answers recorded, in order.
-fn answers(recorder: &Recorder) -> Vec<Option<String>> {
+fn answers(recorder: &CallRecorder) -> Vec<Option<String>> {
     recorder
         .calls()
         .into_iter()

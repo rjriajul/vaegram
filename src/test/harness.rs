@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::updates::{TestChat, TestUpdate, TestUser};
-use super::{Recorder, Script, TestError};
+use super::{CallRecorder, Script, TestError};
 use crate::Client;
 use crate::client::Inner;
 use crate::dispatcher::{Entities, Handling};
@@ -16,9 +16,9 @@ use crate::errors::Result;
 use crate::raw::base;
 use crate::session::Incoming;
 
-/// How often [`Recorder::push_stream`] looks again for a `run` that is taking updates.
+/// How often [`CallRecorder::push_stream`] looks again for a `run` that is taking updates.
 const RUN_POLL: Duration = Duration::from_millis(1);
-/// How long [`Recorder::push_stream`] waits for a `run` to start taking updates.
+/// How long [`CallRecorder::push_stream`] waits for a `run` to start taking updates.
 const RUN_START: Duration = Duration::from_secs(2);
 
 /// Handler tasks taken out of the client's [`Handling`] to wait for; dropped unfinished, as when `settle` is
@@ -63,7 +63,7 @@ impl Drop for Detached {
 /// assert_eq!(recorder.sent_texts(42), ["What's your name?", "Hi, Ann"]);
 /// # }
 /// ```
-impl Recorder {
+impl CallRecorder {
     /// Makes the client know `user`, so it can send to them before any update named them.
     pub fn know_user(&self, user: TestUser) -> &Self {
         if let Some(client) = self.client() {
@@ -185,39 +185,39 @@ fn route(client: &Client, handling: &mut Handling, updates: base::Updates) {
 }
 
 impl Script {
-    /// As [`Recorder::know_user`].
+    /// As [`CallRecorder::know_user`].
     pub fn know_user(&self, user: TestUser) -> &Self {
         self.0.know_user(user);
         self
     }
 
-    /// As [`Recorder::know_chat`].
+    /// As [`CallRecorder::know_chat`].
     pub fn know_chat(&self, chat: TestChat) -> &Self {
         self.0.know_chat(chat);
         self
     }
 
-    /// As [`Recorder::feed`].
+    /// As [`CallRecorder::feed`].
     pub async fn feed(&self, update: impl Into<TestUpdate>) {
         self.0.feed(update).await;
     }
 
-    /// As [`Recorder::dispatch`].
+    /// As [`CallRecorder::dispatch`].
     pub async fn dispatch(&self, update: impl Into<TestUpdate>) {
         self.0.dispatch(update).await;
     }
 
-    /// As [`Recorder::settle`].
+    /// As [`CallRecorder::settle`].
     pub async fn settle(&self) {
         self.0.settle().await;
     }
 
-    /// As [`Recorder::push_stream`].
+    /// As [`CallRecorder::push_stream`].
     pub async fn push_stream(&self, update: impl Into<TestUpdate>) -> Result<()> {
         self.0.push_stream(update).await
     }
 
-    /// As [`Recorder::close_stream`].
+    /// As [`CallRecorder::close_stream`].
     pub fn close_stream(&self) {
         self.0.close_stream();
     }

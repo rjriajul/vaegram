@@ -8,7 +8,7 @@ use crate::raw::{base, types};
 use crate::types::Message;
 use crate::utils::{get_channel_id, get_peer};
 
-/// A user an update comes from, or a peer the client should know: [`Recorder::know_user`](super::Recorder::know_user).
+/// A user an update comes from, or a peer the client should know: [`CallRecorder::know_user`](super::CallRecorder::know_user).
 /// It reaches the client with an access hash, so the client can send to it.
 #[derive(Clone, Debug)]
 pub struct TestUser {
@@ -432,8 +432,8 @@ impl TestCallbackQuery {
     }
 }
 
-/// One update for [`Recorder::feed`](super::Recorder::feed), [`dispatch`](super::Recorder::dispatch) or
-/// [`push_stream`](super::Recorder::push_stream).
+/// One update for [`CallRecorder::feed`](super::CallRecorder::feed), [`dispatch`](super::CallRecorder::dispatch) or
+/// [`push_stream`](super::CallRecorder::push_stream).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum TestUpdate {

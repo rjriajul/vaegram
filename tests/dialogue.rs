@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use vaegram::dialogue::{Dialogue, DialogueKey, DialogueMemoryStorage, DialogueRouter, DialogueStorage, Scope};
 use vaegram::filters;
 use vaegram::handlers::{Router, answer_callback_queries};
-use vaegram::test::{CallKind, Recorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
+use vaegram::test::{CallKind, CallRecorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::{Client, Result};
 
 /// Runs `f` and fails if it takes 5 seconds: a test client answers at once.
@@ -59,7 +59,7 @@ fn signup(storage: Arc<DialogueMemoryStorage<Signup>>) -> DialogueRouter<Signup>
     flow
 }
 
-async fn say(recorder: &Recorder, chat: &TestChat, user: i64, text: &str) {
+async fn say(recorder: &CallRecorder, chat: &TestChat, user: i64, text: &str) {
     soon(recorder.feed(TestMessage::in_chat(chat.clone(), TestUser::new(user), text))).await;
 }
 

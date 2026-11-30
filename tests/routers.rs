@@ -10,7 +10,7 @@ use vaegram::handlers::{
     CallbackAnswer, Dep, FromContext, MissingDependency, Next, Router, UpdateContext, UpdateKind,
     answer_callback_queries, chat_action,
 };
-use vaegram::test::{CallKind, Recorder, TestCallbackQuery, TestChat, TestMessage, TestUser};
+use vaegram::test::{CallKind, CallRecorder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::types::{CallbackQuery, Message};
 use vaegram::{Client, Error, Result};
 
@@ -39,7 +39,7 @@ fn take(log: &Log) -> Vec<String> {
     std::mem::take(&mut *log.lock().unwrap())
 }
 
-async fn feed(recorder: &Recorder, text: &str) {
+async fn feed(recorder: &CallRecorder, text: &str) {
     soon(recorder.feed(TestMessage::private(42, text))).await;
 }
 

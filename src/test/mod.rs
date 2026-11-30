@@ -46,11 +46,11 @@
 //!
 //! # Updates
 //!
-//! [`Recorder::feed`] hands an update built from [`TestMessage`], [`TestCallbackQuery`] or [`TestUpdate`] to the
-//! client's handlers and waits for them; see [`Recorder`] for `dispatch` and `settle`, which a handler waiting in
+//! [`CallRecorder::feed`] hands an update built from [`TestMessage`], [`TestCallbackQuery`] or [`TestUpdate`] to the
+//! client's handlers and waits for them; see [`CallRecorder`] for `dispatch` and `settle`, which a handler waiting in
 //! `ask` or `listen` needs, and for `push_stream`, which feeds `run` instead. A test client's
 //! [`run`](Client::run) takes what `push_stream` pushes and waits for more, as a real client waits on its
-//! connection, until [`Client::stop`] or [`Recorder::close_stream`]: start it on a task of its own.
+//! connection, until [`Client::stop`] or [`CallRecorder::close_stream`]: start it on a task of its own.
 //!
 //! ```no_run
 //! use vaegram::Client;
@@ -184,15 +184,15 @@ impl TestBuilder {
         self
     }
 
-    /// The client and the [`Recorder`] of the requests it sends; it answers the common bot requests itself. Its
-    /// `run` waits for pushed updates until `stop` or [`Recorder::close_stream`].
+    /// The client and the [`CallRecorder`] of the requests it sends; it answers the common bot requests itself. Its
+    /// `run` waits for pushed updates until `stop` or [`CallRecorder::close_stream`].
     ///
     /// # Panics
     ///
     /// Outside a Tokio runtime.
-    pub fn recording(self) -> (Client, Recorder) {
+    pub fn recording(self) -> (Client, CallRecorder) {
         let (client, state) = self.build(true);
-        (client, Recorder(state))
+        (client, CallRecorder(state))
     }
 
     /// The client and the [`Script`] that answers its requests; strict until [`Script::auto_reply`] turns the
@@ -203,7 +203,7 @@ impl TestBuilder {
     /// Outside a Tokio runtime.
     pub fn scripted(self) -> (Client, Script) {
         let (client, state) = self.build(false);
-        (client, Script(Recorder(state)))
+        (client, Script(CallRecorder(state)))
     }
 
     fn build(self, auto_reply: bool) -> (Client, Arc<State>) {
@@ -232,7 +232,7 @@ impl TestBuilder {
             *inner.parse_mode.get_mut().unwrap_or_else(PoisonError::into_inner) = parse_mode;
             inner.ordered = ordered;
             inner.handler_permits = handlers.map(permits);
-            // The stream `run` reads, which `Recorder::push_stream` fills.
+            // The stream `run` reads, which `CallRecorder::push_stream` fills.
             let (tx, rx) = UpdatesRx::channel_with(inner.events.clone());
             *inner.updates.get_mut() = rx;
             stream = Some(tx);
@@ -247,15 +247,15 @@ impl TestBuilder {
 /// one. Clones share them. (Not the [`storage::recording::Recorder`](crate::storage::recording::Recorder) that
 /// writes a real client's traffic to a file.)
 #[derive(Clone)]
-pub struct Recorder(Arc<State>);
+pub struct CallRecorder(Arc<State>);
 
-impl fmt::Debug for Recorder {
+impl fmt::Debug for CallRecorder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Recorder").finish_non_exhaustive()
+        f.debug_struct("CallRecorder").finish_non_exhaustive()
     }
 }
 
-impl Recorder {
+impl CallRecorder {
     /// Every request sent since the last [`take_calls`](Self::take_calls), in the order they were sent.
     pub fn calls(&self) -> Vec<RecordedCall> {
         self.0.calls().clone()
@@ -288,7 +288,7 @@ impl Recorder {
     }
 }
 
-/// The answers of a [`Client::scripted`] client, and the [`Recorder`] of what it sent: `calls`, `take_calls`,
+/// The answers of a [`Client::scripted`] client, and the [`CallRecorder`] of what it sent: `calls`, `take_calls`,
 /// `recv` and `sent_texts` are here too. Clones share them.
 ///
 /// A request is answered by, in order: the next reply queued for its method with
@@ -296,7 +296,7 @@ impl Recorder {
 /// responder; the default answer when [`auto_reply`](Self::auto_reply) is on. Without any of them it fails with
 /// [`TestError::Unscripted`]. Methods are TL names, such as `"messages.sendMessage"`.
 #[derive(Clone)]
-pub struct Script(Recorder);
+pub struct Script(CallRecorder);
 
 impl fmt::Debug for Script {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -305,27 +305,27 @@ impl fmt::Debug for Script {
 }
 
 impl Script {
-    /// The [`Recorder`] of the requests this script answered, to hand to code that takes one.
-    pub fn recorder(&self) -> &Recorder {
+    /// The [`CallRecorder`] of the requests this script answered, to hand to code that takes one.
+    pub fn recorder(&self) -> &CallRecorder {
         &self.0
     }
 
-    /// As [`Recorder::calls`].
+    /// As [`CallRecorder::calls`].
     pub fn calls(&self) -> Vec<RecordedCall> {
         self.0.calls()
     }
 
-    /// As [`Recorder::take_calls`].
+    /// As [`CallRecorder::take_calls`].
     pub fn take_calls(&self) -> Vec<RecordedCall> {
         self.0.take_calls()
     }
 
-    /// As [`Recorder::recv`].
+    /// As [`CallRecorder::recv`].
     pub async fn recv(&self) -> Option<RecordedCall> {
         self.0.recv().await
     }
 
-    /// As [`Recorder::sent_texts`].
+    /// As [`CallRecorder::sent_texts`].
     pub fn sent_texts(&self, chat_id: i64) -> Vec<String> {
         self.0.sent_texts(chat_id)
     }
@@ -405,7 +405,7 @@ pub enum TestError {
         /// The data center.
         dc_id: i32,
     },
-    /// [`push_stream`](Recorder::push_stream) found no `run` to take the update: none started, or it couldn't
+    /// [`push_stream`](CallRecorder::push_stream) found no `run` to take the update: none started, or it couldn't
     /// start (a strict [`Script`] without an answer for `users.getUsers` or `updates.getState`), or it ended, or
     /// the stream was closed.
     NoRun,
@@ -454,7 +454,7 @@ pub(crate) struct Identity {
     pub(crate) username: Option<String>,
 }
 
-/// What a test client's request task, its [`Recorder`] and its [`Script`] share.
+/// What a test client's request task, its [`CallRecorder`] and its [`Script`] share.
 pub(crate) struct State {
     pub(crate) me: Identity,
     calls: Mutex<Vec<RecordedCall>>,
