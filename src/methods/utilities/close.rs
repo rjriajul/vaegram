@@ -3,6 +3,8 @@ use std::sync::atomic::Ordering;
 use crate::Client;
 
 impl Client {
+    /// Closes the session like [`disconnect`](Self::disconnect), but awaits the storage's last save.
+    ///
     /// [`disconnect`](Self::disconnect), awaiting the storage's last save instead of blocking the thread on it: on a
     /// `current_thread` runtime every other task keeps running meanwhile. When it returns, the update state is saved
     /// and the storage closed, so a new client can open the same session; an engine that takes longer than 10 seconds
@@ -15,6 +17,12 @@ impl Client {
     ///
     /// While `run` is running, the storage is saved and closed as `run` returns, as with `disconnect`; await `run`
     /// for that. Called from a handler, it doesn't wait for `run`, which waits for the handler.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.close().await;
+    /// # Ok(()) }
+    /// ```
     pub async fn close(&self) {
         self.stop();
         self.session().close();

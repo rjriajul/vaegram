@@ -5,6 +5,17 @@ impl Client {
     /// Unregisters a handler from the next update on; runs already started finish. `false` when nothing matched:
     /// it was removed before, or, for a lifecycle hook, replaced, or, for a next-step handler, it already ran,
     /// expired or was stopped.
+    ///
+    /// Returns whether a handler was removed.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     handler: vaegram::handlers::HandlerId,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.remove_handler(handler);
+    /// # Ok(()) }
+    /// ```
     pub fn remove_handler(&self, handler: HandlerId) -> bool {
         self.0.handlers.remove(handler)
     }
