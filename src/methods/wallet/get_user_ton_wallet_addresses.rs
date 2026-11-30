@@ -7,6 +7,12 @@ impl Client {
     /// Returns the TON wallet addresses of the given users.
     ///
     /// Fails with `Error::InvalidArgument` if `user_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_user_ton_wallet_addresses(vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_user_ton_wallet_addresses(
         &self,
         user_ids: impl IntoIterator<Item = impl Into<PeerRef>>,

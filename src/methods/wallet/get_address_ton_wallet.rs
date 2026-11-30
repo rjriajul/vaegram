@@ -4,7 +4,13 @@ use crate::raw::functions;
 use crate::types::UserTonWalletAddress;
 
 impl Client {
-    /// `None` when Telegram knows no wallet at that address.
+    /// Returns the wallet address for `address`, or `None` when Telegram knows no wallet there.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_address_ton_wallet("UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_address_ton_wallet(&self, address: &str) -> Result<Option<UserTonWalletAddress>> {
         if address.is_empty() {
             return Err(Error::InvalidArgument("address is empty"));
