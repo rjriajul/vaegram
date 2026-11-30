@@ -73,10 +73,10 @@ fn watch_deletes(client: &Client) -> UnboundedReceiver<i32> {
 }
 
 /// An `updates` packet applied with `seq_start == 0` moves the stored `date`, as
-/// https://core.telegram.org/api/updates#seq-checking-and-applying requires: "If the updates were applied, local
-/// Updates state must be updated with seq (unless it's 0) and date from the constructor". Only an applied packet
-/// does: the second one is held for a pts gap, so the difference the gap is given to asks from the first packet's
-/// date, `DATE + 100`, not the held packet's `DATE + 101`.
+/// https://core.telegram.org/api/updates#seq-checking-and-applying says: "If seq_start === 0, the updates can be
+/// applied", and an applied packet updates the state with "date from the constructor". The rule is on the packet,
+/// not on each of its updates: the second packet's delete is held for a pts gap, but its date still moves the state,
+/// so the difference the gap is given to asks from `DATE + 101`.
 #[tokio::test]
 async fn an_applied_packet_moves_the_stored_date() {
     let (client, script) = Client::scripted();
@@ -101,7 +101,7 @@ async fn an_applied_packet_moves_the_stored_date() {
 
     let requests = asked.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "one difference: {requests:?}");
-    assert_eq!(requests[0].2, DATE + 100, "the difference asks from the last applied packet's date");
+    assert_eq!(requests[0].2, DATE + 101, "the difference asks from the last packet's date");
 
     client.stop();
     soon(run).await.unwrap().unwrap();

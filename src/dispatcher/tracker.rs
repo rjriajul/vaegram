@@ -234,23 +234,13 @@ impl Tracker {
         quiet: bool,
     ) {
         if seq_start == 0 {
-            let mut applied = true;
             for update in updates {
-                if let Some((key, before, _)) = counter_of(&update, channel_of(&update)) {
-                    let local = match key {
-                        Key::Channel(id) => self.state.channels.get(&id).copied().unwrap_or(before),
-                        key => *self.counter(key),
-                    };
-                    applied &= local >= before;
-                }
                 self.update(update, &entities, quiet);
             }
-            // https://core.telegram.org/api/updates#seq-checking-and-applying: "If the updates were applied, local
-            // Updates state must be updated with seq (unless it's 0) and date from the constructor". A held packet
-            // wasn't applied, so its date waits for the packet that fills the gap.
-            if applied {
-                self.state.date = self.state.date.max(date);
-            }
+            // https://core.telegram.org/api/updates#seq-checking-and-applying: "If seq_start === 0, the updates can
+            // be applied", and an applied packet moves the state's date: the date moves with this packet whether or
+            // not one of its updates is held for a gap.
+            self.state.date = self.state.date.max(date);
         } else {
             let item = Item::Batch(updates, entities, date, quiet);
             self.offer(Pending { key: Key::Seq, before: seq_start.wrapping_sub(1), after: seq, item });
