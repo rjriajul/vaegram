@@ -454,7 +454,7 @@ async fn a_hostile_chat_id_wraps_instead_of_panicking_the_poll() {
             "from": { "id": 111000030, "is_bot": false, "first_name": "Foo" },
             "chat": { "id": -111000030, "type": "group", "title": "Group" },
             "date": 1790000130,
-            "migrate_to_chat_id": i64::MIN,
+            "migrate_to_chat_id": i64::MAX,
         }
     });
     let after = json!({
@@ -486,9 +486,9 @@ async fn a_hostile_chat_id_wraps_instead_of_panicking_the_poll() {
             .expect("no handler ran")
             .expect("the channel closed")
     }
-    // `-CHANNEL_OFFSET - i64::MIN` overflows `i64`; the value wraps instead of panicking, so the mapping no longer
-    // round-trips and only the arrival of the message is asserted (https://core.telegram.org/api/updates ids have at
-    // most 52 significant bits).
+    // A hostile server can put any `i64` here, though ids have at most 52 significant bits
+    // (https://core.telegram.org/api/bots/ids). `-CHANNEL_OFFSET - i64::MAX` is below `i64::MIN`, so the old code
+    // overflows and panics; the value wraps instead, which breaks the round trip, so only its arrival is asserted.
     let (id, service) = next(&mut seen).await;
     assert_eq!(id, 1030);
     assert!(matches!(service, Some(ServiceAction::MigrateToChatId(_))));
