@@ -40,19 +40,22 @@ impl Client {
 }
 
 impl CreateChatInviteLink<'_> {
-    /// Gives the link a title.
+    /// Gives the link a title of up to 32 characters.
+    /// Without it the link has no title.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// Makes the link stop working at this unix time. Without it the link doesn't expire.
+    /// Makes the link stop working at this unix time.
+    /// Without it the link doesn't expire.
     pub fn expire_date(mut self, date: i32) -> Self {
         self.expire_date = Some(date);
         self
     }
 
-    /// Caps how many users can join through the link. Without it the number is unlimited.
+    /// Caps how many users can join through the link, from 1 to 99999.
+    /// Without it the number is unlimited.
     pub fn member_limit(mut self, limit: usize) -> Self {
         self.member_limit = Some(wire_limit(limit));
         self
