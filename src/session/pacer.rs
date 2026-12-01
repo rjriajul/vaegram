@@ -24,12 +24,22 @@ pub(crate) const LARGE: u64 = 8 << 20;
 // under LARGE goes as a user's, unpaced, and doesn't wait for 8 handshakes before its first byte. So does a download
 // of unknown size, which is anything fetched by file_id, a large file too, and chat photos: as before, its chunks
 // go one at a time on one connection, and a pace or a gate would only queue many of them behind each other. User
-// accounts are not measured at all, so they keep the shape they had, unpaced.
+// accounts go unpaced; what is measured for them is at USER_UPLOAD_SPREAD.
 const BOT: Shapes = Shapes { download: Shape::new(8, 1), upload: Shape::new(8, 2) };
 const BOT_DOWNLOAD_RATE: u64 = 20 << 20;
 const BOT_UPLOAD_RATE: u64 = 39 << 19;
 // 2 MiB of 512 KiB chunks on 4 connections down, 4 MiB of 512 KiB parts on 4 up.
 const USER: Shapes = Shapes { download: Shape::new(4, 1), upload: Shape::new(4, 2) };
+// What a user account without Premium uploads a LARGE file on in place of USER's 4 connections, unless it is in DC 2
+// or DC 4 or the builder set the connections: the same 4 MiB of parts, one on each of 8. Telegram's own client
+// library uploads that way, 4 MiB at a time over 8 connections, and over 4 to those two DCs without Premium. DC5
+// took 1 MiB at a time on each connection, and a connection that lost packets sent less than that for a while, so
+// the parts get through sooner on more connections. Measured 2026-10-28 with one account from one server 225 ms
+// from DC5, 6 uploads of 256 MiB on each: a median 16.04 MB/s on 8 connections against 13.61 on 4, with no FLOOD_WAIT
+// on either. Nothing is measured on other DCs. More connections don't always carry more: on 2026-10-29, from a
+// GitHub-hosted runner, one 2,000 MiB run on 4 connections went at 15.77 MB/s and one with 24 parts on 12
+// connections at 15.75, both about 30 parts a second.
+const USER_UPLOAD_SPREAD: Shape = Shape::new(8, 1);
 // The server throttles Premium transfers less: 16 MiB down and 4 MiB up, on 8 connections each.
 const PREMIUM: Shapes = Shapes { download: Shape::new(8, 4), upload: Shape::new(8, 1) };
 
@@ -108,12 +118,21 @@ impl TransferSettings {
     }
 
     /// How a transfer of `bytes` in `direction` goes for a bot or a user account with or without Premium; `None`
-    /// bytes, as for a download of unknown size, count as small. Only large transfers are paced.
-    pub(crate) fn plan(&self, direction: Direction, bot: bool, premium: bool, bytes: Option<u64>) -> Plan {
+    /// bytes, as for a download of unknown size, count as small. Only large transfers are paced. `home` is the
+    /// account's own DC, where its uploads go.
+    pub(crate) fn plan(&self, direction: Direction, bot: bool, premium: bool, bytes: Option<u64>, home: i32) -> Plan {
         let large = bytes.is_some_and(|bytes| bytes >= LARGE);
         let bot = bot && large;
         let rate = if large { self.rate(direction, bot) } else { None };
-        Plan { shape: self.shape(direction, bot, premium), rate, gated: bot && direction == Direction::Download }
+        let spread = large && direction == Direction::Upload && self.spreads_upload(bot, premium, home);
+        let shape = if spread { USER_UPLOAD_SPREAD } else { self.shape(direction, bot, premium) };
+        Plan { shape, rate, gated: bot && direction == Direction::Download }
+    }
+
+    /// Whether a large upload goes as USER_UPLOAD_SPREAD: a user account's without Premium, to a DC other than 2 and
+    /// 4, when the builder set no upload connections.
+    fn spreads_upload(&self, bot: bool, premium: bool, home: i32) -> bool {
+        !bot && !premium && !matches!(home, 2 | 4) && self.upload.connections.is_none()
     }
 
     /// The shape a download from a CDN gets, whatever the account: nothing is measured there. Without the builder's
@@ -293,18 +312,24 @@ mod tests {
     }
 
     #[test]
-    fn a_user_account_keeps_its_shape_unpaced() {
+    fn a_user_account_goes_unpaced_and_uploads_large_files_on_8_connections_off_dc_2_and_4() {
         let settings = TransferSettings::default();
-        let user = |direction, premium| settings.plan(direction, false, premium, Some(LARGE));
-        assert_eq!(user(Direction::Download, false), plan(Shape::new(4, 1), None, false));
-        assert_eq!(user(Direction::Upload, false), plan(Shape::new(4, 2), None, false));
-        assert_eq!(user(Direction::Download, true), plan(Shape::new(8, 4), None, false));
-        assert_eq!(user(Direction::Upload, true), plan(Shape::new(8, 1), None, false));
-        // The bytes in flight before shapes: 2 MiB down, 16 MiB with Premium, 4 MiB up either way.
-        let in_flight = |direction, premium| user(direction, premium).shape.in_flight(PART);
-        assert_eq!(in_flight(Direction::Download, false), 2 << 20);
-        assert_eq!(in_flight(Direction::Download, true), 16 << 20);
-        assert_eq!((in_flight(Direction::Upload, false), in_flight(Direction::Upload, true)), (4 << 20, 4 << 20));
+        let user = |direction, premium, home| settings.plan(direction, false, premium, Some(LARGE), home);
+        for home in 1..=5 {
+            assert_eq!(user(Direction::Download, false, home), plan(Shape::new(4, 1), None, false));
+            assert_eq!(user(Direction::Download, true, home), plan(Shape::new(8, 4), None, false));
+            assert_eq!(user(Direction::Upload, true, home), plan(Shape::new(8, 1), None, false));
+            let upload = if matches!(home, 2 | 4) { Shape::new(4, 2) } else { Shape::new(8, 1) };
+            assert_eq!(user(Direction::Upload, false, home), plan(upload, None, false));
+            // 4 MiB of parts in flight wherever the account is.
+            assert_eq!(upload.in_flight(PART), 4 << 20);
+            // An upload under 8 MiB keeps the 4 connections.
+            let small = settings.plan(Direction::Upload, false, false, Some(LARGE - 1), home);
+            assert_eq!(small, plan(Shape::new(4, 2), None, false));
+        }
+        // The bytes in flight down: 2 MiB, 16 MiB with Premium.
+        let in_flight = |premium| user(Direction::Download, premium, 2).shape.in_flight(PART);
+        assert_eq!((in_flight(false), in_flight(true)), (2 << 20, 16 << 20));
         assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
         assert_eq!(settings.cdn_shape(true), Shape::new(8, 4));
     }
@@ -312,14 +337,14 @@ mod tests {
     #[test]
     fn a_bot_gets_8_connections_paced_from_8_mib() {
         let settings = TransferSettings::default();
-        let bot = |direction, bytes| settings.plan(direction, true, false, bytes);
+        let bot = |direction, bytes| settings.plan(direction, true, false, bytes, 5);
         let rate = 19 * (1 << 20) + (1 << 19);
         assert_eq!(bot(Direction::Download, Some(LARGE)), plan(Shape::new(8, 1), Some(20 << 20), true));
         assert_eq!(bot(Direction::Upload, Some(LARGE)), plan(Shape::new(8, 2), Some(rate), false));
         // Under 8 MiB, or of unknown size, a bot's transfer goes as a user's.
         for direction in [Direction::Download, Direction::Upload] {
             for small in [Some(LARGE - 1), None] {
-                assert_eq!(bot(direction, small), settings.plan(direction, false, false, small));
+                assert_eq!(bot(direction, small), settings.plan(direction, false, false, small, 5));
             }
         }
         assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
@@ -330,15 +355,18 @@ mod tests {
         let lane = |connections, rate| Lane { connections, max_bytes_per_sec: rate };
         let settings = TransferSettings { download: lane(Some(2), Some(None)), upload: lane(None, Some(Some(1000))) };
         assert!(settings.validate().is_ok());
-        let large = |direction, bot, premium| settings.plan(direction, bot, premium, Some(LARGE));
+        let large = |direction, bot, premium| settings.plan(direction, bot, premium, Some(LARGE), 2);
         assert_eq!(large(Direction::Download, true, false), plan(Shape::new(2, 1), None, true));
         assert_eq!(large(Direction::Download, false, true), plan(Shape::new(2, 4), None, false));
         // The builder's download connections reach a CDN's too.
         assert_eq!(settings.cdn_shape(true), Shape::new(2, 4));
         assert_eq!(large(Direction::Upload, true, false), plan(Shape::new(8, 2), Some(1000), false));
         assert_eq!(large(Direction::Upload, false, false), plan(Shape::new(4, 2), Some(1000), false));
+        // The builder's upload connections carry 2 parts each for a user account in any DC.
+        let three = TransferSettings { upload: lane(Some(3), None), ..settings };
+        assert_eq!(three.plan(Direction::Upload, false, false, Some(LARGE), 5).shape, Shape::new(3, 2));
         // A small transfer isn't paced whatever the rate.
-        assert_eq!(settings.plan(Direction::Upload, true, false, Some(1)).rate, None);
+        assert_eq!(settings.plan(Direction::Upload, true, false, Some(1), 2).rate, None);
 
         for bad in [lane(Some(0), None), lane(Some(MAX_CONNECTIONS + 1), None), lane(None, Some(Some(0)))] {
             let download = TransferSettings { download: bad, ..settings };

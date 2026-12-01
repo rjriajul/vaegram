@@ -350,8 +350,9 @@ impl ClientBuilder {
     /// parts in flight on each, so it holds 16 parts (8 MiB) in memory per upload: ten at once hold 80 MiB. That
     /// is 2 per connection for one upload, not across uploads: two large bot uploads at once put 4 parts on each
     /// connection, which is not measured. A smaller one goes as a user account's: 4 with 2 each, or 8 with 1 each
-    /// with Premium. Out of range fails [`start`](Self::start) and [`connect`](Self::connect) with
-    /// `Error::InvalidArgument`.
+    /// with Premium. A user account's upload of 8 MiB or more opens 8 with 1 each without Premium too, unless
+    /// the account is in DC 2 or DC 4. The connections set here carry 2 parts each, or 1 each with Premium. Out
+    /// of range fails [`start`](Self::start) and [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn upload_connections(mut self, n: usize) -> Self {
         self.transfer_settings.upload.connections = Some(n);
         self
@@ -1277,7 +1278,8 @@ impl Client {
     /// too; when that lookup failed, an account not stored as a bot counts as a user.
     pub(crate) fn transfer_plan(&self, direction: Direction, premium: bool, bytes: Option<u64>) -> Plan {
         let bot = self.0.me.lock().unwrap().is_bot;
-        self.0.transfer_settings.plan(direction, bot, premium, bytes)
+        let home = self.0.session.read().unwrap().dc_id();
+        self.0.transfer_settings.plan(direction, bot, premium, bytes, home)
     }
 
     /// The pacer the parts of transfers to `dc_id` in `direction` that go as `plan` share, `None` when unpaced.
@@ -1561,10 +1563,10 @@ mod tests {
         let builder = Client::builder("set", 1, "hash").download_connections(3).max_upload_bytes_per_sec(None);
         let settings = builder.transfer_settings;
         let large = Some(LARGE);
-        assert_eq!(settings.plan(Direction::Download, true, false, large).shape.connections, 3);
-        assert_eq!(settings.plan(Direction::Upload, true, false, large).rate, None);
+        assert_eq!(settings.plan(Direction::Download, true, false, large, 2).shape.connections, 3);
+        assert_eq!(settings.plan(Direction::Upload, true, false, large, 2).rate, None);
         let set = Client::builder("set", 1, "hash").max_download_bytes_per_sec(Some(1 << 20)).transfer_settings;
-        let rate = |bot| set.plan(Direction::Download, bot, false, large).rate;
+        let rate = |bot| set.plan(Direction::Download, bot, false, large, 2).rate;
         assert_eq!((rate(true), rate(false)), (Some(1 << 20), Some(1 << 20)));
     }
 
