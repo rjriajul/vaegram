@@ -373,15 +373,16 @@ fn star_gift(gift: &Gift, peers: &mut Peers) -> Option<base::StarGift> {
     // per-user limit), and the writer sets the bit if any of them is set while writing only the ones that are:
     // setting one without the other would leave the reader short. Bit 1 also holds the sale dates, which the Bot
     // API doesn't send, so `sold_out` stays unset and the friendly type reads it from `availability_remains`.
-    if let (Some(total), Some(remains)) = (gift.total_count, gift.remaining_count) {
+    if gift.total_count.is_some() || gift.remaining_count.is_some() {
+        // The Bot API may send one count alone; the flag must carry both, so the other mirrors it.
         raw.limited = true;
-        raw.availability_total = Some(int(total));
-        raw.availability_remains = Some(int(remains));
+        raw.availability_total = gift.total_count.or(gift.remaining_count).map(int);
+        raw.availability_remains = gift.remaining_count.or(gift.total_count).map(int);
     }
-    if let (Some(total), Some(remains)) = (gift.personal_total_count, gift.personal_remaining_count) {
+    if gift.personal_total_count.is_some() || gift.personal_remaining_count.is_some() {
         raw.limited_per_user = true;
-        raw.per_user_total = Some(int(total));
-        raw.per_user_remains = Some(int(remains));
+        raw.per_user_total = gift.personal_total_count.or(gift.personal_remaining_count).map(int);
+        raw.per_user_remains = gift.personal_remaining_count.or(gift.personal_total_count).map(int);
     }
     raw.upgrade_variants = gift.unique_gift_variant_count.map(int);
     raw.background = gift.background.as_ref().map(|c| {

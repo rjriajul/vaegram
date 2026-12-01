@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use vaegram::bot_api::Unsupported;
 use vaegram::types::{FileSource, InlineKeyboardButton, InlineKeyboardMarkup, InlineMessageId, InputMedia, Upload};
 use vaegram::{Client, Error};
 
@@ -524,6 +525,33 @@ async fn delete_messages_of_a_private_chat_names_the_chat() {
     assert_eq!(call.method, "deleteMessages");
     assert_eq!(call.body["chat_id"], json!(USER));
     assert_eq!(call.body["message_ids"], json!([4242]));
+}
+
+#[tokio::test]
+async fn a_delete_only_for_this_account_is_refused_outside_a_channel() {
+    let mut stub = Stub::start(Vec::new()).await;
+    let client = client(&stub).await;
+
+    // deleteMessages has no "for me" mode, so the request cannot mean what the caller asked.
+    let error = client.delete_messages(USER, &[4242]).revoke(false).await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<Unsupported>().map(Unsupported::what),
+        Some("deleting messages only for this account")
+    );
+    assert!(stub.calls_within(Duration::from_millis(100)).await.is_empty(), "nothing is sent");
+}
+
+#[tokio::test]
+async fn a_channel_delete_only_for_this_account_still_deletes_for_everyone() {
+    let mut stub = Stub::start(Vec::new()).await;
+    let client = client(&stub).await;
+
+    // A channel has no "for me" delete, so the flag changes nothing and the request goes as usual.
+    client.delete_messages(CHANNEL, &[10]).revoke(false).await.unwrap();
+    let call = stub.next().await;
+    assert_eq!(call.method, "deleteMessages");
+    assert_eq!(call.body["chat_id"], json!(CHANNEL));
+    assert_eq!(call.body["message_ids"], json!([10]));
 }
 
 #[tokio::test]

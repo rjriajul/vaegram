@@ -19,7 +19,8 @@ impl Client {
     ///
     /// Takes 1 to 100 ids, otherwise awaiting returns `Error::InvalidArgument`. The deleted messages are also
     /// dropped from the client's message cache. Call [`revoke(false)`](DeleteMessages::revoke) to delete only
-    /// for this account.
+    /// for this account. Over the Bot API only a delete for everyone exists, so `revoke(false)` returns an
+    /// unsupported error outside channels and supergroups.
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
@@ -48,6 +49,11 @@ impl DeleteMessages<'_> {
         #[cfg(feature = "bot-api")]
         if let Some(bot) = client.0.bot_api.as_deref() {
             let chat_id = client.peer_id(chat_id).await?;
+            // deleteMessages has no "for me" mode: a channel's delete is already for everyone, any other chat's
+            // would silently go for everyone too, so refuse rather than change the caller's meaning.
+            if !revoke && chat_id > -CHANNEL_OFFSET {
+                return Err(crate::bot_api::bridge::unsupported("deleting messages only for this account"));
+            }
             bot.delete_in_chat(chat_id, &message_ids).await?;
             client.0.caches.evict(chat_id, &message_ids);
             return Ok(());

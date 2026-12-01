@@ -45,12 +45,15 @@ pub enum ClientEvent {
         reason: &'static str,
     },
     /// An update Telegram pushed couldn't be deserialized and was skipped. An unknown constructor is reported as
-    /// [`UnknownConstructor`](Self::UnknownConstructor) instead.
+    /// [`UnknownConstructor`](Self::UnknownConstructor) instead. For an update the Bot API sent, which has no TL
+    /// constructor, `constructor_id` is 0 and `len` is the length of the update re-serialized as JSON, not the bytes
+    /// Telegram sent.
     #[non_exhaustive]
     UpdateParseFailed {
-        /// TL constructor id at the start of the update, or 0 when it's shorter than 4 bytes.
+        /// TL constructor id at the start of the update, or 0 when it's shorter than 4 bytes, or 0 for a Bot API
+        /// update.
         constructor_id: u32,
-        /// Length of the update in bytes.
+        /// Length of the update in bytes; for a Bot API update, its re-serialized JSON's length.
         len: usize,
     },
     /// A media object in a message couldn't be read and became `Media::Unknown`: a widget whose HTML is over 1 MiB

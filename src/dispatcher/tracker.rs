@@ -237,6 +237,10 @@ impl Tracker {
             for update in updates {
                 self.update(update, &entities, quiet);
             }
+            // https://core.telegram.org/api/updates#seq-checking-and-applying: "If seq_start === 0, the updates can
+            // be applied", and an applied packet moves the state's date: the date moves with this packet whether or
+            // not one of its updates is held for a gap.
+            self.state.date = self.state.date.max(date);
         } else {
             let item = Item::Batch(updates, entities, date, quiet);
             self.offer(Pending { key: Key::Seq, before: seq_start.wrapping_sub(1), after: seq, item });

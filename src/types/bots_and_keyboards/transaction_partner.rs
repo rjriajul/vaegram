@@ -24,8 +24,8 @@ pub enum TransactionPartner {
     /// Commission paid out by an affiliate program.
     #[non_exhaustive]
     AffiliateProgram {
-        /// The bot that runs the program.
-        sponsor_user: User,
+        /// The bot that runs the program. `None` when the Bot API doesn't name one.
+        sponsor_user: Option<User>,
         /// Commission as parts per thousand of the sale.
         commission_per_mille: i32,
     },
@@ -99,7 +99,15 @@ impl TransactionPartner {
             base::StarsTransactionPeer::StarsTransactionPeerAPI => {
                 return TransactionPartner::TelegramApi { request_count: raw.floodskip_number.unwrap_or_default() };
             }
-            other => return TransactionPartner::Unknown { constructor_id: other.constructor_id() },
+            other => {
+                // A commission whose peer isn't a user is still a commission.
+                return match raw.starref_commission_permille {
+                    Some(commission_per_mille) => {
+                        TransactionPartner::AffiliateProgram { sponsor_user: None, commission_per_mille }
+                    }
+                    None => TransactionPartner::Unknown { constructor_id: other.constructor_id() },
+                };
+            }
         };
         let base::Peer::PeerUser(p) = peer else {
             return TransactionPartner::Chat(Chat::parse(peer, entities, false));
@@ -114,7 +122,7 @@ impl TransactionPartner {
                 amount: raw.starref_amount.as_ref().map(StarAmount::parse).unwrap_or_default(),
             }),
             (None, Some(commission_per_mille)) => {
-                return TransactionPartner::AffiliateProgram { sponsor_user: user, commission_per_mille };
+                return TransactionPartner::AffiliateProgram { sponsor_user: Some(user), commission_per_mille };
             }
             _ => None,
         };
@@ -192,8 +200,18 @@ mod tests {
 
         let mut commission = with_peer(10);
         commission.starref_commission_permille = Some(100);
-        let program = TransactionPartner::AffiliateProgram { sponsor_user: user, commission_per_mille: 100 };
+        let program = TransactionPartner::AffiliateProgram { sponsor_user: Some(user), commission_per_mille: 100 };
         assert_eq!(TransactionPartner::parse(&commission, &entities), program);
+    }
+
+    #[test]
+    fn a_commission_from_a_non_user_partner_keeps_its_rate() {
+        // A peer that names no user, such as one the client doesn't know, with a rate, is still a commission: the
+        // rate is kept and no sponsor is named.
+        let mut commission = transaction(base::StarsTransactionPeer::StarsTransactionPeerUnsupported);
+        commission.starref_commission_permille = Some(100);
+        let expected = TransactionPartner::AffiliateProgram { sponsor_user: None, commission_per_mille: 100 };
+        assert_eq!(TransactionPartner::parse(&commission, &Entities::default()), expected);
     }
 
     #[test]

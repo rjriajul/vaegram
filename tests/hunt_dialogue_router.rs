@@ -513,6 +513,197 @@ async fn a_parents_inner_middleware_runs_around_a_dialogues_step() {
 }
 
 #[tokio::test]
+async fn a_parents_inner_middleware_keeps_wrapping_a_dialogues_step_after_a_route_is_added() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner before");
+            let result = next.run(ctx).await;
+            push(&seen, "inner after");
+            result
+        }
+    });
+    let mut flow = DialogueRouter::new("wrapped-route", MemoryStorage::<u8>::new());
+    let step = log.clone();
+    flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
+        let step = step.clone();
+        async move {
+            push(&step, "step");
+            dlg.set(1).await
+        }
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::command("other"), note(&log, "other"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    assert_eq!(take(&log), ["inner before", "step", "inner after"]);
+
+    // The added route runs inside the dialogue router, so the parent's inner middleware wraps it as it wraps a step.
+    soon(recorder.feed(TestMessage::private(42, "/other"))).await;
+    assert_eq!(take(&log), ["inner before", "other", "inner after"]);
+}
+
+#[tokio::test]
+async fn a_step_whose_state_does_not_match_does_not_run_the_inner_middleware() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut flow = DialogueRouter::new("state", MemoryStorage::<u8>::new());
+    flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await
+    });
+    flow.dialogue(DialogueKey::new("state", 42, 42)).await.unwrap().set(1).await.unwrap();
+    let mut routed = flow.into_router();
+    routed.on_message(filters::command("start"), note(&log, "other"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "/start"))).await;
+    // The step's state filter leaves the update to the added route; the inner middleware wraps that route once, not
+    // once more around a step that the state said cannot run.
+    assert_eq!(take(&log), ["inner", "other"]);
+}
+
+#[tokio::test]
+async fn an_inner_middleware_that_skips_takes_the_dialogues_turn() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |_ctx: UpdateContext, _next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            Ok(())
+        }
+    });
+    let mut flow = DialogueRouter::new("skip", MemoryStorage::<u8>::new());
+    let step = log.clone();
+    flow.on_message(filters::no_state(), filters::text(), move |_msg, dlg: Dialogue<u8>| {
+        let step = step.clone();
+        async move {
+            push(&step, "step");
+            dlg.set(1).await
+        }
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::text(), note(&log, "sibling"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    // Returning without `next` skips the step, and still takes the group's turn: the added route after it gets
+    // nothing, as `Router::inner_middleware` says of a skipped handler.
+    assert_eq!(take(&log), ["inner"]);
+}
+
+#[tokio::test]
+async fn a_parents_inner_middleware_does_not_wrap_a_route_less_router() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut only_outer = Router::new();
+    let outer = log.clone();
+    only_outer.message().outer_middleware(move |ctx: UpdateContext, next: Next| {
+        let outer = outer.clone();
+        async move {
+            push(&outer, "outer");
+            next.run(ctx).await
+        }
+    });
+    parent.include_router(only_outer);
+    parent.on_message(filters::command("go"), note(&log, "h"));
+    client.include_router(parent);
+
+    // Nothing matches: the route-less router's own outer middleware runs, and no handler matched, so the inner
+    // middleware runs not at all.
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    assert_eq!(take(&log), ["outer"]);
+
+    // The sibling is a matched handler: the inner middleware wraps it once, and the route-less router's outer
+    // middleware stays outside it, as `Router::inner_middleware` says.
+    soon(recorder.feed(TestMessage::private(42, "/go"))).await;
+    assert_eq!(take(&log), ["outer", "inner", "h"]);
+}
+
+#[tokio::test]
+async fn a_parents_inner_middleware_does_not_run_for_an_update_no_handler_takes() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut flow = DialogueRouter::new("unmatched", MemoryStorage::<u8>::new());
+    flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::command("other"), note(&log, "other"));
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "plain text"))).await;
+    // `Router::inner_middleware`: "runs around each handler ... whose filter matched".
+    assert!(take(&log).is_empty(), "the inner middleware ran for an update nothing took");
+}
+
+#[tokio::test]
+async fn a_parents_inner_middleware_runs_once_for_each_route_that_runs() {
+    let (client, recorder) = Client::recording();
+    let log = log();
+    let mut parent = Router::new();
+    let seen = log.clone();
+    parent.inner_middleware(move |ctx: UpdateContext, next: Next| {
+        let seen = seen.clone();
+        async move {
+            push(&seen, "inner");
+            next.run(ctx).await
+        }
+    });
+    let mut flow = DialogueRouter::new("groups", MemoryStorage::<u8>::new());
+    flow.on_message(filters::no_state(), filters::command("start"), |_msg, dlg: Dialogue<u8>| async move {
+        dlg.set(1).await
+    });
+    let mut routed = flow.into_router();
+    routed.on_message(filters::text(), note(&log, "first"));
+    routed.on_message(filters::text(), note(&log, "second")).group(1);
+    parent.include_router(routed);
+    client.include_router(parent);
+
+    soon(recorder.feed(TestMessage::private(42, "hi"))).await;
+    // Once around each handler call, not once around the whole walk.
+    assert_eq!(take(&log), ["inner", "first", "inner", "second"]);
+}
+
+#[tokio::test]
 async fn dialogues_sharing_a_storage_keep_their_records_apart_by_namespace() {
     let (client, recorder) = Client::recording();
     let storage = Arc::new(MemoryStorage::<Step>::new());

@@ -11,6 +11,10 @@ use crate::errors::Result;
 ///
 /// Inside a step the conversation is locked: its next update waits until the step returns. A handle from
 /// [`DialogueRouter::dialogue`](super::DialogueRouter::dialogue), outside any step, takes no lock.
+///
+/// Handles opened separately don't share a snapshot: `state` reads what the handle loaded, [`update`](Self::update)
+/// reads the storage when called, and `set` and `clear` are last-writer-wins between explicit changes. So a change
+/// saved by another handle before a step's `update` is built on, and one saved after it stands.
 pub struct Dialogue<S> {
     key: DialogueKey,
     storage: Arc<dyn DialogueStorage<S>>,
@@ -58,17 +62,26 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
         key: DialogueKey,
         timeout: Option<Duration>,
     ) -> Result<Self> {
-        let state = match storage.get(&key).await? {
+        let dialogue = Dialogue { key, storage, timeout, state: Arc::new(Mutex::new(None)) };
+        dialogue.load().await?;
+        Ok(dialogue)
+    }
+
+    /// The state saved under `key` now, which one timed out removes; this handle's snapshot follows it.
+    async fn load(&self) -> Result<Option<S>> {
+        let state = match self.storage.get(&self.key).await? {
             Some(record) if record.is_expired(SystemTime::now()) => {
-                storage.remove(&key).await?;
+                self.storage.remove(&self.key).await?;
                 None
             }
             record => record.map(|record| record.state),
         };
-        Ok(Dialogue { key, storage, timeout, state: Arc::new(Mutex::new(state)) })
+        *self.snapshot() = state.clone();
+        Ok(state)
     }
 
-    /// The current state, `None` when the conversation has none.
+    /// The current state, `None` when the conversation has none: the snapshot this handle loaded. A change saved by
+    /// another handle after that load isn't in it; [`update`](Self::update) builds on the saved state instead.
     pub fn state(&self) -> Option<S> {
         self.snapshot().clone()
     }
@@ -92,10 +105,13 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
         Ok(())
     }
 
-    /// Changes the current state with `f` and saves it, as [`set`](Self::set) does. Returns `false`, doing
-    /// nothing, when the conversation has no state.
+    /// Changes the state saved under the key with `f` and saves it, as [`set`](Self::set) does: it reads the state
+    /// from the storage at this call, so a change another handle saved first is built on, not overwritten. A save
+    /// another handle makes between that read and this write is lost; one it makes after `update` returns stands.
+    /// The storage has no compare-and-set to close that gap. Returns `false`, doing nothing, when the conversation
+    /// has no state, or when its state timed out during a long step: the expired record is removed and reads as none.
     pub async fn update(&self, f: impl FnOnce(&mut S) + Send) -> Result<bool> {
-        let Some(mut state) = self.state() else { return Ok(false) };
+        let Some(mut state) = self.load().await? else { return Ok(false) };
         f(&mut state);
         self.set(state).await?;
         Ok(true)
@@ -106,5 +122,28 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
         self.storage.remove(&self.key).await?;
         *self.snapshot() = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Dialogue, DialogueKey, DialogueStorage};
+    use crate::dialogue::MemoryStorage;
+
+    #[tokio::test]
+    async fn update_builds_on_a_state_another_handle_saved() {
+        let storage = Arc::new(MemoryStorage::<u8>::new());
+        let key = DialogueKey::new("other-handle", 1, 1);
+        let step = Dialogue::open(storage.clone(), key.clone(), None).await.unwrap();
+        step.set(1).await.unwrap();
+        // Another handle, as a middleware gets through the router, saves a change while the step holds its snapshot.
+        let other = Dialogue::open(storage.clone(), key.clone(), None).await.unwrap();
+        other.set(2).await.unwrap();
+
+        assert!(step.update(|s| *s += 1).await.unwrap());
+        let saved = DialogueStorage::get(&*storage, &key).await.unwrap().map(|record| record.state);
+        assert_eq!(saved, Some(3), "the step's update overwrote the other handle's change");
     }
 }

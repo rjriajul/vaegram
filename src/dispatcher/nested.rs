@@ -80,7 +80,9 @@ impl Scope {
     }
 
     fn context<T: Routed>(&self, item: T) -> UpdateContext {
-        UpdateContext::new(self.client.clone(), self.kind, item, self.data.clone())
+        let mut ctx = UpdateContext::new(self.client.clone(), self.kind, item, self.data.clone());
+        ctx.set_inner(self.inner.clone());
+        ctx
     }
 
     /// Runs a matched handler inside the inner middleware.
@@ -163,12 +165,7 @@ fn enter<T: Routed + Subject + Inspect>(mount: &Mount<T>, item: T, parent: &Scop
     let mut scope = parent.clone();
     scope.data.extend(&node.layer.data);
     scope.inner.extend(for_kind(&node.layer.inner, kind));
-    let mut outer: Vec<Mw> = for_kind(&node.layer.outer, kind).collect();
-    // A router with no route of this kind to run may still run handlers of it inside outer middleware, as a dialogue
-    // runs its steps: the inner middleware of the routers above wraps that middleware, and so the step it runs.
-    if handlers.is_empty() {
-        outer.splice(0..0, scope.inner.iter().cloned());
-    }
+    let outer: Vec<Mw> = for_kind(&node.layer.outer, kind).collect();
     let on_error = node.on_error.clone();
     Box::pin(async move {
         if handlers.filter.as_ref().is_some_and(|filter| !scope.test(filter, &item)) {
