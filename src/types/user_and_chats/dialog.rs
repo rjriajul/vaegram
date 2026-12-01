@@ -85,9 +85,12 @@ impl Dialog {
 mod tests {
     use super::Dialog;
     use crate::Client;
+    use crate::dispatcher::cache::Caches;
     use crate::enums::ChatType;
     use crate::raw::{base, types};
     use crate::types::messages_and_media::message::tests::service;
+    use crate::utils::{get_channel_id, get_peer};
+    use std::sync::Arc;
 
     fn notify_settings() -> base::PeerNotifySettings {
         base::PeerNotifySettings::PeerNotifySettings(Box::new(types::PeerNotifySettings {
@@ -196,6 +199,51 @@ mod tests {
         let read =
             (d.last_read_inbox_message_id, d.last_read_outbox_message_id, d.unread_poll_vote_count, d.ttl_period);
         assert_eq!(read, (8, 6, 2, Some(86400)));
+    }
+
+    #[test]
+    fn topics_in_a_dialog_page_are_cached() {
+        let topic = |id, short| {
+            base::ForumTopic::ForumTopic(Box::new(types::ForumTopic {
+                my: true,
+                closed: false,
+                pinned: false,
+                short,
+                hidden: false,
+                title_missing: false,
+                id,
+                date: 1,
+                peer: get_peer(get_channel_id(9)),
+                title: "t".into(),
+                icon_color: 0,
+                icon_emoji_id: None,
+                top_message: id,
+                read_inbox_max_id: 0,
+                read_outbox_max_id: 0,
+                unread_count: 0,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
+                unread_poll_votes_count: 0,
+                from_id: get_peer(7),
+                notify_settings: notify_settings(),
+                draft: None,
+            }))
+        };
+        let page = base::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+            topics: Some(vec![topic(6, false), topic(7, true)]),
+            dialogs: Vec::new(),
+            messages: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        }));
+        let mut client = Client::offline();
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(0, 10);
+
+        Dialog::unpack(&client, page);
+
+        let forum = get_channel_id(9);
+        assert_eq!(client.0.caches.topic(forum, 6).map(|t| (t.id, t.is_short)), Some((6, false)));
+        assert_eq!(client.0.caches.topic(forum, 7), None);
     }
 
     #[test]

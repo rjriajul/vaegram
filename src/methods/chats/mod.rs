@@ -1016,7 +1016,18 @@ mod forum_topic_tests {
     }
 
     fn list(offset_date: i32, offset_id: i32, offset_topic: i32, limit: i32) -> Vec<u8> {
-        let (peer, q, icon_emoji_id, closed) = (channel(), None, None, None);
+        list_filtered(None, None, offset_date, offset_id, offset_topic, limit)
+    }
+
+    fn list_filtered(
+        icon_emoji_id: Option<i64>,
+        closed: Option<bool>,
+        offset_date: i32,
+        offset_id: i32,
+        offset_topic: i32,
+        limit: i32,
+    ) -> Vec<u8> {
+        let (peer, q) = (channel(), None);
         messages::GetForumTopics { peer, q, icon_emoji_id, closed, offset_date, offset_id, offset_topic, limit }
             .to_bytes()
     }
@@ -1079,6 +1090,23 @@ mod forum_topic_tests {
 
         let _ = client.get_forum_topics(get_channel_id(9)).limit(3).next().await;
         assert_eq!(rx.try_recv().unwrap(), list(0, 0, 0, 3));
+    }
+
+    #[tokio::test]
+    async fn filters_are_carried_on_every_page() {
+        let first = page(full(), vec![message(1100, 77)], false);
+        let second = page(vec![topic(101, 5, 1101)], Vec::new(), false);
+        let third = page(vec![topic(5, 50, 40)], Vec::new(), false);
+        let (client, mut rx) = topic_client(vec![Ok(first), Ok(second), Ok(third)]);
+        let mut topics = client.get_forum_topics(get_channel_id(9)).icon_emoji_id(42).closed(true);
+        while topics.next().await.unwrap().is_some() {}
+
+        assert_eq!(rx.try_recv().unwrap(), list_filtered(Some(42), Some(true), 0, 0, 0, 100));
+        assert_eq!(rx.try_recv().unwrap(), list_filtered(Some(42), Some(true), 77, 1100, 100, 100));
+        assert!(rx.try_recv().is_err());
+
+        let _ = client.get_forum_topics(get_channel_id(9)).closed(false).limit(1).next().await;
+        assert_eq!(rx.try_recv().unwrap(), list_filtered(None, Some(false), 0, 0, 0, 1));
     }
 
     #[tokio::test]

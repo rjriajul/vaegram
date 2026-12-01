@@ -447,6 +447,7 @@ mod tests {
 
     use super::{ClientEvent, Dispatcher, Entities, Incoming, Key, SkipReason, base, types};
     use crate::Client;
+    use crate::dispatcher::cache::Caches;
     use crate::dispatcher::listeners::tests::until_waiting;
     use crate::errors::{Error, RpcError};
     use crate::raw::{Identifiable, Serializable};
@@ -534,6 +535,116 @@ mod tests {
         // The first page's message went to the handlers before the second page was asked for.
         let handled = seen.lock().unwrap().len();
         assert_eq!((d.tracker.state.channels[&7], d.tracker.ready.len(), handled), (5, 0, 1));
+    }
+
+    fn full_topic() -> base::ForumTopic {
+        let notify_settings = types::PeerNotifySettings {
+            show_previews: None,
+            silent: None,
+            mute_until: None,
+            ios_sound: None,
+            android_sound: None,
+            other_sound: None,
+            stories_muted: None,
+            stories_hide_sender: None,
+            stories_ios_sound: None,
+            stories_android_sound: None,
+            stories_other_sound: None,
+        };
+        base::ForumTopic::ForumTopic(Box::new(types::ForumTopic {
+            short: false,
+            id: 6,
+            peer: get_peer(get_channel_id(9)),
+            title: "t".into(),
+            date: 1,
+            top_message: 6,
+            my: true,
+            closed: false,
+            pinned: false,
+            hidden: false,
+            title_missing: false,
+            icon_color: 0,
+            icon_emoji_id: None,
+            read_inbox_max_id: 0,
+            read_outbox_max_id: 0,
+            unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
+            unread_poll_votes_count: 0,
+            from_id: get_peer(7),
+            notify_settings: base::PeerNotifySettings::PeerNotifySettings(Box::new(notify_settings)),
+            draft: None,
+        }))
+    }
+
+    #[tokio::test]
+    async fn updates_difference_topics_are_cached() {
+        let difference = types::updates::Difference {
+            topics: Some(vec![full_topic()]),
+            new_messages: Vec::new(),
+            new_encrypted_messages: Vec::new(),
+            other_updates: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+            state: base::updates::State::State(Box::new(types::updates::State { pts: 2, ..state() })),
+        };
+        let difference = base::updates::Difference::Difference(Box::new(difference));
+        let (mut client, _sent) = Client::scripted_raw(vec![Ok(difference.to_bytes())]);
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(0, 10);
+        let mut d = Dispatcher::new(client.clone(), &state());
+        deliver(&mut d, base::Updates::UpdatesTooLong).await;
+
+        let topic = client.0.caches.topic(get_channel_id(9), 6);
+        assert_eq!(topic.map(|t| t.is_short), Some(false));
+    }
+
+    #[tokio::test]
+    async fn channel_difference_topics_are_cached() {
+        let page = types::updates::ChannelDifference {
+            topics: Some(vec![full_topic()]),
+            r#final: true,
+            pts: 7,
+            timeout: None,
+            new_messages: Vec::new(),
+            other_updates: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        let page = base::updates::ChannelDifference::ChannelDifference(Box::new(page));
+        let (mut client, _sent) = Client::scripted_raw(vec![Ok(page.to_bytes())]);
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(0, 10);
+        let peer = types::InputPeerChannel { channel_id: 9, access_hash: 1 };
+        client.0.peers.lock().unwrap().insert(get_channel_id(9), base::InputPeer::InputPeerChannel(Box::new(peer)));
+        let mut d = Dispatcher::new(client.clone(), &state());
+        d.tracker.state.channels.insert(9, 1);
+        d.channel_difference(9).await.unwrap();
+
+        let topic = client.0.caches.topic(get_channel_id(9), 6);
+        assert_eq!(topic.map(|t| t.is_short), Some(false));
+    }
+
+    #[tokio::test]
+    async fn too_long_channel_differences_cache_their_topics() {
+        let page = types::updates::ChannelDifferenceTooLong {
+            topics: Some(vec![full_topic()]),
+            r#final: true,
+            timeout: None,
+            dialog: dialog(9, 50),
+            messages: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        let page = base::updates::ChannelDifference::ChannelDifferenceTooLong(Box::new(page));
+        let (mut client, _sent) = Client::scripted_raw(vec![Ok(page.to_bytes())]);
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(0, 10);
+        let peer = types::InputPeerChannel { channel_id: 9, access_hash: 1 };
+        client.0.peers.lock().unwrap().insert(get_channel_id(9), base::InputPeer::InputPeerChannel(Box::new(peer)));
+        let mut d = Dispatcher::new(client.clone(), &state());
+        d.tracker.state.channels.insert(9, 1);
+        d.channel_difference(9).await.unwrap();
+
+        let topic = client.0.caches.topic(get_channel_id(9), 6);
+        assert_eq!(topic.map(|t| t.is_short), Some(false));
     }
 
     #[tokio::test(start_paused = true)]
