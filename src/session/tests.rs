@@ -5,10 +5,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    Affected, Answer, Arc, Call, ClientEvent, Connection, DEAD_AFTER, Identifiable, Incoming, MAX_CONTAINER_MSGS,
-    Observer, Options, PING_EVERY, PROBE_AFTER, PROBE_DEAD_AFTER, RPC_RESULT, Request, Runner, Salt, Serializable,
-    Session, UpdatesRx, base, constructor_id, functions, gzip_packed, internals, jitter, mpsc, msg_container, mtproto,
-    oneshot, outbox, skips_backoff, types,
+    Affected, Answer, Arc, BAD_CLOSE_WINDOW, BadCloses, Call, ClientEvent, Connection, DEAD_AFTER, Identifiable,
+    Incoming, MAX_CONTAINER_MSGS, MAX_RECONNECT_DELAY, Observer, Options, PING_EVERY, PROBE_AFTER, PROBE_DEAD_AFTER,
+    RECONNECT_DELAY, RPC_RESULT, Request, Runner, Salt, Serializable, Session, UpdatesRx, base, constructor_id,
+    functions, gzip_packed, internals, jitter, mpsc, msg_container, mtproto, oneshot, outbox, skips_backoff, types,
 };
 use crate::errors::{Error, RpcError};
 use crate::session::internals::data_center::Dc;
@@ -986,6 +986,55 @@ fn only_a_renewal_or_restart_skips_the_first_backoff() {
     assert!(skips_backoff(true, false, 1) && skips_backoff(false, true, 1));
     assert!(!skips_backoff(false, false, 1));
     assert!(!skips_backoff(true, true, 2), "a failed first attempt must back off");
+}
+
+#[test]
+fn bad_packet_closes_in_a_row_back_off_longer_each_time() {
+    let mut closes = BadCloses::default();
+    let mut now = tokio::time::Instant::now();
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        closes.record(now);
+        delays.push(closes.take_first_delay().as_millis());
+        now += MAX_RECONNECT_DELAY;
+    }
+    assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+    // A reconnect for anything else, even right after a bad close's, starts at the first step.
+    closes.record(now);
+    assert_eq!(closes.take_first_delay(), MAX_RECONNECT_DELAY);
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+    // Long after the last bad close, the next one starts over at the first step.
+    now += BAD_CLOSE_WINDOW;
+    closes.record(now);
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+}
+
+#[tokio::test]
+async fn a_packet_sealed_with_another_key_counts_as_a_bad_close() {
+    let (mut r, _frames, _updates) = runner().await;
+    let packet =
+        super::replay::seal(&[8; 256], &r.auth_key_id, &r.session_id, (internals::now() << 32) | 1, 0, &ping(1));
+    assert!(matches!(r.handle_packet(packet).await, Err(Error::Disconnected)));
+    assert_eq!(r.bad_closes.count, 1);
+}
+
+// Real time: a paused clock would jump past the connect timeout while the dial is in flight.
+#[tokio::test]
+async fn a_second_bad_close_in_a_row_waits_at_least_the_first_step_before_dialing() {
+    let (mut r, _frames, _updates, listener) = listening(Salt::default()).await;
+    for _ in 0..2 {
+        assert!(matches!(r.handle_packet(vec![0; 64]).await, Err(Error::Disconnected)));
+    }
+    let (_sender, requests) = mpsc::unbounded_channel();
+    let start = tokio::time::Instant::now();
+    let dialed = async {
+        let _ = listener.accept().await.unwrap();
+        start.elapsed()
+    };
+    let both = async { tokio::join!(r.reconnect(&requests, false, false), dialed) };
+    let ((), waited) = tokio::time::timeout(Duration::from_secs(5), both).await.expect("it never dialed again");
+    assert!(waited >= RECONNECT_DELAY, "dialed again after {waited:?}");
 }
 
 #[tokio::test]

@@ -78,6 +78,10 @@ const PROBE_DEAD_AFTER: Duration = Duration::from_secs(20);
 const ACKS_THRESHOLD: usize = 10;
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+// A close on a packet that failed its checks this soon after the one before counts as the same trouble, so the
+// reconnect after it backs off longer. More than the longest backoff, so a link that spoils every new connection
+// stays at it.
+const BAD_CLOSE_WINDOW: Duration = Duration::from_secs(60);
 // A server that accepts the connection but never finishes the key exchange.
 const KEY_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_secs(1);
@@ -971,6 +975,7 @@ struct Runner {
     link_up: bool,
     last_read: tokio::time::Instant,
     probed: bool,
+    bad_closes: BadCloses,
 }
 
 impl Runner {
@@ -1014,6 +1019,7 @@ impl Runner {
             link_up: true,
             last_read: tokio::time::Instant::now(),
             probed: false,
+            bad_closes: BadCloses::default(),
         }
     }
 
@@ -1094,7 +1100,7 @@ impl Runner {
     }
 
     async fn reconnect(&mut self, requests: &mpsc::UnboundedReceiver<Request>, renewing: bool, restarting: bool) {
-        let mut delay = RECONNECT_DELAY;
+        let mut delay = self.bad_closes.take_first_delay();
         let mut attempt = 0;
         self.control.dropped();
         // A session whose update receiver is gone (replaced by a DC switch, or dropped by a raw caller) still serves
@@ -1367,6 +1373,7 @@ impl Runner {
         // requests and asks for the difference (`Runner::reconnect` -> `request_difference`).
         let Ok((msg_id, seq_no, at)) = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id)
         else {
+            self.bad_closes.record(tokio::time::Instant::now());
             self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
             return Err(Error::Disconnected);
         };
@@ -1534,6 +1541,35 @@ impl Runner {
 /// A key renewal or a restart reconnects at once; every other attempt waits out its backoff first.
 fn skips_backoff(renewing: bool, restarting: bool, attempt: u32) -> bool {
     (renewing || restarting) && attempt == 1
+}
+
+/// The closes on a packet that failed its checks, each less than [`BAD_CLOSE_WINDOW`] after the one before.
+#[derive(Default)]
+struct BadCloses {
+    count: u32,
+    last: Option<tokio::time::Instant>,
+    // The connection was just closed on a bad packet, and the reconnect for it hasn't started.
+    closed: bool,
+}
+
+impl BadCloses {
+    fn record(&mut self, now: tokio::time::Instant) {
+        let recent = self.last.is_some_and(|at| now.saturating_duration_since(at) < BAD_CLOSE_WINDOW);
+        self.count = if recent { self.count.saturating_add(1) } else { 1 };
+        self.last = Some(now);
+        self.closed = true;
+    }
+
+    /// The first backoff of a reconnect. After a close on a bad packet it is doubled for each recent one before, so
+    /// a connection that gets a bad packet every time it comes up isn't redialed at the first step forever; any
+    /// other reconnect (a lost link, a key renewal) starts at the first step.
+    fn take_first_delay(&mut self) -> Duration {
+        if !std::mem::take(&mut self.closed) {
+            return RECONNECT_DELAY;
+        }
+        let doublings = self.count.saturating_sub(1).min(6);
+        RECONNECT_DELAY.saturating_mul(1 << doublings).min(MAX_RECONNECT_DELAY)
+    }
 }
 
 /// Somewhere in the upper half of `delay`, so clients cut off together don't all come back at once.
