@@ -36,12 +36,15 @@ pub enum ClientEvent {
         #[cfg_attr(feature = "serde", serde(serialize_with = "serialize_display"))]
         error: Arc<Error>,
     },
-    /// A packet from Telegram, or one message of a container, was thrown away unread, and the connection carries on.
+    /// A packet from Telegram, or one message of a container, was thrown away unread. After
+    /// `"failed decryption or the MTProto checks"` the connection is closed and dialed again; after any other reason
+    /// it carries on.
     #[non_exhaustive]
     PacketDropped {
-        /// Why: `"failed decryption or the MTProto checks"`, `"msg_id seen before, even or outside the time window"`
-        /// (the replay check; Telegram can also send a message again that was already taken in),
-        /// `"bad msg_container"`, `"msg_container holds a newer msg_id"` or `"bad gzip_packed"`.
+        /// Why: `"failed decryption or the MTProto checks"`, `"shorter than an encrypted message's header"`,
+        /// `"msg_id seen before, even or outside the time window"` (the replay check; Telegram can also send a
+        /// message again that was already taken in), `"bad msg_container"`, `"msg_container holds a newer msg_id"`
+        /// or `"bad gzip_packed"`.
         reason: &'static str,
     },
     /// An update Telegram pushed couldn't be deserialized and was skipped. An unknown constructor is reported as

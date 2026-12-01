@@ -125,9 +125,10 @@ impl ClientBuilder {
         self
     }
 
-    /// How long one JSON Bot API request may take, 75 seconds unless set; it must be longer than any `getUpdates`
-    /// long-poll timeout. File downloads aren't bounded as a whole, but wait this long at most for each piece.
-    /// Same as [`BotApiBuilder::timeout`](crate::bot_api::BotApiBuilder::timeout).
+    /// How long one JSON Bot API request may take, 75 seconds unless set. The client's own `getUpdates` long poll
+    /// may take this long beyond the 50 seconds it asks Telegram to wait. Uploads and downloads aren't bounded as a
+    /// whole, but each piece, and an upload's answer, may take this long at most. Same as
+    /// [`BotApiBuilder::timeout`](crate::bot_api::BotApiBuilder::timeout).
     #[cfg(feature = "bot-api")]
     pub fn bot_api_timeout(mut self, timeout: Duration) -> Self {
         self.bot_api_timeout = Some(timeout);
@@ -656,6 +657,11 @@ impl ClientBuilder {
             Some(s) => Some(session_string::parse(s).map_err(Error::InvalidSession)?),
             None => store.load_session().await?,
         };
+        // Past the Bot API branch this client always connects, so a stored key no key exchange gives (the placeholder
+        // a client with no connection saves, or all zero) can't be its login. Keyless clients never come through here.
+        if stored.as_ref().is_some_and(|s| session_string::is_no_key(&s.auth_key)) {
+            return Err(Error::InvalidSession(session_string::NO_KEY));
+        }
         let (dc_id, auth_key, user_id, is_bot, test_mode, addr) = match &stored {
             Some(s) => (s.dc_id, Some(s.auth_key), s.user_id, s.is_bot, s.test_mode, s.addr),
             None => (DEFAULT_DC, None, 0, false, self.test_mode, None),
@@ -1663,12 +1669,12 @@ mod tests {
         assert!(after.iter().all(|ids| !ids.contains(&INVOKE_WITHOUT_UPDATES)), "{after:?}");
     }
 
-    // A client that never logged in still exports a string a reader takes, so the session it saves opens later.
+    // A client that never connected has only the public placeholder key: the string it exports must never be read
+    // back as a login, or the next client would seal its sign-in with a key everyone knows.
     #[test]
-    fn a_client_that_never_logged_in_still_exports_a_readable_session() {
+    fn a_client_that_never_connected_exports_a_string_no_reader_takes() {
         let exported = Client::offline().export_session_string();
-        let session = crate::storage::session_string::parse(&exported).unwrap();
-        assert_ne!(session.auth_key, [0; 256]);
+        assert!(crate::storage::session_string::parse(&exported).is_err());
     }
 
     #[test]
@@ -1735,6 +1741,33 @@ mod tests {
         assert_eq!(calls[..6], ["save_session", "open", "load_session", "load_state", "export_peers", "save_session"]);
         assert_eq!(calls.last(), Some(&"close"));
         assert!(!Path::new("custom-store.session").exists());
+    }
+
+    #[tokio::test]
+    async fn a_stored_session_with_no_real_key_is_refused_before_connecting() {
+        let dc = TestDc::start([5; 256], false).await;
+        for key in [[0; 256], crate::storage::session_string::NO_AUTH_KEY] {
+            let login = SessionData { auth_key: key, ..storage_session(&dc) };
+            let engine = Arc::new(MemoryStorage::new());
+            engine.save_session(&login).await.unwrap();
+            let client = Client::builder("no-key", 1, "hash").storage_engine(engine).connect().await;
+            assert!(matches!(client, Err(Error::InvalidSession(_))), "{:?}", client.err());
+        }
+        assert!(dc.seen().is_empty(), "a request was sent with a key everyone knows");
+    }
+
+    // The file a client with no connection saved opens, and a client that would connect with it refuses it.
+    #[tokio::test]
+    async fn a_keyless_clients_session_file_is_not_connected_with() {
+        let dir = temp_dir("keyless-file");
+        let (mut client, _) = Client::scripted_raw(Vec::new());
+        Arc::get_mut(&mut client.0).unwrap().set_store(Arc::new(FileStorage::new(dir.join("bot"))));
+        client.save().await.unwrap();
+        client.close().await;
+        drop(client);
+        let reopened = Client::builder(dir.join("bot").to_str().unwrap(), 1, "hash").connect().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(reopened, Err(Error::InvalidSession(_))), "{:?}", reopened.err());
     }
 
     fn storage_session(dc: &TestDc) -> SessionData {

@@ -1006,8 +1006,8 @@ mod tests {
         let options = Options::new().transport(Transport::Intermediate).connection_factory(factory);
         let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
         let pool = TransferPool::default();
-        // Its request channel is closed, so the slot keeps only its key.
-        pool.insert(dc, &Session::offline());
+        // Its request channel is closed, so the slot keeps only its key (a real one: the placeholder never dials).
+        pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
         let lease = pool.lease(dc, 1, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await;
         assert_eq!(lease.map(|l| l.sessions.len()).ok(), Some(1), "a connect that timed out failed the lease");
         assert_eq!(dials.load(Ordering::SeqCst), 2);

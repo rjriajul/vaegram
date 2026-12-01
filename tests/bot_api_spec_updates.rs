@@ -269,6 +269,22 @@ async fn a_reply_in_a_topic_keeps_both_the_reply_and_the_thread() {
 }
 
 #[tokio::test]
+async fn a_reply_in_a_comment_thread_keeps_the_thread() {
+    // A discussion group's comment thread is no forum topic: the Bot API sends the thread id without the flag.
+    let mut m = sent(74, supergroup(CHANNEL), user(7, "Ann"), "agreed");
+    m["message_thread_id"] = json!(400);
+    m["reply_to_message"] = sent(401, supergroup(CHANNEL), user(8, "Bo"), "a comment");
+    let stub = Stub::start(vec![update(13, "message", m)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let m = one(&mut seen).await;
+    assert_eq!((m.reply_to_message_id, m.message_thread_id, m.is_topic_message), (Some(401), Some(400), false));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn a_message_sent_through_a_bot_names_it() {
     let mut m = sent(72, private(7), user(7, "Ann"), "via");
     m["via_bot"] = json!({ "id": 55, "is_bot": true, "first_name": "Inline", "username": "inline_bot" });
@@ -826,6 +842,41 @@ async fn successful_payment_and_title_changes_are_service_messages() {
     );
     assert!(p.is_recurring && p.is_first_recurring);
     assert!(matches!(one(&mut title_seen).await, Some(ServiceAction::NewChatTitle(title)) if title == "T"));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
+async fn other_service_messages_are_service_messages_too() {
+    let mut topic = service(87, supergroup(CHANNEL), user(8, "Admin"));
+    topic["forum_topic_created"] = json!({ "name": "News", "icon_color": 7_322_096 });
+    let mut photo = service(88, group(-42), user(8, "Admin"));
+    photo["delete_chat_photo"] = json!(true);
+    let mut call = service(89, supergroup(CHANNEL), user(8, "Admin"));
+    call["video_chat_ended"] = json!({ "duration": 60 });
+    let mut shared = service(90, private(7), user(7, "Ann"));
+    shared["users_shared"] = json!({ "request_id": 3, "users": [{ "user_id": 9, "first_name": "Bo" }] });
+    let mut hidden = service(91, supergroup(CHANNEL), user(8, "Admin"));
+    hidden["general_forum_topic_hidden"] = json!({});
+    let updates = [topic, photo, call, shared, hidden].into_iter().zip(33..).map(|(m, id)| update(id, "message", m));
+    let stub = Stub::start(updates.collect()).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let mut got = BTreeMap::new();
+    for _ in 0..5 {
+        let m = one(&mut seen).await;
+        assert_eq!(m.text(), "", "{m:?}");
+        got.insert(m.id, m);
+    }
+    let service = |id: i32| got[&id].service.as_ref().unwrap_or_else(|| panic!("message {id} came as plain text"));
+    assert!(matches!(service(87), ServiceAction::ForumTopicCreated(t) if t.title == "News"));
+    assert_eq!(got[&87].message_thread_id, Some(87));
+    assert!(matches!(service(88), ServiceAction::DeleteChatPhoto));
+    assert!(matches!(service(89), ServiceAction::VideoChatEnded { duration: 60, .. }));
+    let ServiceAction::UsersShared(users) = service(90) else { panic!("{:?}", service(90)) };
+    assert_eq!((users.request_id, users.users.iter().map(|u| u.user_id).collect::<Vec<_>>()), (3, vec![9]));
+    assert!(matches!(service(91), ServiceAction::GeneralForumTopicHidden));
     end(&client, handle).await;
 }
 

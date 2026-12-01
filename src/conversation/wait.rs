@@ -81,9 +81,10 @@ impl<'a, T: ConversationUpdate> Wait<'a, T> {
 
     /// Runs `f` with each update of kind `T` that fails the filter, then waits on; the update goes no further.
     /// Use it to ask again: `.otherwise(|m: Message| async move { m.reply("A number, please.").await })`. An
-    /// `Err` from `f` ends the wait with that error. In a parallel conversation, setting it makes the wait fail
-    /// with [`ConversationError::OtherwiseInParallel`](super::ConversationError::OtherwiseInParallel) when awaited:
-    /// it would take updates the other conversations wait for.
+    /// `Err` from `f` ends the wait with that error. The wait's timeout counts the time `f` runs, so a reply stuck
+    /// in a FLOOD_WAIT can't hold the conversation past it. In a parallel conversation, setting it makes the wait
+    /// fail with [`ConversationError::OtherwiseInParallel`](super::ConversationError::OtherwiseInParallel) when
+    /// awaited: it would take updates the other conversations wait for.
     pub fn otherwise<F, Fut, R>(mut self, f: F) -> Self
     where
         F: FnMut(T) -> Fut + Send + 'a,

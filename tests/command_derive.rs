@@ -130,8 +130,10 @@ fn wrong_arguments_name_the_field() {
     assert!(matches!(parse("/ban"), Err(CommandParseError::TooFewArguments { expected: 1, found: 0 })));
     assert!(matches!(parse("/ban abc"), Err(CommandParseError::InvalidArgument { index: 0, field: "user_id", .. })));
     assert!(matches!(parse("/mute 1 2 3"), Err(CommandParseError::TooManyArguments { expected: 2, found: 3 })));
+    // One field reads all the text; a first word that parses alone leaves the rest as words too many.
+    assert!(matches!(parse("/set_age 1 2"), Err(CommandParseError::TooManyArguments { expected: 1, found: 2 })));
     assert!(matches!(
-        parse("/set_age 1 2"),
+        parse("/set_age x 2"),
         Err(CommandParseError::InvalidArgument { index: 0, field: "argument", .. })
     ));
     assert!(matches!(parse("/status now"), Err(CommandParseError::TooManyArguments { expected: 0, found: 1 })));

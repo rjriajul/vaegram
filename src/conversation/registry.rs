@@ -101,6 +101,18 @@ impl Key {
             (true, Topic::Unknown) => Probe::AnyTopic { chat, user },
         })
     }
+
+    /// Whether an update can belong to conversations of both keys: they share a chat or a user, and neither names
+    /// another chat, user or topic than the other. A chat-wide conversation and a member's own one in that chat
+    /// overlap; a user's conversation followed across chats and a chat-wide one share neither, so they don't.
+    fn overlaps(&self, other: &Key) -> bool {
+        fn meet<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            a.is_none() || b.is_none() || a == b
+        }
+        let shared =
+            (self.chat.is_some() && self.chat == other.chat) || (self.user.is_some() && self.user == other.user);
+        shared && meet(&self.chat, &other.chat) && meet(&self.user, &other.user) && meet(&self.topic, &other.topic)
+    }
 }
 
 struct Active {
@@ -177,8 +189,10 @@ impl Registry {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut active = lock(&self.active);
-            let running = active.get(&key).map(Vec::as_slice).unwrap_or_default();
-            if let Some(other) = running.iter().find(|a| !(a.parallel && options.parallel)) {
+            // Not only the same key: one that overlaps would take this one's answers, between its waits or in an
+            // `otherwise`, before this one's listeners see them.
+            let mut running = active.iter().filter(|(other, _)| other.overlaps(&key)).flat_map(|(_, list)| list);
+            if let Some(other) = running.find(|a| !(a.parallel && options.parallel)) {
                 let busy = ConversationError::Busy { name: name.to_string(), active: other.name.to_string() };
                 return Err(busy.into());
             }
@@ -326,9 +340,12 @@ pub struct ConversationRef<'a> {
 #[allow(clippy::return_self_not_must_use)]
 impl ConversationRef<'_> {
     /// Keys the conversation by `scope` instead of [`Scope::UserInChat`]: whose updates it sees, and what "one
-    /// conversation at a time" counts. Conversations already running keep the scope they started with. Under the
-    /// topic scopes a conversation starts from a message only, and its waits for presses must name the pressed
-    /// message with [`message_id`](super::Wait::message_id).
+    /// conversation at a time" counts. That count spans scopes: while a conversation runs for a whole chat, none
+    /// starts for one of its members there, nor the other way round, unless both are parallel. A conversation
+    /// under [`Scope::User`] and a chat-wide one share neither a chat nor a user, so both may run; then the older
+    /// one gets that user's messages in that chat first. Conversations already running keep the scope they started
+    /// with. Under the topic scopes a conversation starts from a message only, and its waits for presses must name
+    /// the pressed message with [`message_id`](super::Wait::message_id).
     pub fn scope(self, scope: Scope) -> Self {
         self.registry.configure(&self.name, |o| o.scope = scope);
         self
@@ -404,7 +421,8 @@ pub enum ConversationError {
         /// What the update lacks, as the refusal says it.
         why: &'static str,
     },
-    /// A conversation already runs under the same key, and they aren't both parallel.
+    /// A conversation already runs for the same chat or user (one chat-wide conversation and one of a member of
+    /// that chat count as the same), and they aren't both parallel.
     #[non_exhaustive]
     Busy {
         /// The conversation that was to start.
@@ -458,10 +476,28 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use super::Key;
     use crate::Client;
     use crate::conversation::Conversation;
     use crate::dispatcher::listeners::tests::message;
     use crate::types::Message;
+
+    #[test]
+    fn keys_overlap_when_one_update_can_belong_to_both() {
+        let key = |chat, user, topic| Key { chat, user, topic };
+        let member = key(Some(-5), Some(7), None);
+        // The whole chat, the member across chats, and one forum topic of the chat all see the member's messages.
+        assert!(key(Some(-5), None, None).overlaps(&member) && member.overlaps(&key(Some(-5), None, None)));
+        assert!(key(None, Some(7), None).overlaps(&member));
+        assert!(key(Some(-5), None, Some(Some(3))).overlaps(&member));
+        assert!(member.overlaps(&member));
+        // Another member, another chat, another topic: never the same update.
+        assert!(!key(Some(-5), Some(8), None).overlaps(&member));
+        assert!(!key(Some(-6), None, None).overlaps(&member));
+        assert!(!key(Some(-5), Some(7), Some(Some(3))).overlaps(&key(Some(-5), Some(7), Some(Some(4)))));
+        // A user followed across chats and a whole chat share neither part.
+        assert!(!key(None, Some(7), None).overlaps(&key(Some(-5), None, None)));
+    }
 
     #[tokio::test]
     async fn a_stopping_client_ends_its_conversations_quietly() {
