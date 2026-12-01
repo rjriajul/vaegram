@@ -88,6 +88,12 @@ impl HandlerError {
     pub(crate) fn bare(kind: UpdateKind, error: Error) -> Self {
         HandlerError { kind, chat_id: None, message_id: None, user_id: None, query_id: None, error }
     }
+
+    /// A failure of a handler of `kind` with `error`, for tests and mocks: the ids start as `None` and can be set
+    /// afterwards on the fields, which are `pub`.
+    pub fn new(kind: UpdateKind, error: Error) -> Self {
+        HandlerError { kind, chat_id: None, message_id: None, user_id: None, query_id: None, error }
+    }
 }
 
 /// A handler just registered by a `Client::on_*` method, or a router just included by
