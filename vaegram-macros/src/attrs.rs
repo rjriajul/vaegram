@@ -65,8 +65,18 @@ impl EnumAttrs {
             })?;
         }
         let prefixes = prefixes.unwrap_or_default();
-        if let Some(empty) = prefixes.iter().find(|p| p.value().is_empty()) {
-            return Err(syn::Error::new(empty.span(), "a command prefix can't be empty"));
+        for (i, prefix) in prefixes.iter().enumerate() {
+            let value = prefix.value();
+            if value.is_empty() {
+                return Err(syn::Error::new(prefix.span(), "a command prefix can't be empty"));
+            }
+            // Telegram trims a message's text, and a name typed after a second space wouldn't follow the prefix.
+            if value.contains(char::is_whitespace) {
+                return Err(syn::Error::new(prefix.span(), "a command prefix can't contain whitespace"));
+            }
+            if prefixes[..i].iter().any(|earlier| earlier.value() == value) {
+                return Err(syn::Error::new(prefix.span(), format!("the prefix `{value}` is given twice")));
+            }
         }
         let prefixes =
             if prefixes.is_empty() { vec!["/".to_owned()] } else { prefixes.iter().map(LitStr::value).collect() };

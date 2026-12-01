@@ -61,7 +61,7 @@ use syn::{DeriveInput, parse_macro_input};
 /// - `rename_rule = "snake_case"`: how variant names become commands: `"snake_case"` (the default),
 ///   `"lowercase"`, `"UPPERCASE"`, `"PascalCase"`, `"camelCase"`, `"SCREAMING_SNAKE_CASE"` or `"identity"`.
 /// - `prefix = "!"` or `prefixes = ["/", "!"]`: what starts a command; `/` by default. The first one shows in
-///   the help text.
+///   the help text. Each must be given once, without whitespace.
 /// - `case_sensitive`: `/Start` is no longer `/start`.
 /// - `description = "..."`: the help text's header. The enum's doc comment is left to rustdoc.
 /// - `hide_menu`: keeps every command out of the menu, for a bot that never sets one.
