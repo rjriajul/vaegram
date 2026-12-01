@@ -3,6 +3,7 @@
 //! the multipart request of the method that sends it, so TL's `upload.saveFilePart` flow never starts.
 
 use std::cell::Cell;
+use std::ops::ControlFlow;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -19,6 +20,7 @@ use crate::errors::{Error, Result};
 use crate::file_id::{FileId, ThumbnailSource};
 use crate::methods::SendOptions;
 use crate::raw::{base, types};
+use crate::session::Tally;
 use crate::session::internals::now;
 use crate::types::messages_and_media::Source;
 use crate::types::{FileLocation, FileSource, InputMedia, Message, PeerRef, ReplyMarkup, Text, Upload};
@@ -230,6 +232,7 @@ impl Transport {
     }
 
     /// `send_photo` and the other senders of one file: `sendPhoto` and the like, with an upload in the same request.
+    /// A FLOOD_WAIT is slept off and the send retried, as `Client::invoke` does for a request without files.
     pub(crate) async fn send_media(
         &self,
         client: &Client,
@@ -238,11 +241,28 @@ impl Transport {
         options: SendOptions,
     ) -> Result<Message> {
         let chat_id = resolve_chat(client, chat).await?;
-        let mut body = self.send_body(client, chat_id, &options).await?;
         let (method, key) = send_method(media.kind);
-        let mut files = Files::default();
-        files.describe(client, self.me(), media, &mut body, (key, "live_photo")).await?;
-        let sent: Value = self.api.call_with_files(method, Value::Object(body), files.0).await?;
+        // The request consumes its body and uploads, so a retry after a FLOOD_WAIT builds both again; the body is
+        // as it was, and an upload is read again from its path or copied from the same bytes.
+        let mut tally = Tally::default();
+        let sent: Value = loop {
+            let mut body = self.send_body(client, chat_id, &options).await?;
+            let mut files = Files::default();
+            files.describe(client, self.me(), media.clone(), &mut body, (key, "live_photo")).await?;
+            match self.api.call_with_files(method, Value::Object(body), files.0).await {
+                Ok(sent) => break sent,
+                Err(error) => {
+                    tally.failed(&error);
+                    match client.session().should_retry(method, &error, tally, None, false) {
+                        ControlFlow::Continue(wait) => {
+                            tally.slept += wait;
+                            tokio::time::sleep(wait).await;
+                        }
+                        ControlFlow::Break(()) => return Err(error),
+                    }
+                }
+            }
+        };
         self.message(client, chat_id, sent, false)
     }
 

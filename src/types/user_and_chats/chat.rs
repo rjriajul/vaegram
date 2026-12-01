@@ -36,7 +36,7 @@ pub struct Chat {
     pub kind: ChatType,
     /// Title of a group or channel. `None` for private chats.
     pub title: Option<String>,
-    /// The first active username when the chat has several.
+    /// The main active username, or the first active one when Telegram sends only the list.
     pub username: Option<String>,
     /// First name of a user or bot. `None` for groups and channels.
     pub first_name: Option<String>,

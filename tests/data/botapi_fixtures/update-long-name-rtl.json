@@ -1,0 +1,30 @@
+{
+  "update_id": 900000001,
+  "message": {
+    "message_id": 1001,
+    "from": {
+      "id": 111000001,
+      "is_bot": false,
+      "first_name": "שלום\u200f مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d \u202eevil\u202c Aleksandrovich-Aleksandrovich-Aleksandrovich-\u200b\u200b\u200b\u200b",
+      "last_name": "כהן\u200f العربية العربية العربية العربية العربية O’Brien‑Nguyen🧑\u200d💻",
+      "username": "rtl_tester",
+      "language_code": "he"
+    },
+    "chat": {
+      "id": 111000001,
+      "type": "private",
+      "first_name": "שלום\u200f مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d مرحبا\u200d \u202eevil\u202c Aleksandrovich-Aleksandrovich-Aleksandrovich-\u200b\u200b\u200b\u200b",
+      "last_name": "כהן\u200f العربية العربية العربية العربية العربية O’Brien‑Nguyen🧑\u200d💻",
+      "username": "rtl_tester"
+    },
+    "date": 1790000000,
+    "text": "/start שלום \u200fمرحبا",
+    "entities": [
+      {
+        "offset": 0,
+        "length": 6,
+        "type": "bot_command"
+      }
+    ]
+  }
+}

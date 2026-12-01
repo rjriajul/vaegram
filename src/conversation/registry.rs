@@ -62,26 +62,40 @@ const SCOPES: [Scope; 5] = [Scope::UserInChat, Scope::Chat, Scope::User, Scope::
 impl Key {
     /// The key a conversation `update` starts is under; `None` when the update lacks a chat or a user the scope
     /// needs, came through a business connection, or is a press under a topic scope.
+    #[cfg(test)]
     pub(crate) fn of<T: Item>(scope: Scope, update: &T) -> Option<Key> {
+        Key::resolve(scope, update).ok()
+    }
+
+    /// The key a conversation `update` starts is under, or what it lacks instead, as the refusal names it.
+    pub(crate) fn resolve<T: Item>(scope: Scope, update: &T) -> Result<Key, &'static str> {
         match Key::probe(scope, update)? {
-            Probe::Exact(key) => Some(key),
-            Probe::AnyTopic { .. } => None,
+            Probe::Exact(key) => Ok(key),
+            Probe::AnyTopic { .. } => Err("a button press doesn't say its topic, so a topic scope can't key it"),
         }
     }
 
-    fn probe<T: Item>(scope: Scope, update: &T) -> Option<Probe> {
+    fn probe<T: Item>(scope: Scope, update: &T) -> Result<Probe, &'static str> {
         if update.via_business() {
-            return None;
+            return Err("it came through a business connection");
         }
         let (chat, user) = update.parties();
         let (chat, user, by_topic) = match scope {
-            Scope::UserInChat => (Some(chat?), Some(user?), false),
-            Scope::Chat => (Some(chat?), None, false),
-            Scope::User => (None, Some(user?), false),
-            Scope::UserInTopic => (Some(chat?), Some(user?), true),
-            Scope::ChatTopic => (Some(chat?), None, true),
+            Scope::UserInChat => (
+                Some(chat.ok_or("it has no chat for the scope")?),
+                Some(user.ok_or("it has no user for the scope")?),
+                false,
+            ),
+            Scope::Chat => (Some(chat.ok_or("it has no chat for the scope")?), None, false),
+            Scope::User => (None, Some(user.ok_or("it has no user for the scope")?), false),
+            Scope::UserInTopic => (
+                Some(chat.ok_or("it has no chat for the scope")?),
+                Some(user.ok_or("it has no user for the scope")?),
+                true,
+            ),
+            Scope::ChatTopic => (Some(chat.ok_or("it has no chat for the scope")?), None, true),
         };
-        Some(match (by_topic, update.conversation_topic()) {
+        Ok(match (by_topic, update.conversation_topic()) {
             (false, _) => Probe::Exact(Key { chat, user, topic: None }),
             (true, Topic::Known(topic)) => Probe::Exact(Key { chat, user, topic: Some(topic) }),
             (true, Topic::Unknown) => Probe::AnyTopic { chat, user },
@@ -155,7 +169,8 @@ impl Registry {
             };
             (Arc::clone(name), Arc::clone(start), def.options.clone())
         };
-        let key = Key::of(options.scope, &update).ok_or_else(|| ConversationError::NoKey(name.to_string()))?;
+        let key = Key::resolve(options.scope, &update)
+            .map_err(|why| ConversationError::NoKey { name: name.to_string(), why })?;
         // Listening starts before the key is claimed, so a conversation that can't start leaves nothing behind but
         // listeners its drop removes.
         let conversation = Conversation::open(client, Arc::clone(&name), key, &options)?;
@@ -272,9 +287,9 @@ impl Registry {
 /// user that has a conversation.
 fn keys<T: Item>(active: &HashMap<Key, Vec<Active>>, scope: Scope, update: &T) -> Vec<Key> {
     match Key::probe(scope, update) {
-        None => Vec::new(),
-        Some(Probe::Exact(key)) => vec![key],
-        Some(Probe::AnyTopic { chat, user }) => {
+        Err(_) => Vec::new(),
+        Ok(Probe::Exact(key)) => vec![key],
+        Ok(Probe::AnyTopic { chat, user }) => {
             active.keys().filter(|k| k.chat == chat && k.user == user && k.topic.is_some()).copied().collect()
         }
     }
@@ -384,7 +399,12 @@ pub enum ConversationError {
     /// The update can't start the conversation of this name: it lacks the chat or the user the scope keys by (a
     /// press on an inline message has no chat), it is a press under a topic scope (a press doesn't say its topic),
     /// or it came through a business connection.
-    NoKey(String),
+    NoKey {
+        /// The conversation that was to start.
+        name: String,
+        /// What the update lacks, as the refusal says it.
+        why: &'static str,
+    },
     /// A conversation already runs under the same key, and they aren't both parallel.
     #[non_exhaustive]
     Busy {
@@ -409,8 +429,8 @@ impl fmt::Display for ConversationError {
             ConversationError::WrongUpdate(name) => {
                 write!(f, "the conversation {name:?} starts with another kind of update")
             }
-            ConversationError::NoKey(name) => {
-                write!(f, "the update has no chat or user for the scope of the conversation {name:?}")
+            ConversationError::NoKey { name, why } => {
+                write!(f, "the conversation {name:?} can't start here: {why}")
             }
             ConversationError::Busy { name, active } => {
                 write!(f, "can't start the conversation {name:?}: {active:?} is already running here")

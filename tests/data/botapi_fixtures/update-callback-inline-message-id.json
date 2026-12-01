@@ -1,0 +1,17 @@
+{
+  "update_id": 900000007,
+  "callback_query": {
+    "id": "4382901234567890124",
+    "from": {
+      "id": 111000006,
+      "is_bot": false,
+      "first_name": "Hana",
+      "last_name": "Ito",
+      "username": "hana_t",
+      "language_code": "ja"
+    },
+    "inline_message_id": "AgAAAFakeInlineMessageId0001",
+    "chat_instance": "-1234567890123456789",
+    "data": "order:1042:confirm"
+  }
+}

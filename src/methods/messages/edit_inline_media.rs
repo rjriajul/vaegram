@@ -18,7 +18,8 @@ impl Client {
     /// Replaces the media of an inline message.
     ///
     /// Takes only files already on Telegram, since an upload needs a chat to store it in. Media that needs an
-    /// upload makes awaiting return `Error::InvalidArgument`. The caption in `media` is sent with it.
+    /// upload makes awaiting return `Error::InvalidArgument`. The caption in `media` is sent with it. An inline
+    /// message id the Bot API layer couldn't decode is refused the same way, without sending anything.
     pub fn edit_inline_media<'a>(
         &'a self,
         inline_message_id: InlineMessageId,
@@ -42,6 +43,9 @@ impl EditInlineMedia<'_> {
     }
 
     async fn send(self) -> Result<()> {
+        if self.inline_message_id.is_placeholder() {
+            return Err(Error::InvalidArgument("the Bot API sent an inline message id this layer can't decode"));
+        }
         let client = self.client;
         if self.media.uploads() {
             return Err(Error::InvalidArgument("an inline message can't take a new upload, only a stored file"));

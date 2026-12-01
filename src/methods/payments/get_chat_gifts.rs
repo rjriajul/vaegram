@@ -172,11 +172,17 @@ pub(super) fn push_gifts(
     let base::payments::SavedStarGifts::SavedStarGifts(page) = page;
     let page = *page;
     let entities = Entities::new(client, page.users, page.chats);
+    // In Bot API mode a gift's address is the Bot API's own, which its `savedStarGift` carries in
+    // `prepaid_upgrade_hash`; `owner_id` is 0 for a business account, so it can't rebuild that address.
+    #[cfg(feature = "bot-api")]
+    let bot_api = client.0.bot_api.is_some();
+    #[cfg(not(feature = "bot-api"))]
+    let bot_api = false;
     pages.refill(page.gifts, page.next_offset, |gifts| {
         gifts
             .iter()
             .filter_map(|g| match g {
-                base::SavedStarGift::SavedStarGift(g) => OwnedGift::parse(g, owner_id, &entities),
+                base::SavedStarGift::SavedStarGift(g) => OwnedGift::parse(g, owner_id, bot_api, &entities),
             })
             .collect()
     });

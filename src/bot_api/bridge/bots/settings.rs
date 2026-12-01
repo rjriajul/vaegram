@@ -118,6 +118,7 @@ impl Transport {
         let mut out = Map::new();
         out.insert("user_id".into(), self.user_id(&r.user_id)?.into());
         out.insert("result".into(), convert::inline_result_json(&r.result, self.me())?);
+        let mut allowed = false;
         for kind in r.peer_types.iter().flatten() {
             let key = match kind {
                 P::InlineQueryPeerTypePM | P::InlineQueryPeerTypeSameBotPM => "allow_user_chats",
@@ -126,6 +127,13 @@ impl Transport {
                 P::InlineQueryPeerTypeBroadcast => "allow_channel_chats",
             };
             out.insert(key.into(), true.into());
+            allowed = true;
+        }
+        // No peer-type option means every chat type; the spec reads a missing `allow_*` as allowed nowhere.
+        if !allowed {
+            for key in ["allow_user_chats", "allow_bot_chats", "allow_group_chats", "allow_channel_chats"] {
+                out.insert(key.into(), true.into());
+            }
         }
         let prepared: Prepared = parse(self.call("savePreparedInlineMessage", Value::Object(out)).await?)?;
         let answer =

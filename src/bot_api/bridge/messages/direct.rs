@@ -142,7 +142,10 @@ impl Transport {
         let mut body = Map::new();
         body.insert("user_id".into(), user_id.into());
         match &r.emoji_status {
-            base::EmojiStatus::EmojiStatusEmpty => {}
+            // An empty custom emoji id takes the status away.
+            base::EmojiStatus::EmojiStatusEmpty => {
+                body.insert("emoji_status_custom_emoji_id".into(), String::new().into());
+            }
             base::EmojiStatus::EmojiStatus(status) => {
                 body.insert("emoji_status_custom_emoji_id".into(), status.document_id.to_string().into());
                 if let Some(until) = status.until {

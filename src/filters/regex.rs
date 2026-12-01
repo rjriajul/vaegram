@@ -1,4 +1,4 @@
-use std::str;
+use std::borrow::Cow;
 
 use ::regex::{Captures, Regex};
 
@@ -44,10 +44,10 @@ searchable! {
     PreCheckoutQuery => |s| s.invoice_payload.as_str(),
 }
 
-/// What `regex` and `matches` search, from the facts: the text, or else the data when it's UTF-8. Nothing to search
-/// when that's empty.
-pub(super) fn seen<'a>(facts: &Facts<'a>) -> Option<&'a str> {
-    let text = if facts.text.is_empty() { str::from_utf8(facts.data).ok()? } else { facts.text };
+/// What `regex` and `matches` search, from the facts: the text, or else the data read as lossy UTF-8, which is how
+/// [`CallbackQuery::data`] reads it. Nothing to search when that's empty.
+pub(super) fn seen<'a>(facts: &Facts<'a>) -> Option<Cow<'a, str>> {
+    let text = if facts.text.is_empty() { String::from_utf8_lossy(facts.data) } else { Cow::Borrowed(facts.text) };
     (!text.is_empty()).then_some(text)
 }
 
@@ -156,10 +156,10 @@ mod tests {
     }
 
     #[test]
-    fn callback_data_matches_only_as_utf8() {
+    fn callback_data_is_read_as_lossy_utf8() {
         let me = Me::default();
         let f: Filter<crate::types::CallbackQuery> = regex(re("^buy:(\\d+)$"));
-        let callback = |data: &[u8]| {
+        let callback = |f: &Filter<crate::types::CallbackQuery>, data: &[u8]| {
             let raw = types::UpdateBotCallbackQuery {
                 query_id: 1,
                 user_id: 8,
@@ -172,10 +172,13 @@ mod tests {
             let facts = Facts::callback(&raw, PeerKinds::callback(&raw, &Entities::default()), &me);
             f.decide(&facts)
         };
-        assert_eq!(callback(b"buy:12"), Some(true));
-        assert_eq!(callback(b"sell:12"), Some(false));
-        assert_eq!(callback(b"buy:1\xff"), Some(false));
-        assert_eq!(callback(b""), Some(false));
+        assert_eq!(callback(&f, b"buy:12"), Some(true));
+        assert_eq!(callback(&f, b"sell:12"), Some(false));
+        // Not UTF-8 is read as `CallbackQuery::data` reads it: the invalid byte becomes a replacement char.
+        assert_eq!(callback(&f, b"buy:1\xff"), Some(false));
+        let prefix: Filter<crate::types::CallbackQuery> = regex(re("^buy:1"));
+        assert_eq!(callback(&prefix, b"buy:1\xff"), Some(true));
+        assert_eq!(callback(&f, b""), Some(false));
 
         let tapped = query(&Client::offline(), 8, 7, 2);
         let tap: Filter<crate::types::CallbackQuery> = regex(re("^t(a)p$"));
@@ -227,7 +230,7 @@ mod tests {
         let tapped = query(&client, 8, 7, 2);
         fn same<T: Inspect + Search>(item: &T, me: &Me) {
             let facts = item.facts(me);
-            assert_eq!(item.search_text().filter(|s| !s.is_empty()), seen(&facts));
+            assert_eq!(item.search_text().filter(|s| !s.is_empty()), seen(&facts).as_deref());
         }
         same(&message("a b"), &me);
         same(&message(""), &me);
@@ -238,8 +241,8 @@ mod tests {
         same(&inline_query(""), &me);
         same(&chosen("q"), &me);
         same(&checkout(b"p"), &me);
-        assert_eq!(seen(&guest.facts(&me)), Some("guest text"));
-        assert_eq!(seen(&ephemeral.facts(&me)), Some("secret"));
+        assert_eq!(seen(&guest.facts(&me)).as_deref(), Some("guest text"));
+        assert_eq!(seen(&ephemeral.facts(&me)).as_deref(), Some("secret"));
     }
 
     #[test]
