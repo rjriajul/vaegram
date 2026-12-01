@@ -184,7 +184,9 @@ impl Gift {
             last_sale_date: raw.last_sale_date,
             locked_until_date: raw.locked_until_date,
             is_limited: raw.limited,
-            is_sold_out: raw.sold_out,
+            // The flag shares its bit with the sale dates, which the Bot API doesn't send, so a Bot API gift has
+            // no flag; no copies left is the same fact and works for both.
+            is_sold_out: raw.sold_out || raw.availability_remains == Some(0),
             is_for_birthday: raw.birthday,
             is_limited_per_user: raw.limited_per_user,
             auction_info: match (&raw.auction_slug, raw.gifts_per_round, raw.auction_start_date) {

@@ -86,6 +86,21 @@ fn chat_traits(peer: &base::Peer, entities: &Entities) -> (bool, bool) {
     }
 }
 
+/// The TEXT or CAPTION flag for a message with this text and media: a media message's text is its caption, as
+/// `Message::caption` reads it, even when its file is gone, so an expired photo keeps the text a caption.
+fn text_flag(message: &str, media: Option<&base::MessageMedia>) -> u32 {
+    if message.is_empty() {
+        0
+    } else if matches!(
+        media,
+        None | Some(base::MessageMedia::MessageMediaEmpty | base::MessageMedia::MessageMediaWebPage(_))
+    ) {
+        TEXT
+    } else {
+        CAPTION
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts<'a> {
     pub(crate) flags: u32,
@@ -132,11 +147,7 @@ impl<'a> Facts<'a> {
     pub(crate) fn plain(m: &'a types::Message, kinds: PeerKinds, me: &'a Me) -> Facts<'a> {
         let mut facts = Facts::common(&m.peer_id, m.from_id.as_ref(), m.out, m.post, kinds, me);
         let media = m.media.as_ref().and_then(MediaKind::of);
-        let text = match media {
-            _ if m.message.is_empty() => 0,
-            None | Some(MediaKind::WebPage) => TEXT,
-            Some(_) => CAPTION,
-        };
+        let text = text_flag(&m.message, m.media.as_ref());
         facts.flags |= text
             | flag(m.fwd_from.is_some(), FORWARDED)
             | flag(m.via_bot_id.is_some(), VIA_BOT)
@@ -200,11 +211,7 @@ impl<'a> Facts<'a> {
     pub(crate) fn ephemeral(m: &'a types::EphemeralMessage, chat_id: i64, kinds: PeerKinds, me: &'a Me) -> Facts<'a> {
         let mut facts = Facts::query(chat_id, get_peer_id(&m.from_id), &[], kinds, me);
         let media = m.media.as_ref().and_then(MediaKind::of);
-        let text = match media {
-            _ if m.message.is_empty() => 0,
-            None | Some(MediaKind::WebPage) => TEXT,
-            Some(_) => CAPTION,
-        };
+        let text = text_flag(&m.message, m.media.as_ref());
         facts.flags |= text | flag(m.out, OUTGOING | SENDER_ME) | flag(m.noforwards, PROTECTED);
         (facts.media, facts.text) = (media, &m.message);
         facts.reply(m.reply_to.as_ref());

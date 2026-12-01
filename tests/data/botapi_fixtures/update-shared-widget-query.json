@@ -1,0 +1,17 @@
+{
+  "update_id": 900000011,
+  "shared_widget_query": {
+    "id": "8123456789012340002",
+    "from": {
+      "id": 111000010,
+      "is_bot": false,
+      "first_name": "Alice",
+      "language_code": "en"
+    },
+    "type": {
+      "type": "data"
+    },
+    "data": "vote:2",
+    "widget_id": "7770011223344556677"
+  }
+}

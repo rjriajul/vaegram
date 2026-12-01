@@ -31,6 +31,8 @@ const EDIT_WIDGET_DATA: u32 = <f::messages::EditMessageWidgetData as Identifiabl
 const EDIT_SHARED_WIDGET: u32 = <f::messages::EditWidgetData as Identifiable>::CONSTRUCTOR_ID;
 const EDIT_EPHEMERAL: u32 = <f::ephemeral::EditMessage as Identifiable>::CONSTRUCTOR_ID;
 const DELETE_EPHEMERAL: u32 = <f::ephemeral::DeleteMessage as Identifiable>::CONSTRUCTOR_ID;
+const SEND_EPHEMERAL: u32 = <f::ephemeral::SendMessage as Identifiable>::CONSTRUCTOR_ID;
+const EDIT_INLINE: u32 = <f::messages::EditInlineBotMessage as Identifiable>::CONSTRUCTOR_ID;
 const SET_GAME_SCORE: u32 = <f::messages::SetGameScore as Identifiable>::CONSTRUCTOR_ID;
 const GET_HIGH_SCORES: u32 = <f::messages::GetGameHighScores as Identifiable>::CONSTRUCTOR_ID;
 const GET_SAVED_MUSIC: u32 = <f::users::GetSavedMusic as Identifiable>::CONSTRUCTOR_ID;
@@ -62,6 +64,8 @@ impl Transport {
             EDIT_SHARED_WIDGET => self.edit_shared_widget(f::messages::EditWidgetData::from_bytes(body)?).await?,
             EDIT_EPHEMERAL => self.edit_ephemeral(f::ephemeral::EditMessage::from_bytes(body)?).await?,
             DELETE_EPHEMERAL => self.delete_ephemeral(f::ephemeral::DeleteMessage::from_bytes(body)?).await?,
+            SEND_EPHEMERAL => self.send_ephemeral(f::ephemeral::SendMessage::from_bytes(body)?, business).await?,
+            EDIT_INLINE => self.edit_inline(f::messages::EditInlineBotMessage::from_bytes(body)?, business).await?,
             SET_GAME_SCORE => self.set_game_score(f::messages::SetGameScore::from_bytes(body)?, business).await?,
             GET_HIGH_SCORES => self.get_high_scores(f::messages::GetGameHighScores::from_bytes(body)?).await?,
             GET_SAVED_MUSIC => self.get_saved_music(f::users::GetSavedMusic::from_bytes(body)?).await?,

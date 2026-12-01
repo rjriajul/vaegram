@@ -3,7 +3,8 @@ use crate::Client;
 use crate::types::{InlineMessageId, MessageText, Text};
 
 impl Client {
-    /// An empty caption removes it.
+    /// An empty caption removes it. An inline message id the Bot API layer couldn't decode is refused like
+    /// [`edit_inline_text`](Client::edit_inline_text).
     pub fn edit_inline_caption(
         &self,
         inline_message_id: InlineMessageId,

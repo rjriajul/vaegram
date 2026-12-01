@@ -23,7 +23,8 @@ pub enum OwnedGift {
 pub struct OwnedGiftRegular {
     /// The gift.
     pub gift: Gift,
-    /// Id to address the gift with. `None` if Telegram sends neither a message id nor a saved id.
+    /// Id to address the gift with. `None` if Telegram sends no address: neither a message id, a saved id, nor the
+    /// Bot API's own id (which it carries in `prepaid_upgrade_hash`).
     pub owned_gift_id: Option<String>,
     /// The user who sent the gift. `None` if Telegram sends no sender or the sender isn't a user.
     pub sender_user: Option<User>,
@@ -60,7 +61,8 @@ pub struct OwnedGiftRegular {
 pub struct OwnedGiftUnique {
     /// The gift.
     pub gift: UniqueGift,
-    /// Id to address the gift with. `None` if Telegram sends neither a message id nor a saved id.
+    /// Id to address the gift with. `None` if Telegram sends no address: neither a message id, a saved id, nor the
+    /// Bot API's own id (which it carries in `prepaid_upgrade_hash`).
     pub owned_gift_id: Option<String>,
     /// The user who sent the gift. `None` if Telegram sends no sender or the sender isn't a user.
     pub sender_user: Option<User>,
@@ -79,8 +81,17 @@ pub struct OwnedGiftUnique {
 }
 
 impl OwnedGift {
-    pub(crate) fn parse(raw: &types::SavedStarGift, owner_id: i64, entities: &Entities) -> Option<OwnedGift> {
-        let owned_gift_id = owned_gift_id(owner_id, raw.msg_id, raw.saved_id);
+    /// `bot_api` is set for a client in Bot API mode, whose gifts carry the Bot API's own opaque address in
+    /// `prepaid_upgrade_hash` (the Bot API sends no prepaid hash); `owner_id` rebuilds a channel gift's id
+    /// otherwise.
+    pub(crate) fn parse(
+        raw: &types::SavedStarGift,
+        owner_id: i64,
+        bot_api: bool,
+        entities: &Entities,
+    ) -> Option<OwnedGift> {
+        let address = if bot_api { raw.prepaid_upgrade_hash.clone() } else { None };
+        let id = address.or_else(|| owned_gift_id(owner_id, raw.msg_id, raw.saved_id));
         let sender_user = match &raw.from_id {
             Some(base::Peer::PeerUser(p)) => Some(User::parse(p.user_id, entities)),
             _ => None,
@@ -90,7 +101,7 @@ impl OwnedGift {
                 let (text, text_entities) = split_text(raw.message.as_ref(), entities);
                 OwnedGift::Regular(Box::new(OwnedGiftRegular {
                     gift: Gift::parse(g, entities)?,
-                    owned_gift_id,
+                    owned_gift_id: id,
                     sender_user,
                     send_date: raw.date,
                     text,
@@ -103,12 +114,12 @@ impl OwnedGift {
                     prepaid_upgrade_star_count: raw.upgrade_stars,
                     is_upgrade_separate: raw.upgrade_separate,
                     unique_gift_number: raw.gift_num,
-                    prepaid_upgrade_hash: raw.prepaid_upgrade_hash.clone(),
+                    prepaid_upgrade_hash: if bot_api { None } else { raw.prepaid_upgrade_hash.clone() },
                 }))
             }
             base::StarGift::StarGiftUnique(g) => OwnedGift::Unique(Box::new(OwnedGiftUnique {
                 gift: UniqueGift::parse(g, entities),
-                owned_gift_id,
+                owned_gift_id: id,
                 sender_user,
                 send_date: raw.date,
                 is_saved: !raw.unsaved,
@@ -320,11 +331,11 @@ mod tests {
     #[test]
     fn maps_upgrade_hash_and_detail_drop_price() {
         let entities = Entities::default();
-        let Some(OwnedGift::Regular(regular)) = OwnedGift::parse(&saved(regular_gift()), 7, &entities) else {
+        let Some(OwnedGift::Regular(regular)) = OwnedGift::parse(&saved(regular_gift()), 7, false, &entities) else {
             panic!("expected a regular gift")
         };
         assert_eq!(regular.prepaid_upgrade_hash.as_deref(), Some("h1"));
-        let Some(OwnedGift::Unique(unique)) = OwnedGift::parse(&saved(unique_gift()), 7, &entities) else {
+        let Some(OwnedGift::Unique(unique)) = OwnedGift::parse(&saved(unique_gift()), 7, false, &entities) else {
             panic!("expected a unique gift")
         };
         assert_eq!(unique.drop_original_details_star_count, Some(250));
@@ -334,7 +345,7 @@ mod tests {
             drop_original_details_stars: None,
             ..saved(regular_gift())
         };
-        let Some(OwnedGift::Regular(regular)) = OwnedGift::parse(&bare, 7, &entities) else {
+        let Some(OwnedGift::Regular(regular)) = OwnedGift::parse(&bare, 7, false, &entities) else {
             panic!("expected a regular gift")
         };
         assert_eq!(regular.prepaid_upgrade_hash, None);

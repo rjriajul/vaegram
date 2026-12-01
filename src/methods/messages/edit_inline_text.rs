@@ -1,7 +1,7 @@
 use super::send_options::caption_setters;
 use crate::Client;
 use crate::enums::ParseMode;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::methods::accepted;
 use crate::raw::{RemoteCall, functions};
 use crate::types::{InlineMessageId, LinkPreviewOptions, MessageText, ReplyMarkup};
@@ -26,6 +26,9 @@ impl Client {
     /// The text is parsed with the client's default parse mode unless [`html`](EditInlineText::html),
     /// [`markdown`](EditInlineText::markdown) or [`parse_mode`](EditInlineText::parse_mode) is set. The client's link
     /// preview default applies unless [`link_preview_options`](EditInlineText::link_preview_options) is set.
+    ///
+    /// An inline message id the Bot API layer couldn't decode makes awaiting return `Error::InvalidArgument`
+    /// without sending anything.
     pub fn edit_inline_text(
         &self,
         inline_message_id: InlineMessageId,
@@ -93,6 +96,9 @@ impl EditInlineText<'_> {
     }
 
     async fn send(self) -> Result<()> {
+        if self.inline_message_id.is_placeholder() {
+            return Err(Error::InvalidArgument("the Bot API sent an inline message id this layer can't decode"));
+        }
         let client = self.client;
         let preview = if self.apply_client_default {
             client.link_preview(self.link_preview_options.as_ref())

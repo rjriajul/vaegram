@@ -165,8 +165,31 @@ impl Transport {
             kind: String,
             user: Option<bot::User>,
             chat: Option<bot::Chat>,
+            sponsor_user: Option<bot::User>,
+            commission_per_mille: Option<i32>,
+            request_count: Option<i32>,
+            withdrawal_state: Option<Withdrawal>,
+            affiliate: Option<Affiliate>,
             invoice_payload: Option<String>,
             subscription_period: Option<i64>,
+        }
+        #[derive(Deserialize)]
+        struct Withdrawal {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(default)]
+            date: i64,
+            url: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Affiliate {
+            affiliate_user: Option<bot::User>,
+            affiliate_chat: Option<bot::Chat>,
+            commission_per_mille: Option<i32>,
+            #[serde(default)]
+            amount: i64,
+            #[serde(default)]
+            nanostar_amount: i64,
         }
         #[derive(Deserialize)]
         struct Transaction {
@@ -211,27 +234,87 @@ impl Transport {
             let partner = if incoming { t.source } else { t.receiver };
             let sign = if incoming { 1 } else { -1 };
             let amount = star_amount(sign * t.amount, sign * t.nanostar_amount);
-            let peer = match partner.as_ref().map(|p| p.kind.as_str()) {
-                Some("user") => match partner.as_ref().and_then(|p| p.user.as_ref()) {
-                    Some(user) => {
-                        peers.user(user);
-                        transaction_peer(get_peer(user.id))
+            let mut peer = base::StarsTransactionPeer::StarsTransactionPeerUnsupported;
+            let (mut pending, mut failed) = (false, false);
+            let (mut transaction_date, mut transaction_url) = (None, None);
+            let mut floodskip_number = None;
+            let (mut starref_peer, mut starref_commission_permille, mut starref_amount) = (None, None, None);
+            if let Some(partner) = &partner {
+                match partner.kind.as_str() {
+                    "user" => {
+                        if let Some(user) = &partner.user {
+                            peers.user(user);
+                            peer = transaction_peer(get_peer(user.id));
+                        }
                     }
-                    None => base::StarsTransactionPeer::StarsTransactionPeerUnsupported,
-                },
-                Some("chat") => match partner.as_ref().and_then(|p| p.chat.as_ref()) {
-                    Some(chat) => {
-                        peers.chat(chat);
-                        transaction_peer(get_peer(chat.id))
+                    "chat" => {
+                        if let Some(chat) = &partner.chat {
+                            peers.chat(chat);
+                            peer = transaction_peer(get_peer(chat.id));
+                        }
                     }
-                    None => base::StarsTransactionPeer::StarsTransactionPeerUnsupported,
-                },
-                Some("fragment") => base::StarsTransactionPeer::StarsTransactionPeerFragment,
-                Some("telegram_ads") => base::StarsTransactionPeer::StarsTransactionPeerAds,
-                Some("telegram_api") => base::StarsTransactionPeer::StarsTransactionPeerAPI,
-                _ => base::StarsTransactionPeer::StarsTransactionPeerUnsupported,
-            };
+                    "fragment" => {
+                        peer = base::StarsTransactionPeer::StarsTransactionPeerFragment;
+                        // The date and the URL share one flag, so the reader needs both or neither.
+                        if let Some(state) = &partner.withdrawal_state {
+                            match state.kind.as_str() {
+                                "pending" => pending = true,
+                                "failed" => failed = true,
+                                "succeeded" => {
+                                    if let Some(url) = &state.url {
+                                        transaction_date = Some(int(state.date));
+                                        transaction_url = Some(url.clone());
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "telegram_ads" => peer = base::StarsTransactionPeer::StarsTransactionPeerAds,
+                    "telegram_api" => {
+                        peer = base::StarsTransactionPeer::StarsTransactionPeerAPI;
+                        floodskip_number = partner.request_count;
+                    }
+                    "affiliate_program" => {
+                        // The sponsor is the peer; the rate without a `starref_peer` marks the transaction as a
+                        // commission (see `TransactionPartner::parse`).
+                        if let (Some(sponsor), Some(permille)) = (&partner.sponsor_user, partner.commission_per_mille) {
+                            peers.user(sponsor);
+                            peer = transaction_peer(get_peer(sponsor.id));
+                            starref_commission_permille = Some(permille);
+                        }
+                    }
+                    _ => {}
+                }
+                // A sale through an affiliate names the affiliate, the rate it earned and the amount it got.
+                if let Some(affiliate) = &partner.affiliate {
+                    let affiliate_peer = match (&affiliate.affiliate_user, &affiliate.affiliate_chat) {
+                        (Some(user), _) => {
+                            peers.user(user);
+                            Some(get_peer(user.id))
+                        }
+                        (None, Some(chat)) => {
+                            peers.chat(chat);
+                            Some(get_peer(chat.id))
+                        }
+                        (None, None) => None,
+                    };
+                    if let (Some(affiliate_peer), Some(permille)) = (affiliate_peer, affiliate.commission_per_mille) {
+                        starref_peer = Some(affiliate_peer);
+                        starref_commission_permille = Some(permille);
+                        starref_amount = Some(star_amount(affiliate.amount, affiliate.nanostar_amount));
+                    }
+                }
+            }
             let mut transaction = types::StarsTransaction::new(t.id, amount, int(t.date), peer);
+            transaction.pending = pending;
+            transaction.failed = failed;
+            transaction.transaction_date = transaction_date;
+            transaction.transaction_url = transaction_url;
+            transaction.floodskip_number = floodskip_number;
+            transaction.starref_peer = starref_peer;
+            transaction.starref_commission_permille = starref_commission_permille;
+            transaction.starref_amount = starref_amount;
             if let Some(partner) = &partner {
                 transaction.bot_payload = partner.invoice_payload.as_ref().map(|p| p.clone().into_bytes());
                 transaction.subscription_period = partner.subscription_period.map(int);

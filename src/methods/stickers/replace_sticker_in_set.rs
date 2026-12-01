@@ -8,7 +8,7 @@ impl Client {
     ///
     /// In Bot API mode (`ClientBuilder::bot_api`) `old_sticker` must name its set, as one from
     /// [`get_sticker_set`](Client::get_sticker_set) does, and a sticker given by
-    /// [`InputSticker::existing`](crate::types::InputSticker::existing) goes as a static one.
+    /// [`InputSticker::existing`](crate::types::InputSticker::existing) goes with the format its sticker carries.
     pub async fn replace_sticker_in_set(
         &self,
         user_id: impl Into<PeerRef>,

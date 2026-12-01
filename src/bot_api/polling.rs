@@ -23,17 +23,37 @@ const POLL_TIMEOUT: i64 = 50;
 /// The longest wait after failed polls in a row.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The kinds of update the bridge turns into TL ones; `getUpdates` leaves the others out, and `setWebhook` too unless
-/// told otherwise.
-pub(super) const ALLOWED: [&str; 9] = [
+/// told otherwise. Every kind `Update` can carry has a handler, so every one is asked for.
+pub(super) const ALLOWED: [&str; 29] = [
     "message",
     "edited_message",
     "channel_post",
     "edited_channel_post",
-    "callback_query",
-    "inline_query",
     "business_connection",
     "business_message",
     "edited_business_message",
+    "deleted_business_messages",
+    "guest_message",
+    "message_reaction",
+    "message_reaction_count",
+    "inline_query",
+    "chosen_inline_result",
+    "callback_query",
+    "widget_query",
+    "shared_widget_query",
+    "shipping_query",
+    "pre_checkout_query",
+    "purchased_paid_media",
+    "poll",
+    "poll_answer",
+    "my_chat_member",
+    "chat_member",
+    "chat_join_request",
+    "chat_boost",
+    "removed_chat_boost",
+    "managed_bot",
+    "subscription",
+    "stopped_message_generation",
 ];
 
 tokio::task_local! {
