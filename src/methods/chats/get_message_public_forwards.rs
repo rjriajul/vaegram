@@ -21,6 +21,14 @@ pub struct GetMessagePublicForwards<'a> {
 
 impl Client {
     /// Starts reading the public reposts of a channel message, 100 per request.
+    ///
+    /// Awaiting the pager collects every repost into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_message_public_forwards("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_message_public_forwards(
         &self,
         chat_id: impl Into<PeerRef>,

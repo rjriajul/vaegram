@@ -17,6 +17,12 @@ impl Client {
     ///
     /// A setting left unset keeps its current value, as does every other global privacy setting of the account.
     /// Setting neither fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_business_account_gift_settings("business_connection_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_business_account_gift_settings(
         &self,
         business_connection_id: impl Into<String>,

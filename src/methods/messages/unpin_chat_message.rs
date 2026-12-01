@@ -16,6 +16,12 @@ impl Client {
     /// Unpins one message in a chat.
     ///
     /// Awaiting the request returns `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.unpin_chat_message("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn unpin_chat_message(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> UnpinChatMessage<'_> {
         UnpinChatMessage { client: self, chat_id: chat_id.into(), message_id, business_connection_id: None }
     }

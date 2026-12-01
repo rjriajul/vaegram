@@ -538,7 +538,36 @@ async fn stopping_the_bot_reads_as_a_ban_in_the_private_chat() {
     assert!(new.user.is_bot, "the bot is the member");
 }
 
-// The keyboards.
+// The keyboard builders.
+
+#[test]
+fn inline_rows_fill_in_order_and_a_button_less_row_adds_nothing() {
+    let empty = InlineKeyboardMarkup::default();
+    assert!(empty.rows.is_empty());
+
+    let keyboard =
+        InlineKeyboardMarkup::default().callback("a", "1").url("b", "https://t.me").row().row().callback("c", "3");
+    assert_eq!(keyboard.rows.len(), 2);
+    assert_eq!((keyboard.rows[0].len(), keyboard.rows[1].len()), (2, 1));
+    assert_eq!(keyboard.rows[0][0].text, "a");
+    assert_eq!(keyboard.rows[0][1].action, InlineAction::Url("https://t.me".into()));
+
+    // No button, no row: `.buttons([])` after `.row()` leaves the keyboard empty.
+    assert!(InlineKeyboardMarkup::default().row().buttons([]).rows.is_empty());
+    // `.button` after `new` joins the last row passed in.
+    let keyboard = InlineKeyboardMarkup::new([vec![InlineKeyboardButton::disabled("x")]]).callback("y", "y");
+    assert_eq!((keyboard.rows.len(), keyboard.rows[0][1].text.as_str()), (1, "y"));
+}
+
+#[test]
+fn an_empty_last_row_takes_the_next_button_and_still_counts() {
+    let keyboard = InlineKeyboardMarkup::new([Vec::new(), vec![InlineKeyboardButton::disabled("a")]]).row();
+    assert_eq!(keyboard.rows.len(), 3, "the new row counts before a button lands in it");
+    let keyboard = keyboard.callback("b", "b");
+    assert_eq!(keyboard.rows.len(), 3, "the button goes into the empty row");
+    assert_eq!(keyboard.rows[2].len(), 1);
+    assert!(keyboard.rows[0].is_empty(), "the row passed in empty stays empty");
+}
 
 #[test]
 fn every_inline_button_kind_keeps_its_action() {
@@ -578,19 +607,22 @@ fn callback_data_is_kept_exactly_as_given() {
     // Telegram documents callback data as 1-64 bytes (the `callback_data` field of `InlineKeyboardButton`); a
     // value at that limit is kept as given. Out-of-range values have no documented error to assert.
     let longest = "x".repeat(64);
-    let button = InlineKeyboardButton::callback("ok", &longest);
-    let keyboard = InlineKeyboardMarkup::new([vec![button]]);
+    let keyboard = InlineKeyboardMarkup::default().callback("ok", &longest);
     assert_eq!(keyboard.rows[0][0].action, InlineAction::Callback(longest));
 }
 
 #[test]
 fn reply_keyboard_starts_resized_and_keeps_its_flags() {
-    let keyboard = ReplyKeyboardMarkup::new([]);
+    let keyboard = ReplyKeyboardMarkup::default();
     let plain = (keyboard.resize, keyboard.one_time, keyboard.persistent, keyboard.selective, keyboard.force_reply);
     assert_eq!(plain, (true, false, false, false, false));
     assert_eq!(keyboard.placeholder, None);
+    assert_eq!(keyboard, ReplyKeyboardMarkup::new([]), "default is new with no rows");
 
-    let keyboard = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("a")], vec![KeyboardButton::new("b")]])
+    let keyboard = ReplyKeyboardMarkup::default()
+        .text("a")
+        .row()
+        .text("b")
         .one_time(true)
         .persistent(true)
         .selective(true)
@@ -601,6 +633,9 @@ fn reply_keyboard_starts_resized_and_keeps_its_flags() {
     let flags = (keyboard.resize, keyboard.one_time, keyboard.persistent, keyboard.selective, keyboard.force_reply);
     assert_eq!(flags, (false, true, true, true, true));
     assert_eq!(keyboard.placeholder.as_deref(), Some("say"));
+
+    // A row break with no button after it adds nothing, as on an inline keyboard.
+    assert_eq!(ReplyKeyboardMarkup::default().row().rows.len(), 0);
 }
 
 #[test]
@@ -643,9 +678,9 @@ fn remove_and_force_reply_become_their_markups() {
     assert_eq!((forced.selective, forced.placeholder.as_deref()), (true, Some("why")));
     assert_eq!(ForceReply::new(), ForceReply::default());
 
-    let inline = InlineKeyboardMarkup::new([vec![InlineKeyboardButton::callback("a", "1")]]);
+    let inline = InlineKeyboardMarkup::default().callback("a", "1");
     assert_eq!(ReplyMarkup::from(inline.clone()), ReplyMarkup::Inline(inline));
-    let keyboard = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("a")]]);
+    let keyboard = ReplyKeyboardMarkup::default().text("a");
     assert_eq!(ReplyMarkup::from(keyboard.clone()), ReplyMarkup::Keyboard(keyboard));
     assert_ne!(ReplyMarkup::from(ReplyKeyboardRemove::new()), ReplyMarkup::from(ForceReply::new()));
 }

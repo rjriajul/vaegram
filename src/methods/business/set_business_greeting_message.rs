@@ -6,6 +6,15 @@ use crate::types::BusinessRecipients;
 
 impl Client {
     /// `no_activity_days` is how long a private chat must be quiet to count as inactive: 7, 14, 21 or 28.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     recipients: &vaegram::types::BusinessRecipients,
+    /// # ) -> vaegram::Result<()> {
+    /// client.set_business_greeting_message(10, recipients, 7).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_business_greeting_message(
         &self,
         shortcut_id: i32,

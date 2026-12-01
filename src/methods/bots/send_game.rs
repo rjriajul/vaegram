@@ -17,6 +17,14 @@ impl Client {
     /// Sends a game by its short name.
     ///
     /// Without a reply markup Telegram adds a Play button.
+    ///
+    /// Awaiting the request returns the sent `Message`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_game("me", "my_game").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_game(&self, chat_id: impl Into<PeerRef>, game_short_name: impl Into<String>) -> SendGame<'_> {
         SendGame {
             client: self,

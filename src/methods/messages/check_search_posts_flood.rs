@@ -8,6 +8,14 @@ impl Client {
     ///
     /// With a `query`, [`query_is_free`](SearchPostsFlood::query_is_free) says whether searching for that text
     /// would cost Stars. See [`search_posts`](Client::search_posts) for the search itself.
+    ///
+    /// Returns the [`SearchPostsFlood`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_search_posts_flood(None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_search_posts_flood(&self, query: Option<&str>) -> Result<SearchPostsFlood> {
         let request = functions::channels::CheckSearchPostsFlood { query: query.map(str::to_owned) };
         let base::SearchPostsFlood::SearchPostsFlood(flood) = self.invoke(&request).await?;

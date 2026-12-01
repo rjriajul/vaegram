@@ -4,7 +4,13 @@ use crate::raw::{base, functions};
 use crate::types::OrderInfo;
 
 impl Client {
-    /// The contact and shipping details saved by an earlier order, if any.
+    /// Returns the contact and shipping details saved by an earlier order, if any.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_saved_order_info().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_saved_order_info(&self) -> Result<Option<OrderInfo>> {
         let base::payments::SavedInfo::SavedInfo(saved) = self.invoke(&functions::payments::GetSavedInfo {}).await?;
         Ok(saved.saved_info.as_ref().map(OrderInfo::parse))

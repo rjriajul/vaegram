@@ -5,6 +5,12 @@ use crate::types::LangPackDifference;
 
 impl Client {
     /// Returns the strings of a language pack that changed since `from_version`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_lang_pack_difference("android", "en", 0).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_lang_pack_difference(
         &self,
         lang_pack: impl Into<String>,

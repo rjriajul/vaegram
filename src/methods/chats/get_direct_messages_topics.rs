@@ -18,6 +18,14 @@ impl Client {
     /// Starts reading the topics of a direct messages chat.
     ///
     /// `chat_id` is the direct messages chat, not the channel it belongs to.
+    ///
+    /// Awaiting the pager collects every topic into a `Vec<DirectMessagesChatTopic>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_direct_messages_topics("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_direct_messages_topics(&self, chat_id: impl Into<PeerRef>) -> GetDirectMessagesTopics<'_> {
         GetDirectMessagesTopics {
             client: self,

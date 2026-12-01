@@ -7,6 +7,12 @@ impl Client {
     /// Sets the order of the installed sticker sets of one `sticker_type`.
     ///
     /// `sticker_set_ids` lists set ids in the new order. Fails with `Error::InvalidArgument` if it is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.reorder_installed_sticker_sets(vaegram::enums::StickerType::Regular, &[1234567890]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn reorder_installed_sticker_sets(
         &self,
         sticker_type: StickerType,

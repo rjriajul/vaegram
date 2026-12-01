@@ -27,6 +27,12 @@ impl Client {
     /// Only bots can send widgets; Telegram decides whether a widget copy is allowed.
     ///
     /// Returns the copy as a [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.copy_message("me", -1001234567890, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn copy_message(
         &self,
         chat_id: impl Into<PeerRef>,

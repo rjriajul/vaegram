@@ -1,0 +1,122 @@
+# Changelog
+
+All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+0.4.0 is in the `0.4.0-nightly.*` series until it is released. Every breaking change is collected, with its fix,
+on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
+
+## [0.4.0] - unreleased
+
+### Added
+
+- **Dialogues:** the `dialogue` module keeps a multi-step flow's state in a storage between updates, so it carries
+  on after a restart with a persistent one: `DialogueRouter`, `Dialogue`, the `MemoryStorage` and `JsonFileStorage`
+  (feature `dialogue-json`) stores, the scope and timeout settings, and the state filters `filters::state`,
+  `state_is`, `any_state` and `no_state`.
+- **Conversations:** `Client::conversation` registers a multi-step flow written as one async function, and
+  `Client::enter_conversation`/`exit_conversation` start and end it. `Conversation` awaits each next answer with
+  `wait`, `wait_for`, `wait_for_callback_query` and the other `wait_*` methods, or reads a typed value with
+  `form()`, so no step is replayed after it runs.
+- **Routers and middleware:** `Router` groups handlers into modules, nests other routers, takes outer and inner
+  middleware, and provides values that handlers receive as `Dep` arguments. `include_router` adds a router to a
+  client or another router.
+- **Commands:** the `commands::BotCommands` trait parses `/command` text into an enum, with its error and help
+  text; feature `macros` adds `#[derive(BotCommands)]`, which writes that trait from an enum and reads its
+  `#[command(rename_rule, prefix, prefixes, case_sensitive, ...)]` settings and each variant's
+  `#[command(rename, aliases, description, hide)]`.
+- **Keyboard builders:** `InlineKeyboardMarkup` and `ReplyKeyboardMarkup` gain chained `button`, `callback`, `url`,
+  `text` and `row` methods, which add to the last row or start the next one; empty rows are skipped when sent.
+- **Bot API mode (experimental):** feature `bot-api` adds `bot_api::BotApi`, a raw client for the HTTPS Bot API, and
+  `ClientBuilder::bot_api`, which sends the whole friendly `Client` through it. Updates come from `getUpdates` with
+  `run`, or from a webhook: `Client::webhook` builds a receiver that checks the secret token and drops a repeated
+  delivery, `delete_webhook` switches back, and `get_webhook_info` shows the webhook's state. Feature
+  `webhook-server` adds `bot_api::Webhook::serve`, a built-in HTTP server for it.
+- **Bot API 10.5 types:** `bot_api::raw` holds the 426 types and 194 methods of Bot API 10.5, and requests that upload
+  files go out as multipart. Telegram's errors come back as `Error::Rpc`, with `retry_after` on `FLOOD_WAIT`.
+- **Per-chat send limits:** `ChatRateLimits` caps what goes to any one chat (a message a second, and 20 a minute in a
+  group). `RateLimits::per_chat` and `no_per_chat` turn it on and off, `RateLimits::user_account` is the default a
+  user account gets, and `daily_limit` caps a category for 24 hours.
+- **Test kit:** the `test` module runs a bot without Telegram: `Client::recording` answers the common bot requests
+  itself and records what was sent, `Client::scripted` answers request by request, `TestBuilder` sets the account
+  first, and `Recorder::feed`/`push_stream` hand it updates built from `TestMessage`, `TestCallbackQuery` and
+  `TestUpdate`.
+- **New handlers:** `on_draft`, `on_new_login`, `on_service_notification`, `on_transcription` and
+  `on_unhandled_update`; the `Update` an unhandled update arrives as names its `UpdateKind`.
+- Feature `serde`: `serde::Serialize` for the friendly types users receive (`Message`, `User`, `Chat`, events, ...),
+  so they can be logged or stored as JSON.
+- `invite_users_to_bot`, `WriteAccessAllowed::inviter`, and `ChatSettings::bot_inviter`/`bot_owner` for bot invites
+  and their owners.
+- `SentGuestMessage::edit_text` and `edit_reply_markup` edit an inline bot's guest answer after it was sent.
+- 27 helpers for calls that had only the raw API: among them `set_chat_available_reactions`,
+  `get_messages_reactions`, `report_reaction`, `get_fact_check`, `toggle_peer_translations`,
+  `set_default_history_ttl`, `toggle_sponsored_messages`, `get_notify_exceptions`, `edit_close_friends`,
+  `get_emoji_groups` and `get_premium_gift_code_options`.
+- `check_search_posts_flood`, `check_sticker_set_name`, `transcribe_audio`, `get_app_config` and `get_config`,
+  `cached_message`, `Client::invoke_for_chat`, and `Client::business` (`unstable-raw`).
+- `escape_html` and `escape_markdown` at the crate root, for text that must not be read as formatting.
+- New `Error` helpers for `PEER_FLOOD`, `AUTH_KEY_DUPLICATED`, `FROZEN_METHOD_INVALID`,
+  `PRIVACY_PREMIUM_REQUIRED`, `QUOTE_TEXT_INVALID`, `EFFECT_ID_INVALID` and `EFFECT_CHAT_INVALID`, and
+  `From<RpcError> for Error`.
+- `Client::stop_with_timeout`, which stops the client and gives its running handlers until the deadline, and
+  `Client::close`, which stops the client and saves and closes its storage in place of blocking the thread.
+- Telegram API layer 234: 11 new functions, forum topics in the difference and in dialog replies, and the changed
+  literals.
+
+### Changed
+
+- **Breaking:** the friendly types and handlers follow API layer 234 rather than 233. New enum variants and struct
+  fields make exhaustive `match`es and struct literals fail until the new cases are handled; see the migration
+  guide for the list.
+- **Breaking:** `CallbackQuery::answer_ephemeral` now returns `SendEphemeralMessage` instead of `Result<...>`. A
+  button on an inline message is accepted: the request names no chat, and it refuses media, `reply_to` and
+  `message_thread_id` when awaited rather than up front.
+- **Breaking:** `RichBlock::expandable_blockquote` takes the blocks to quote (`impl IntoIterator<Item = RichBlock>`)
+  instead of one `RichText`, so the quote can hold pictures and widget blocks like Bot API 10.5 does.
+- **Breaking:** `Message::reply_sticker`, `Message::answer_sticker` and `SendSticker` take a `StickerSource`; a
+  `FileSource` still converts into it.
+- **Breaking:** `ClientEvent` gains variants, among them `HandlerPanicked`, `UpdatesDropped` and `UpdatesSkipped`, so
+  exhaustive `match`es over it need the new arms. A panicking handler is reported through `ClientEvent` instead of
+  ending update delivery.
+- Per-chat limits are on for user accounts by default: a message a second per chat, and 20 a minute in a group. A
+  `FLOOD_WAIT` or `SLOWMODE_WAIT` a call sleeps off holds that chat back and no other. Bots keep the Bot API-speed
+  category limits and no per-chat limit unless they ask for one.
+- `ReplyKeyboardMarkup::default()` now turns `resize` on, like `new([])`; build it with
+  `ReplyKeyboardMarkup::default().resize(false)` to keep the old default.
+- Closing a client now ends its handlers cleanly and waits for the connection; a handler still running at a
+  `stop_with_timeout` deadline is cancelled and reported with `Error::Timeout`.
+- Forum topics carried by differences, dialogs and message pages are cached, so a page of messages or a dialog no
+  longer resolves the same topic again.
+- The client-passed-in handler style of `0.4.0-nightly.1` was reverted: handlers are written as `|msg|` and
+  shortcuts as `msg.reply(..)`, as in 0.3.0.
+
+### Removed
+
+- The text-only `RichBlock::expandable_blockquote(text)` constructor and the `Result`-returning
+  `CallbackQuery::answer_ephemeral` are gone; use the block-based constructor and await the returned request, as
+  under Changed.
+- Nothing else was removed; the remaining changes are additions.
+
+### Fixed
+
+- Ephemeral-message callback taps are answered on the right query, and a guest query's answer can be edited after
+  it was sent.
+- Markdown written from a quote that ends in a line break keeps the last empty `>` line, so parsing and writing it
+  back no longer loses the quote.
+- Update tracking no longer loses or repeats updates, and clients close their connection and tasks cleanly.
+- Pagination stops at the end instead of looping, impossible peer ids are refused, a chat stuck busy is unfrozen,
+  and a bad `msg_id` is recovered from.
+- The Bot API client maps Telegram's errors to `Error::Rpc` and keeps `retry_after` as `FLOOD_WAIT`, and uploads a
+  file as multipart when a method takes one.
+
+### Security
+
+- The key exchange and the two-step password step refuse a DH generator that does not generate the prime-order
+  subgroup, as the MTProto spec requires.
+- `pq` must split into two distinct primes; squares and other composites are refused.
+- A file id unpacks to at most 1 KiB and may not carry bytes after its fields.
+- The Bot API webhook receiver refuses any request that does not carry the secret token, and answers as soon as the
+  update is queued so a slow handler does not cause a retry.
+
+[0.4.0]: https://github.com/rjriajul/vaegram/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rjriajul/vaegram/releases/tag/v0.3.0

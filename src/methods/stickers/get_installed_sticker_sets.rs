@@ -6,6 +6,14 @@ use crate::types::StickerSet;
 
 impl Client {
     /// Lists the sticker sets the account has installed, of one `sticker_type`.
+    ///
+    /// Returns the sets as a `Vec<StickerSet>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_installed_sticker_sets(vaegram::enums::StickerType::Regular).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_installed_sticker_sets(&self, sticker_type: StickerType) -> Result<Vec<StickerSet>> {
         let all = match sticker_type {
             StickerType::Regular => self.invoke(&functions::messages::GetAllStickers { hash: 0 }).await?,

@@ -23,6 +23,15 @@ impl Client {
     /// Basic groups have no per-user restrictions, so a basic group fails with `Error::InvalidArgument` and nothing
     /// is sent. Restrict every member there with [`Client::set_chat_permissions`], or upgrade the group to a
     /// supergroup first.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     permissions: vaegram::types::ChatPermissions,
+    /// # ) -> vaegram::Result<()> {
+    /// client.restrict_chat_member("me", 123456789, permissions).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn restrict_chat_member(
         &self,
         chat_id: impl Into<PeerRef>,

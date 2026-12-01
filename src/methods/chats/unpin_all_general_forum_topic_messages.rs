@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Unpins every pinned message in the General topic of a forum.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.unpin_all_general_forum_topic_messages("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn unpin_all_general_forum_topic_messages(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         // The Bot API unpins the General topic with a method of its own.
         #[cfg(feature = "bot-api")]

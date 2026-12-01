@@ -19,6 +19,15 @@ impl Client {
     /// Replaces the media of `message_id` and returns the edited [`Message`].
     ///
     /// The new caption and parse mode come from `media`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     media: vaegram::types::InputMedia<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_media("me", 10, media).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_media<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

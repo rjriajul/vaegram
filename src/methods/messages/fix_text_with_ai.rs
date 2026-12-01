@@ -4,6 +4,14 @@ use crate::types::Text;
 
 impl Client {
     /// Corrects spelling and grammar; [`ComposedText::diff`](crate::types::ComposedText::diff) marks each fix.
+    ///
+    /// Awaiting the request returns the corrected text as a [`ComposedText`](crate::types::ComposedText).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.fix_text_with_ai("Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn fix_text_with_ai(&self, text: impl Into<Text>) -> ComposeTextWithAi<'_> {
         ComposeTextWithAi::new(self, text.into(), true)
     }

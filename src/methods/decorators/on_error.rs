@@ -9,6 +9,12 @@ impl Client {
     /// when that isn't set either, it is printed to stderr. Registering again replaces it. A panicking handler stops
     /// the later groups too, but its panic goes to `on_event` as `ClientEvent::HandlerPanicked`, never here. An
     /// included [`Router`](crate::handlers::Router) with an `on_error` of its own keeps its handlers' errors.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_error(|error| async move { eprintln!("handler failed: {}", error.error) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_error<F, Fut>(&self, f: F)
     where
         F: Fn(HandlerError) -> Fut + Send + Sync + 'static,

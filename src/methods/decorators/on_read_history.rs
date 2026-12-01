@@ -12,6 +12,12 @@ impl Client {
     /// comment threads.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_read_history(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_read_history<F, Fut, T>(&self, filter: Filter<ReadHistoryUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(ReadHistoryUpdated) -> Fut + Send + Sync + 'static,

@@ -26,6 +26,14 @@ pub struct GetChatEventLog<'a> {
 
 impl Client {
     /// Starts reading the admin log of a channel or supergroup.
+    ///
+    /// Awaiting the pager collects every event into a `Vec<ChatEvent>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_event_log("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_event_log(&self, chat_id: impl Into<PeerRef>) -> GetChatEventLog<'_> {
         GetChatEventLog {
             client: self,

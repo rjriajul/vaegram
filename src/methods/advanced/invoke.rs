@@ -28,6 +28,12 @@ impl Client {
     ///
     /// Uses the client's `request_timeout`. The request waits on the rate limiter and follows the retry policy
     /// described at [`invoke_with_timeout`](Client::invoke_with_timeout).
+    ///
+    /// ```no_run
+    /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
+    /// let _ = client.invoke(request).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn invoke<R: RemoteCall>(&self, request: &R) -> Result<R::Return> {
         self.invoke_with_timeout(request, self.session().options().request_timeout).await
     }
@@ -38,6 +44,12 @@ impl Client {
     /// carries on. After a failure the client's retry policy decides whether the request goes out again, each try
     /// with the full `timeout`: by default FLOOD_WAITs up to a minute are slept off, five times, and the next
     /// one goes to the caller. `tokio::time::timeout` around the call bounds the whole wait.
+    ///
+    /// ```no_run
+    /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
+    /// let _ = client.invoke_with_timeout(request, std::time::Duration::from_secs(5)).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn invoke_with_timeout<R: RemoteCall>(&self, request: &R, timeout: Duration) -> Result<R::Return> {
         self.invoke_as(R::NAME, request, timeout).await
     }
@@ -59,6 +71,12 @@ impl Client {
     /// ([`RateLimits::per_chat`](crate::session::RateLimits::per_chat)), and a FLOOD_WAIT or SLOWMODE_WAIT answer
     /// holds that chat's next call back by the wait, and no other chat's. The client's own sends, edits, forwards
     /// and copies go this way.
+    ///
+    /// ```no_run
+    /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
+    /// let _ = client.invoke_for_chat(-1001234567890, request).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn invoke_for_chat<R: RemoteCall>(&self, chat_id: i64, request: &R) -> Result<R::Return> {
         self.invoke_to_chat(chat_id, false, request).await
     }
@@ -136,6 +154,12 @@ impl Client {
     /// DC takes a plain `invoke`. An unknown one fails with `Error::InvalidDc` before anything is sent. Updates in
     /// the answer aren't dispatched. Calls in flight end with `Error::Disconnected` on `stop_transmission` or
     /// `disconnect`, which close the connections they share with file transfers.
+    ///
+    /// ```no_run
+    /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
+    /// let _ = client.invoke_in_dc(2, request).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn invoke_in_dc<R: RemoteCall>(&self, dc_id: i32, request: &R) -> Result<R::Return> {
         if dc_id == self.session().dc_id() {
             return self.invoke(request).await;
@@ -192,7 +216,20 @@ impl Client {
     /// Raw requests sent through the business connection `connection_id`, as the account behind it:
     /// `client.business(id).invoke(&request)`. See [`BusinessInvoker::invoke`].
     ///
-    /// Experimental (`unstable-raw`): may change or go away in any release.
+    /// Experimental (`unstable-raw`): may change or go away in any release. Available with the `unstable-raw`
+    /// feature.
+    ///
+    /// ```no_run
+    /// # async fn f<R: vaegram::raw::RemoteCall>(
+    /// #     client: &vaegram::Client,
+    /// #     request: &R,
+    /// # ) -> vaegram::Result<()>
+    /// # where
+    /// #     R::Return: 'static,
+    /// # {
+    /// let _ = client.business("business_connection_id").invoke(request).await?;
+    /// # Ok(()) }
+    /// ```
     #[cfg(feature = "unstable-raw")]
     pub fn business(&self, connection_id: impl Into<String>) -> BusinessInvoker<'_> {
         BusinessInvoker { client: self, connection_id: connection_id.into() }

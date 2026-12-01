@@ -21,6 +21,12 @@ impl Client {
     ///
     /// Awaiting returns the [`ChatInviteLink`]. The primary link from
     /// [`export_chat_invite_link`](Client::export_chat_invite_link) stays as it is.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_chat_invite_link("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_chat_invite_link(&self, chat_id: impl Into<PeerRef>) -> CreateChatInviteLink<'_> {
         CreateChatInviteLink {
             client: self,

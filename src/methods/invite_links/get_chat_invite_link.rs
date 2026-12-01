@@ -5,6 +5,12 @@ use crate::types::{ChatInviteLink, PeerRef};
 
 impl Client {
     /// Returns one invite link of the chat with its usage details.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_invite_link("me", "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_invite_link(
         &self,
         chat_id: impl Into<PeerRef>,

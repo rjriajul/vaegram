@@ -6,6 +6,17 @@ use crate::utils::input_sticker_set;
 
 impl Client {
     /// `user_id` is the set's owner, who new files are uploaded for.
+    ///
+    /// Returns the updated `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     sticker: vaegram::types::InputSticker<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.add_sticker_to_set(123456789, "cats_by_bot", sticker).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn add_sticker_to_set(
         &self,
         user_id: impl Into<PeerRef>,

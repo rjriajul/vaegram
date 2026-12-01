@@ -18,6 +18,12 @@ impl Client {
     /// Sends an audio file to be played in the music player.
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`Message`](crate::types::Message).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_audio("me", "audio.mp3").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_audio<'a>(&'a self, chat_id: impl Into<PeerRef>, audio: impl Into<FileSource<'a>>) -> SendAudio<'a> {
         let media = InputMedia::audio(audio);
         SendAudio { client: self, chat_id: chat_id.into(), media, options: SendOptions::default(), progress: None }

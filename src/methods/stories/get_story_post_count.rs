@@ -7,6 +7,12 @@ impl Client {
     /// Returns how many more stories the chat can post now.
     ///
     /// A limit already reached comes back as a Telegram error such as `STORIES_TOO_MUCH`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_story_post_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_story_post_count(&self, chat_id: impl Into<PeerRef>) -> Result<i32> {
         let request = functions::stories::CanSendStory { peer: self.resolve_peer(chat_id).await? };
         let base::stories::CanSendStoryCount::CanSendStoryCount(count) = self.invoke(&request).await?;

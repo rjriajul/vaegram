@@ -20,6 +20,16 @@ impl Client {
     /// Takes only files already on Telegram, since an upload needs a chat to store it in. Media that needs an
     /// upload makes awaiting return `Error::InvalidArgument`. The caption in `media` is sent with it. An inline
     /// message id the Bot API layer couldn't decode is refused the same way, without sending anything.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// #     media: vaegram::types::InputMedia<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// client.edit_inline_media(inline_message_id, media).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_inline_media<'a>(
         &'a self,
         inline_message_id: InlineMessageId,

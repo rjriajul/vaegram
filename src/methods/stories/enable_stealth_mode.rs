@@ -16,6 +16,12 @@ impl Client {
     ///
     /// Premium only. The hidden periods come from the server's `stories_stealth_*_period` config. Fails with
     /// `Unexpected` if Telegram sends no stealth mode back.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.enable_stealth_mode().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn enable_stealth_mode(&self) -> EnableStealthMode<'_> {
         EnableStealthMode { client: self, past: false, future: false }
     }

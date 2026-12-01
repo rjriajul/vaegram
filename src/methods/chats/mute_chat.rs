@@ -12,6 +12,12 @@ pub struct MuteChat<'a> {
 
 impl Client {
     /// Mutes notifications from a chat, forever unless [`mute_until`](MuteChat::mute_until) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.mute_chat("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn mute_chat(&self, chat_id: impl Into<PeerRef>) -> MuteChat<'_> {
         MuteChat { client: self, chat_id: chat_id.into(), until: i32::MAX }
     }

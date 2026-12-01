@@ -8,6 +8,12 @@ use crate::utils::CHANNEL_OFFSET;
 impl Client {
     /// Marks messages as opened: voice and video notes as played, mentions as seen, and self-destructing media as
     /// viewed, which starts its timer.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.read_message_contents("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn read_message_contents(&self, chat_id: impl Into<PeerRef>, message_ids: &[i32]) -> Result<()> {
         if message_ids.is_empty() {
             return Err(Error::InvalidArgument("read_message_contents needs at least one message id"));

@@ -5,6 +5,12 @@ use crate::types::EmojiGroup;
 
 impl Client {
     /// Returns the groups of the emoji picker, each with the emoji it holds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_emoji_groups().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_emoji_groups(&self) -> Result<Vec<EmojiGroup>> {
         Ok(match self.invoke(&functions::messages::GetEmojiGroups { hash: 0 }).await? {
             base::messages::EmojiGroups::EmojiGroups(r) => r.groups.iter().map(EmojiGroup::parse).collect(),

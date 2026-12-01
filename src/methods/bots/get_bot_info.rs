@@ -16,6 +16,12 @@ impl Client {
     /// see.
     ///
     /// [`language_code`](GetBotInfo::language_code) returns the ones for a language instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_info(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_bot_info(&self, bot_id: impl Into<PeerRef>) -> GetBotInfo<'_> {
         GetBotInfo { client: self, bot_id: bot_id.into(), language_code: String::new() }
     }

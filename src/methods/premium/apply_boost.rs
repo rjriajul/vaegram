@@ -9,6 +9,12 @@ impl Client {
     /// Boosts the chat with the given boost slots and returns the account's boosts afterwards.
     ///
     /// Slot numbers are the `slot` of a [`MyBoost`]. Fails with `Error::InvalidArgument` if `slots` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.apply_boost("me", vec![10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn apply_boost(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -9,6 +9,14 @@ impl Client {
     ///
     /// Falls back to reading the message when Telegram's answer doesn't carry the poll.
     /// Fails with `Error::InvalidArgument` if the message has no poll.
+    ///
+    /// Returns the [`Poll`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_poll_results("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_poll_results(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<Poll> {
         let (chat_id, peer) = self.resolve(&chat_id.into()).await?;
         let request = functions::messages::GetPollResults { peer, msg_id: message_id, poll_hash: 0 };

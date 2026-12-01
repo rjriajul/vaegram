@@ -22,6 +22,15 @@ impl Client {
     ///
     /// Telegram caches the results for 300 seconds unless [`cache_time`](AnswerInlineQuery::cache_time) says
     /// otherwise.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     results: Vec<vaegram::types::InlineQueryResult>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.answer_inline_query(1234567890, results).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn answer_inline_query<R: Into<InlineQueryResult>>(
         &self,
         query_id: i64,

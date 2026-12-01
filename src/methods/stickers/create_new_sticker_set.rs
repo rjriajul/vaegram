@@ -18,6 +18,17 @@ pub struct CreateNewStickerSet<'a> {
 
 impl Client {
     /// Creates a sticker set owned by `user_id`. A bot's set names must end in `_by_<bot username>`.
+    ///
+    /// Awaiting the request returns the new `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     stickers: Vec<vaegram::types::InputSticker<'_>>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.create_new_sticker_set(123456789, "cats_by_bot", "Cat Club", stickers).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_new_sticker_set<'a>(
         &'a self,
         user_id: impl Into<PeerRef>,

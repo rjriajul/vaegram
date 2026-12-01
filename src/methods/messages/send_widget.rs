@@ -30,6 +30,12 @@ impl Client {
     /// they may go: in production today only private chats, and sent widgets are protected content. A refusal comes
     /// back as `Error::Rpc`, e.g. `INPUT_MEDIA_WIDGET_NOT_ALLOWED` or `INPUT_MEDIA_WIDGET_TOO_LARGE`. Awaiting the
     /// request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_widget("me", "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_widget(&self, chat_id: impl Into<PeerRef>, html: impl Into<String>) -> SendWidget<'_> {
         SendWidget {
             client: self,

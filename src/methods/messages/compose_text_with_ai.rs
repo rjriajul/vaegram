@@ -19,6 +19,14 @@ pub struct ComposeTextWithAi<'a> {
 
 impl Client {
     /// Rewrites `text`: translated, in another tone, or with emojis added.
+    ///
+    /// Awaiting the request returns the rewritten text as a [`ComposedText`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.compose_text_with_ai("Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn compose_text_with_ai(&self, text: impl Into<Text>) -> ComposeTextWithAi<'_> {
         ComposeTextWithAi::new(self, text.into(), false)
     }

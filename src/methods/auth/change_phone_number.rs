@@ -8,6 +8,12 @@ impl Client {
     ///
     /// Get `phone_code_hash` from [`send_phone_number_code`](Client::send_phone_number_code) with
     /// `PhoneNumberCodeType::Change`. Returns the updated [`User`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.change_phone_number("+15551234567", "phone_code_hash", "12345").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn change_phone_number(
         &self,
         phone_number: &str,

@@ -17,6 +17,12 @@ impl Client {
     /// The storage is saved and closed here, or as the running `run` returns, even while clones of the client live,
     /// so a new client can open the same session file. Nothing is read from or written to it after that. The final
     /// save blocks the thread it runs on, this one or the one `run` returns on, for up to 10 seconds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.disconnect();
+    /// # Ok(()) }
+    /// ```
     pub fn disconnect(&self) {
         self.stop();
         self.session().close();

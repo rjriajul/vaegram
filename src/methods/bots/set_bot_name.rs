@@ -15,6 +15,12 @@ impl Client {
     /// Sets this bot's name for every language that has none of its own.
     ///
     /// [`language_code`](SetBotName::language_code) sets it for one language instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_bot_name("My Bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_bot_name(&self, name: impl Into<String>) -> SetBotName<'_> {
         SetBotName { client: self, name: name.into(), language_code: String::new() }
     }

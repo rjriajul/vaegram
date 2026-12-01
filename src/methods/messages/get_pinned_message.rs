@@ -4,7 +4,13 @@ use crate::errors::Result;
 use crate::types::{Message, PeerRef};
 
 impl Client {
-    /// The newest pinned message, or `None` when nothing is pinned.
+    /// Returns the newest pinned message, or `None` when nothing is pinned.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_pinned_message("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_pinned_message(&self, chat_id: impl Into<PeerRef>) -> Result<Option<Message>> {
         self.search_messages(chat_id).filter(MessagesFilter::Pinned).limit(1).next().await
     }

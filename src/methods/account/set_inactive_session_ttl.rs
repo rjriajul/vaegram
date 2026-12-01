@@ -7,6 +7,12 @@ impl Client {
     /// Sets how many days an unused session lives before Telegram ends it.
     ///
     /// Read the current value from [`Client::get_active_sessions`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_inactive_session_ttl(30).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_inactive_session_ttl(&self, days: i32) -> Result<()> {
         accepted(self.invoke(&functions::account::SetAuthorizationTTL { authorization_ttl_days: days }).await?)
     }

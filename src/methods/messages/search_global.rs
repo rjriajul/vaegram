@@ -26,6 +26,14 @@ impl Client {
     /// Searches the messages of all chats for a text, newest first.
     ///
     /// Set [`filter`](SearchGlobal::filter) to look for one kind of message only.
+    ///
+    /// Awaiting the pager collects every match into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_global("news").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_global(&self, query: impl Into<String>) -> SearchGlobal<'_> {
         SearchGlobal {
             client: self,

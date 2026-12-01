@@ -5,7 +5,13 @@ use crate::raw::functions;
 use crate::types::{Message, PeerRef};
 
 impl Client {
-    /// The newest messages with a live location in the chat, up to `limit`.
+    /// Returns the newest messages with a live location in the chat, up to `limit`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_recent_locations("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_recent_locations(&self, chat_id: impl Into<PeerRef>, limit: usize) -> Result<Vec<Message>> {
         let peer = self.resolve_peer(chat_id).await?;
         let limit = wire_limit(limit);

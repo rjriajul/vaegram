@@ -16,6 +16,12 @@ pub struct InstallTheme<'a> {
 
 impl Client {
     /// Installs a theme on the account.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, theme: &vaegram::types::Theme) -> vaegram::Result<()> {
+    /// let _ = client.install_theme(theme).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn install_theme(&self, theme: &Theme) -> InstallTheme<'_> {
         InstallTheme { client: self, theme: theme.write(), dark: false, base_theme: None }
     }

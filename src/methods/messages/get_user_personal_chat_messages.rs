@@ -6,6 +6,12 @@ use crate::types::{Message, PeerRef};
 
 impl Client {
     /// Returns the last `limit` (1-20) messages of the channel the user added to their profile.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_user_personal_chat_messages(123456789, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_user_personal_chat_messages(
         &self,
         user_id: impl Into<PeerRef>,

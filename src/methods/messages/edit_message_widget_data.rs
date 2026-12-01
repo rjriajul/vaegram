@@ -11,6 +11,12 @@ pub struct EditMessageWidgetData<'a> {
 }
 impl Client {
     /// Edits data on a widget in a chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.edit_message_widget_data("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_widget_data(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> EditMessageWidgetData<'_> {
         EditMessageWidgetData { client: self, chat_id: chat_id.into(), message_id, public_data: None, chat_data: None }
     }

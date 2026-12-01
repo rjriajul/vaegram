@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Leaves a basic group, supergroup or channel.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.leave_chat("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn leave_chat(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         match self.resolve_chat(&chat_id.into()).await? {
             ChatPeer::Group(chat_id) => {

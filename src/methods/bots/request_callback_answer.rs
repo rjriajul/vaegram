@@ -18,6 +18,12 @@ impl Client {
     /// Presses an inline keyboard button as the user and waits for the bot's answer.
     ///
     /// `data` is the button's callback data. Awaiting the request returns the bot's [`CallbackAnswer`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, data: Vec<u8>) -> vaegram::Result<()> {
+    /// let _ = client.request_callback_answer("me", 10, data).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn request_callback_answer(
         &self,
         chat_id: impl Into<PeerRef>,

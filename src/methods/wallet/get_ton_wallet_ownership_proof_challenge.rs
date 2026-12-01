@@ -5,6 +5,12 @@ use crate::types::TonWalletOwnershipProofChallenge;
 
 impl Client {
     /// Returns the challenge to sign to prove ownership of a TON wallet.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_ton_wallet_ownership_proof_challenge().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_ton_wallet_ownership_proof_challenge(&self) -> Result<TonWalletOwnershipProofChallenge> {
         Ok(TonWalletOwnershipProofChallenge::parse(self.invoke(&functions::wallet::GetProofChallenge {}).await?))
     }

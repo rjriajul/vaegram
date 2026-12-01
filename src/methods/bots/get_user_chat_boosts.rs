@@ -5,7 +5,13 @@ use crate::raw::{base, functions};
 use crate::types::{ChatBoost, PeerRef};
 
 impl Client {
-    /// The boosts a user added to a chat; the bot must be an administrator there.
+    /// Returns the boosts a user added to a chat; the bot must be an administrator there.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_user_chat_boosts("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_user_chat_boosts(
         &self,
         chat_id: impl Into<PeerRef>,

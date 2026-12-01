@@ -5,6 +5,12 @@ use crate::types::ReactionsNotifySettings;
 
 impl Client {
     /// Returns which reactions to your messages and stories, and which poll votes, notify you, and how.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_reactions_notify_settings().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_reactions_notify_settings(&self) -> Result<ReactionsNotifySettings> {
         let settings = self.invoke(&functions::account::GetReactionsNotifySettings {}).await?;
         Ok(ReactionsNotifySettings::parse(settings))

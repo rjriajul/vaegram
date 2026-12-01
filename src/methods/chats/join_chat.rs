@@ -10,6 +10,12 @@ impl Client {
     ///
     /// An invite link works as `chat_id` too, as `PeerRef::Invite`. Returns the joined `Chat`. Fails with
     /// [`Error::GuardBotApprovalRequired`] when a guard bot has to approve the join first.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.join_chat("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn join_chat(&self, chat_id: impl Into<PeerRef>) -> Result<Chat> {
         let (known_id, result) = match chat_id.into() {
             PeerRef::Invite(hash) => {

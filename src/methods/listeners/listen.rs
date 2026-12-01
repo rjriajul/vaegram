@@ -28,6 +28,12 @@ impl Client {
     /// `max_concurrent_handlers` slot. Dropping the future (a `select!` or a timeout around it) removes the
     /// listener; an update it was already handed goes on to the other listeners and the handlers, unless the
     /// client's fetch options were still filling it in.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let message = client.listen::<vaegram::types::Message>().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn listen<T: Listenable>(&self) -> Listen<'_, T> {
         Listen { client: self, spec: Spec::new(self) }
     }

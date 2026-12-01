@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// An empty `message_ids` sends the whole shortcut; Telegram then gets no random ids, so a retry may send it twice.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_quick_reply_messages("me", 10, &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_quick_reply_messages(
         &self,
         chat_id: impl Into<PeerRef>,

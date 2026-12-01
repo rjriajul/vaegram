@@ -23,6 +23,12 @@ impl Client {
     ///
     /// A client in Bot API mode doesn't read the message: Telegram answers with the closed poll alone, so the message
     /// returned holds the poll and the keyboard, and no text.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.stop_poll("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn stop_poll(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> StopPoll<'_> {
         let chat_id = chat_id.into();
         StopPoll { client: self, chat_id, message_id, reply_markup: None, business_connection_id: None }

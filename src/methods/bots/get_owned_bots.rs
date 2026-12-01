@@ -5,6 +5,14 @@ use crate::types::User;
 
 impl Client {
     /// Returns the bots the account owns.
+    ///
+    /// Returns the bots as a `Vec<User>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_owned_bots().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_owned_bots(&self) -> Result<Vec<User>> {
         Ok(User::parse_all(self, self.invoke(&functions::bots::GetAdminedBots {}).await?))
     }

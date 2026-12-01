@@ -13,6 +13,15 @@ pub struct CreateInvoiceLink<'a> {
 
 impl Client {
     /// Creates a link that opens a payment form for the invoice. Awaiting the request returns the URL.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     invoice: vaegram::types::InputInvoice,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.create_invoice_link(invoice).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_invoice_link(&self, invoice: InputInvoice) -> CreateInvoiceLink<'_> {
         CreateInvoiceLink { client: self, invoice, business_connection_id: None }
     }

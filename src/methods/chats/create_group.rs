@@ -7,6 +7,12 @@ impl Client {
     /// Creates a basic group with the given users.
     ///
     /// Returns the new group and the users Telegram could not add, as a [`CreatedGroup`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_group("Cat Club", vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn create_group(
         &self,
         title: impl Into<String>,

@@ -9,6 +9,14 @@ impl Client {
     ///
     /// While `is_pending` is set, the final text arrives later: [`Transcription::wait`] waits for it, and
     /// [`on_transcription`](Client::on_transcription) handlers get every step.
+    ///
+    /// Returns the [`Transcription`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.transcribe_audio("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn transcribe_audio(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<Transcription> {
         let peer = self.resolve_peer(chat_id).await?;
         // Before the request: the final text may arrive before its reply does.

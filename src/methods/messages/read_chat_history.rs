@@ -9,6 +9,12 @@ impl Client {
     /// Marks the messages of a chat up to and including `max_id` as read.
     ///
     /// Pass `max_id = 0` to mark every message in the chat as read.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.read_chat_history("me", 0).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn read_chat_history(&self, chat_id: impl Into<PeerRef>, max_id: i32) -> Result<()> {
         let chat_id = self.peer_id(chat_id.into()).await?;
         if chat_id <= -CHANNEL_OFFSET {

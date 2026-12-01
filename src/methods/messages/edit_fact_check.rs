@@ -21,6 +21,12 @@ impl Client {
     /// Only accounts Telegram made fact-checkers may call this. The text is trimmed and parsed with the client's
     /// default parse mode unless [`html`](EditFactCheck::html), [`markdown`](EditFactCheck::markdown) or
     /// [`parse_mode`](EditFactCheck::parse_mode) is set. Returns the edited [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_fact_check("me", 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_fact_check(
         &self,
         chat_id: impl Into<PeerRef>,

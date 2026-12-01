@@ -16,6 +16,12 @@ impl Client {
     /// Changes your first name, last name or bio, and returns the updated [`User`].
     ///
     /// Only the fields you set change. Awaiting it with none set fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.update_profile().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn update_profile(&self) -> UpdateProfile<'_> {
         UpdateProfile { client: self, first_name: None, last_name: None, bio: None }
     }

@@ -27,6 +27,15 @@ impl Client {
     ///
     /// In Bot API mode (`ClientBuilder::bot_api`) the returned story holds its chat, id, dates, caption text and
     /// flags, but no media: the Bot API answers with the story's chat and id alone.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     content: vaegram::types::InputStoryContent<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.post_business_story("business_connection_id", content, 86400).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn post_business_story<'a>(
         &'a self,
         business_connection_id: impl Into<String>,

@@ -10,6 +10,12 @@ impl Client {
     /// `price.is_ton` is set, in nanotons of Toncoin. Fails with `Error::InvalidArgument` if `gift` has no name, `price`
     /// is not positive or the listed price is above `price`, and with `Error::Unexpected` if the listing is in the
     /// other currency.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, price: vaegram::types::StarAmount) -> vaegram::Result<()> {
+    /// client.send_resold_gift("gift_name", "me", price).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_resold_gift(
         &self,
         gift: &str,

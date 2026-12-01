@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Counts one view of each message, as opening them in an app does; `get_messages_views` only reads the counts.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.view_messages("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn view_messages(&self, chat_id: impl Into<PeerRef>, message_ids: &[i32]) -> Result<()> {
         if message_ids.is_empty() {
             return Err(Error::InvalidArgument("view_messages needs at least one message id"));

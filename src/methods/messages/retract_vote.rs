@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Takes back your vote in the poll of a message.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.retract_vote("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn retract_vote(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<()> {
         let request = functions::messages::SendVote {
             peer: self.resolve_peer(chat_id).await?,

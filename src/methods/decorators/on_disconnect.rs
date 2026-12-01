@@ -8,6 +8,14 @@ impl Client {
     /// Runs when the main connection is lost, `restart`ed or closed by `disconnect`, once per outage. It runs in a
     /// task of its own, so it has no order with `on_connect`; file connections don't trigger it. An `Err` goes to
     /// `on_error`. Registering again replaces it.
+    ///
+    /// Returns a [`HandlerRef`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_disconnect(|client| async move { let _ = client; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_disconnect<F, Fut, T>(&self, f: F) -> HandlerRef<'_>
     where
         F: Fn(Client) -> Fut + Send + Sync + 'static,

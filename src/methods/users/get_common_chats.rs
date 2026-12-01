@@ -7,6 +7,12 @@ use crate::utils::{get_chat_id, get_peer};
 
 impl Client {
     /// Returns up to 100 groups and channels you share with a user.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_common_chats(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_common_chats(&self, user_id: impl Into<PeerRef>) -> Result<Vec<Chat>> {
         let user_id = self.resolve_user(&user_id.into()).await?;
         let request = functions::messages::GetCommonChats { user_id, max_id: 0, limit: 100 };

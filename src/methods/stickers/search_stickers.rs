@@ -17,6 +17,14 @@ pub struct SearchStickers<'a> {
 
 impl Client {
     /// Searches stickers by a text query.
+    ///
+    /// Awaiting the pager collects every sticker into a `Vec<Sticker>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_stickers("cats").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_stickers(&self, query: impl Into<String>) -> SearchStickers<'_> {
         let request = functions::messages::SearchStickers {
             emojis: false,

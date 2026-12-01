@@ -19,6 +19,12 @@ impl Client {
     ///
     /// Awaiting the request returns the [`TranslatedText`]. Telegram keeps the text's formatting only for Premium
     /// accounts; others get the translation without entities.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.translate_text("Hello", "de").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn translate_text(&self, text: impl Into<Text>, to_language_code: impl Into<String>) -> TranslateText<'_> {
         TranslateText { client: self, to_language_code: to_language_code.into(), text: text.into(), parse_mode: None }
     }

@@ -4,6 +4,14 @@ use crate::types::PeerRef;
 
 impl Client {
     /// How many audios a user has saved to their profile.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_audios_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_audios_count(&self, chat_id: impl Into<PeerRef>) -> Result<i32> {
         self.get_user_profile_audios(chat_id).limit(1).total().await
     }

@@ -18,6 +18,14 @@ pub struct GetArchivedStickerSets<'a> {
 
 impl Client {
     /// Lists the archived sticker sets of one `sticker_type`.
+    ///
+    /// Awaiting the pager collects every set into a `Vec<StickerSet>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_archived_sticker_sets(vaegram::enums::StickerType::Regular).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_archived_sticker_sets(&self, sticker_type: StickerType) -> GetArchivedStickerSets<'_> {
         let request = functions::messages::GetArchivedStickers {
             masks: sticker_type == StickerType::Mask,

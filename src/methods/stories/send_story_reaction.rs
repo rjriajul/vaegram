@@ -16,6 +16,12 @@ impl Client {
     /// Sets the current account's reaction on a story.
     ///
     /// Awaiting the request without a [`reaction`](SendStoryReaction::reaction) removes the existing one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_story_reaction("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_story_reaction(&self, chat_id: impl Into<PeerRef>, story_id: i32) -> SendStoryReaction<'_> {
         SendStoryReaction { client: self, chat_id: chat_id.into(), story_id, reaction: None }
     }

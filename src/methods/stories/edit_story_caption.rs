@@ -16,7 +16,17 @@ pub struct EditStoryCaption<'a> {
 }
 
 impl Client {
+    /// Replaces the caption of a story you posted.
+    ///
     /// An empty caption removes it.
+    ///
+    /// Awaiting the request returns the edited `Story`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_story_caption("me", 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_story_caption(
         &self,
         chat_id: impl Into<PeerRef>,

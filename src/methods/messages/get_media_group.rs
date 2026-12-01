@@ -5,7 +5,13 @@ use crate::raw::types;
 use crate::types::{Message, PeerRef};
 
 impl Client {
-    /// The album the message belongs to, in order.
+    /// Returns the album the message belongs to, in order.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_media_group("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_media_group(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<Vec<Message>> {
         let (group, entities) = self.media_group(chat_id, message_id).await?;
         let mut group: Vec<_> = group.into_iter().map(|m| Message::parse(self, m, &entities)).collect();

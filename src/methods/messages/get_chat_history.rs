@@ -22,6 +22,14 @@ pub struct GetChatHistory<'a> {
 
 impl Client {
     /// Walks the history of `chat_id`, newest message first unless [`reverse`](GetChatHistory::reverse) is set.
+    ///
+    /// Awaiting the pager collects every message into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_history("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_history(&self, chat_id: impl Into<PeerRef>) -> GetChatHistory<'_> {
         GetChatHistory {
             client: self,

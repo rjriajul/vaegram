@@ -19,6 +19,15 @@ impl Client {
     ///
     /// [`language_code`](AddBotPreviewMedia::language_code) adds it to one language's previews instead. Returns
     /// the new [`BotPreviewMedia`]. Any other media kind fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     media: vaegram::types::InputMedia<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.add_bot_preview_media(123456789, media).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn add_bot_preview_media<'a>(
         &'a self,
         bot_id: impl Into<PeerRef>,

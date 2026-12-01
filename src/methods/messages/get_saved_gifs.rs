@@ -5,6 +5,12 @@ use crate::types::{Animation, Media};
 
 impl Client {
     /// Returns the GIFs saved to your account. Saved documents that aren't animations are left out.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_saved_gifs().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_saved_gifs(&self) -> Result<Vec<Animation>> {
         let gifs = match self.invoke(&functions::messages::GetSavedGifs { hash: 0 }).await? {
             base::messages::SavedGifs::SavedGifs(s) => s.gifs,

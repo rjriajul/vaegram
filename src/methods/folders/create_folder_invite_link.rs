@@ -16,6 +16,12 @@ impl Client {
     /// Creates an invite link that shares `chat_ids` of the folder.
     ///
     /// Awaiting it returns the [`FolderInviteLink`]. An empty `chat_ids` fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_folder_invite_link(10, vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_folder_invite_link(
         &self,
         folder_id: i32,

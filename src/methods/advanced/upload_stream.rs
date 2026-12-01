@@ -11,6 +11,12 @@ impl Client {
     /// error isn't retried, since the stream can't be rewound. After a failure or a drop, the stream's position is
     /// unspecified. [`stop_transmission`](Client::stop_transmission) doesn't interrupt a read that is waiting on a
     /// stalled stream; drop the future instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _upload = client.upload_stream(&b"data"[..], 4, "note.txt");
+    /// # Ok(()) }
+    /// ```
     pub fn upload_stream<'a>(&'a self, stream: impl AsyncRead + Send + 'a, size: u64, name: &'a str) -> UploadFile<'a> {
         UploadFile { save: self.save_stream(stream, size, name) }
     }

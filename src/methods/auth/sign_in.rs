@@ -8,6 +8,12 @@ impl Client {
     ///
     /// Saves the session and returns the signed-in user. Fails with `Error::SignUpRequired` if the number has no
     /// account yet. Call [`sign_up`](Client::sign_up) then.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.sign_in("+15551234567", "phone_code_hash", "12345").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn sign_in(&self, phone_number: &str, phone_code_hash: &str, phone_code: &str) -> Result<User> {
         let auth = self.sign_in_raw(phone_number, phone_code_hash, phone_code).await?;
         self.authorized(auth).await

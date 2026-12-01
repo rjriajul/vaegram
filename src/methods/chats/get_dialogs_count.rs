@@ -5,6 +5,12 @@ use crate::types::Dialog;
 
 impl Client {
     /// Returns how many dialogs the main list holds, or the archive if `archived` is true.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_dialogs_count(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_dialogs_count(&self, archived: bool) -> Result<i32> {
         let request = functions::messages::GetDialogs {
             exclude_pinned: false,

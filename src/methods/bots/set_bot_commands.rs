@@ -18,6 +18,15 @@ impl Client {
     ///
     /// The list covers the default scope and every language that has no list of its own, unless
     /// [`scope`](SetBotCommands::scope) or [`language_code`](SetBotCommands::language_code) narrow it.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     commands: Vec<vaegram::types::BotCommand>,
+    /// # ) -> vaegram::Result<()> {
+    /// client.set_bot_commands(commands).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_bot_commands(&self, commands: impl IntoIterator<Item = BotCommand>) -> SetBotCommands<'_> {
         SetBotCommands {
             client: self,

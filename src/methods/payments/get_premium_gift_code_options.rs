@@ -8,6 +8,14 @@ impl Client {
     ///
     /// Pass the channel the codes are bought for as `chat_id` to get the packages for giving away from it; the
     /// codes then boost the channel. `None` lists the general packages.
+    ///
+    /// Returns the packages as a `Vec<PremiumGiftCodeOption>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_premium_gift_code_options(None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_premium_gift_code_options(&self, chat_id: Option<PeerRef>) -> Result<Vec<PremiumGiftCodeOption>> {
         let boost_peer = match chat_id {
             Some(chat_id) => Some(self.resolve_peer(chat_id).await?),

@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Sets the chat theme by its emoji. An empty `emoji` removes the theme.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_theme("me", "👍").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_chat_theme(&self, chat_id: impl Into<PeerRef>, emoji: impl Into<String>) -> Result<()> {
         let emoticon = emoji.into();
         let theme = if emoticon.is_empty() {

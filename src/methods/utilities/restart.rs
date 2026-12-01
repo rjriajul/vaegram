@@ -5,6 +5,12 @@ impl Client {
     /// Reconnects the main connection now, as after a network change: waiting requests are checked and sent
     /// again, missed updates are fetched and `ClientEvent::Reconnected` fires. `run` keeps going. File
     /// connections aren't touched. After `disconnect` it fails with `Error::Disconnected`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.restart()?;
+    /// # Ok(()) }
+    /// ```
     pub fn restart(&self) -> Result<()> {
         self.session().restart()
     }

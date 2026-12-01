@@ -18,6 +18,12 @@ impl Client {
     /// [`ordered`](crate::ClientBuilder::ordered) doesn't apply to them. A panic in either part is caught and reported
     /// as [`ClientEvent::HandlerPanicked`](crate::enums::ClientEvent::HandlerPanicked) (see
     /// [`handlers`](crate::handlers)).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_raw_update(|client, update| async move { let _ = (client, update); Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_raw_update<F, Fut, T>(&self, callback: F) -> HandlerRef<'_>
     where
         F: Fn(Client, RawUpdate) -> Fut + Send + Sync + 'static,

@@ -7,6 +7,12 @@ impl Client {
     /// Signs in with the code mailed by [`send_recovery_code`](Client::send_recovery_code).
     ///
     /// Removes the cloud password, since no new one is set. Saves the session and returns the signed-in [`User`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.recover_password("recovery_code").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn recover_password(&self, recovery_code: &str) -> Result<User> {
         let request = functions::auth::RecoverPassword { code: recovery_code.into(), new_settings: None };
         let auth = self.invoke(&request).await?;

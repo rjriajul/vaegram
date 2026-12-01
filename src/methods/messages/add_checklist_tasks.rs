@@ -20,6 +20,12 @@ impl Client {
     ///
     /// Add tasks with [`task`](AddChecklistTasks::task). Awaiting with no tasks returns `Error::InvalidArgument`
     /// and sends nothing.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.add_checklist_tasks("me", 10).task(1, "Buy milk").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn add_checklist_tasks(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> AddChecklistTasks<'_> {
         AddChecklistTasks { client: self, chat_id: chat_id.into(), message_id, tasks: Vec::new(), parse_mode: None }
     }

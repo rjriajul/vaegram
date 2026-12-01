@@ -6,6 +6,12 @@ use crate::types::{Chat, Draft};
 
 impl Client {
     /// Returns every draft of the account, each with its chat. Drafts in direct messages chats are left out.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_all_drafts().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_all_drafts(&self) -> Result<Vec<Draft>> {
         let (updates, users, chats) = match self.invoke(&functions::messages::GetAllDrafts {}).await? {
             base::Updates::Updates(u) => (u.updates, u.users, u.chats),

@@ -19,6 +19,15 @@ impl Client {
     /// [`SendChecklist::business_connection_id`].
     ///
     /// Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     checklist: vaegram::types::InputChecklist,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.send_checklist("me", checklist).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_checklist(&self, chat_id: impl Into<PeerRef>, checklist: InputChecklist) -> SendChecklist<'_> {
         SendChecklist { client: self, chat_id: chat_id.into(), checklist, options: SendOptions::default() }
     }

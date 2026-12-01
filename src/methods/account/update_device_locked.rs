@@ -5,6 +5,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Sets the inactivity period, in seconds, after which push notifications stop showing message texts.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.update_device_locked(3600).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn update_device_locked(&self, period: i32) -> Result<()> {
         accepted(self.invoke(&functions::account::UpdateDeviceLocked { period }).await?)
     }

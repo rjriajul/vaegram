@@ -8,6 +8,12 @@ impl Client {
     /// Same call as [`Client::get_upgraded_gift`], which is what Bot API 10.4 named `getUniqueGift`; both take the
     /// gift's name (`PlushPepe-3`) or its `t.me/nft/<name>` link. Fails with `Error::Unexpected` if the name belongs to
     /// a regular gift.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_unique_gift("gift_name").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_unique_gift(&self, name: &str) -> Result<UniqueGift> {
         self.get_upgraded_gift(name).await
     }

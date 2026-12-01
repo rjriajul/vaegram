@@ -13,6 +13,12 @@ impl Client {
     /// [`on_message_reaction_count`](Client::on_message_reaction_count) instead.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_reactions(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_reactions<F, Fut, T>(&self, filter: Filter<ReactionsUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(ReactionsUpdated) -> Fut + Send + Sync + 'static,

@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Deletes an invite link of the chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_chat_invite_link("me", "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_chat_invite_link(
         &self,
         chat_id: impl Into<PeerRef>,

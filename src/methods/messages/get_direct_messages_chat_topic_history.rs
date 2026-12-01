@@ -16,6 +16,14 @@ impl Client {
     /// Walks the messages of one topic of the direct messages chat `chat_id`, newest first.
     ///
     /// `topic_id` is the id of the user writing to the chat.
+    ///
+    /// Awaiting the pager collects every message into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_direct_messages_chat_topic_history("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_direct_messages_chat_topic_history(
         &self,
         chat_id: impl Into<PeerRef>,

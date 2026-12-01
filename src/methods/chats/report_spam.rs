@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Reports a chat that wrote first as spam, as the "Report spam" bar of a new chat does.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.report_spam("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn report_spam(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         let request = functions::messages::ReportSpam { peer: self.resolve_peer(chat_id).await? };
         accepted(self.invoke(&request).await?)

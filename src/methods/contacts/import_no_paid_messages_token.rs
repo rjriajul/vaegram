@@ -6,6 +6,14 @@ use crate::types::{PeerRef, User};
 impl Client {
     /// Uses a token from `user_id` to message them for free. `token` is the token itself or the whole link: the
     /// `free` value of its query is taken.
+    ///
+    /// Returns the `User` the token belongs to.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.import_no_paid_messages_token(123456789, "token").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn import_no_paid_messages_token(&self, user_id: impl Into<PeerRef>, token: &str) -> Result<User> {
         let request = functions::contacts::ImportNoPaidMessagesToken {
             user_id: self.resolve_user(&user_id.into()).await?,

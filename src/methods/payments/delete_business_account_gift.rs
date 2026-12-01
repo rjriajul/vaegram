@@ -7,6 +7,12 @@ impl Client {
     /// Same call as [`Client::delete_gift`] with its `business_connection_id` set, which is the shape Bot API 10.4
     /// gave it. `owned_gift_id` is the `owned_gift_id` of an owned gift, or a unique gift's slug. Requires the
     /// `can_convert_gifts_to_stars` business bot right; Telegram refuses a gift that is limited or was refunded.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_business_account_gift("business_connection_id", "owned_gift_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_business_account_gift(
         &self,
         business_connection_id: impl Into<String>,

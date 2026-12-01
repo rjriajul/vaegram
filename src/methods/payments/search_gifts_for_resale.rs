@@ -20,6 +20,14 @@ pub struct SearchGiftsForResale<'a> {
 
 impl Client {
     /// Searches the resale market for unique gifts upgraded from the gift with this `gift_id`.
+    ///
+    /// Awaiting the pager collects every gift into a `Vec<UniqueGift>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_gifts_for_resale(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_gifts_for_resale(&self, gift_id: i64) -> SearchGiftsForResale<'_> {
         let request = functions::payments::GetResaleStarGifts {
             sort_by_price: false,

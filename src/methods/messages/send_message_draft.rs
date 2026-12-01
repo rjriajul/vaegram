@@ -68,6 +68,12 @@ impl Client {
     /// Streams a partial message to the user while it is being generated.
     ///
     /// Sending again with the same `draft_id` updates the draft. Empty text is allowed.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_message_draft("me", 1, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_message_draft(
         &self,
         chat_id: impl Into<PeerRef>,

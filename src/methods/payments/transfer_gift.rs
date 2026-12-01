@@ -18,6 +18,12 @@ impl Client {
     ///
     /// `owned_gift_id` is the `owned_gift_id` of an owned gift, or a unique gift's slug. Set
     /// [`TransferGift::pay_for_transfer`] when the gift has a transfer fee.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.transfer_gift("owned_gift_id", "me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn transfer_gift(
         &self,
         owned_gift_id: impl Into<String>,

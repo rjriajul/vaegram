@@ -13,6 +13,12 @@ pub struct DeleteTonWallet<'a> {
 
 impl Client {
     /// Detaches the account's wallet, starts a fresh one and returns the new [`TonWalletState`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.delete_ton_wallet().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_ton_wallet(&self) -> DeleteTonWallet<'_> {
         DeleteTonWallet { client: self, password: None }
     }
