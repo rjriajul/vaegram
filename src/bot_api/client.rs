@@ -1,10 +1,15 @@
+use std::convert::Infallible;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use http_body::{Frame, SizeHint};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Notify;
 
 use super::Request;
 use super::input_file::{self, Attachment};
@@ -73,7 +78,8 @@ impl BotApi {
     /// others as JSON. Telegram's errors come back as [`Error::Rpc`]; a `retry_after` becomes `420 FLOOD_WAIT_<n>`,
     /// so [`Error::flood_wait`] works as for MTProto, and a `migrate_to_chat_id` becomes
     /// [`Error::ChatMigrated`]. A JSON request may take the builder's [`timeout`](BotApiBuilder::timeout) in all; an
-    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes.
+    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes, but each piece of it
+    /// may take the timeout at most to go, and so may the answer after the last.
     pub async fn invoke<R: Request>(&self, request: &R) -> Result<R::Response> {
         let (json, uploads) = input_file::collect(request).map_err(invalid)?;
         self.call_with_files(R::NAME, json, uploads).await
@@ -111,7 +117,9 @@ impl BotApi {
             return serde_json::from_value(value).map_err(invalid);
         }
         let url = format!("{}/{method}", self.0.base);
-        read(self.0.http.post(url).multipart(form(body, uploads))).await
+        let progress = Arc::new(Notify::new());
+        let request = self.0.http.post(url).multipart(form(body, uploads, &progress));
+        watched(read(request), &progress, self.0.timeout).await
     }
 
     /// Starts downloading the file `getFile` named by `file_path`; its bytes are read as they arrive. No byte may
@@ -190,12 +198,69 @@ impl FileBody {
     }
 }
 
-/// The multipart body: an upload's bytes are moved into its part, not copied.
-fn form(json: Value, uploads: Vec<Attachment>) -> Form {
+/// The multipart body: an upload's bytes are moved into its part, not copied, and each piece of them reqwest takes
+/// to send marks `progress`.
+fn form(json: Value, uploads: Vec<Attachment>, progress: &Arc<Notify>) -> Form {
     form_fields(json, uploads).into_iter().fold(Form::new(), |form, field| match field {
         Field::Text(key, text) => form.text(key, text),
-        Field::File(key, name, data) => form.part(key, Part::bytes(data).file_name(name)),
+        Field::File(key, name, data) => {
+            let length = data.len() as u64;
+            let upload = Upload { data: data.into(), progress: progress.clone() };
+            form.part(key, Part::stream_with_length(reqwest::Body::wrap(upload), length).file_name(name))
+        }
     })
+}
+
+/// reqwest's byte buffer, named through its body so no other crate is needed for it.
+type Chunk = <reqwest::Body as http_body::Body>::Data;
+
+/// The most of an upload handed to reqwest at a time: it takes the next piece once the last is on its way.
+const PIECE: usize = 64 * 1024;
+
+/// An upload's bytes as a body reqwest takes a piece at a time, so a stalled link, which takes no more, can be told
+/// from a slow one.
+struct Upload {
+    data: Chunk,
+    progress: Arc<Notify>,
+}
+
+impl http_body::Body for Upload {
+    type Data = Chunk;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Chunk>, Infallible>>> {
+        if self.data.is_empty() {
+            return Poll::Ready(None);
+        }
+        let length = self.data.len().min(PIECE);
+        let piece = self.data.split_to(length);
+        self.progress.notify_one();
+        Poll::Ready(Some(Ok(Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.data.len() as u64)
+    }
+}
+
+/// `answer`, ended with [`Error::Timeout`] once `idle` passes with no piece of an upload taken: before the first,
+/// between two, or after the last while the answer doesn't come.
+async fn watched<T>(answer: impl Future<Output = Result<T>>, progress: &Notify, idle: Duration) -> Result<T> {
+    tokio::pin!(answer);
+    loop {
+        tokio::select! {
+            result = &mut answer => return result,
+            moved = tokio::time::timeout(idle, progress.notified()) => {
+                if moved.is_err() {
+                    return Err(Error::Timeout);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -425,6 +490,69 @@ mod tests {
         let url = slow_server(vec![&b"ab"[..], &b"cd"[..]], Duration::from_millis(500)).await;
         let mut file = api(&url, Duration::from_millis(150)).fetch("f").await.unwrap();
         let error = file.read_into(&mut Vec::new()).await.unwrap_err();
+        assert!(matches!(error, Error::Timeout), "{error:?}");
+    }
+
+    /// A server that takes one request whole and hands it on, then answers `true`, or with `answer` off keeps the
+    /// connection open without a word until the client leaves.
+    async fn receiving_server(answer: bool) -> (String, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut data, mut buf) = (Vec::new(), vec![0u8; 1 << 16]);
+            loop {
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length:"));
+                    if length.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| data.len() >= end + 4 + n) {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(data);
+            if answer {
+                let body = br#"{"ok":true,"result":true}"#;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            } else {
+                while matches!(stream.read(&mut buf).await, Ok(n) if n > 0) {}
+            }
+        });
+        (url, rx)
+    }
+
+    #[tokio::test]
+    async fn an_upload_goes_whole_in_many_pieces() {
+        let mut data = b"START".to_vec();
+        data.extend((0..300_000u32).map(|i| i as u8));
+        let (url, request) = receiving_server(true).await;
+        let uploads = vec![("file0".to_owned(), "a.bin".to_owned(), data.clone())];
+        let json = json!({ "chat_id": 1, "document": marker("file0") });
+        let sent: bool =
+            api(&url, Duration::from_secs(5)).call_with_files("sendDocument", json, uploads).await.unwrap();
+        assert!(sent);
+
+        let request = request.await.unwrap();
+        let start = request.windows(5).position(|w| w == b"START").expect("the upload isn't in the request");
+        assert_eq!(request.get(start..start + data.len()), Some(&data[..]));
+    }
+
+    #[tokio::test]
+    async fn an_upload_left_unanswered_times_out() {
+        let (url, _request) = receiving_server(false).await;
+        let uploads = vec![("file0".to_owned(), "a.txt".to_owned(), b"x".to_vec())];
+        let json = json!({ "chat_id": 1, "document": marker("file0") });
+        let api = api(&url, Duration::from_millis(150));
+        let sent =
+            tokio::time::timeout(Duration::from_secs(5), api.call_with_files::<bool>("sendDocument", json, uploads));
+        let error = sent.await.expect("the upload waited for ever").unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
     }
 

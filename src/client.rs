@@ -125,9 +125,10 @@ impl ClientBuilder {
         self
     }
 
-    /// How long one JSON Bot API request may take, 75 seconds unless set; it must be longer than any `getUpdates`
-    /// long-poll timeout. File downloads aren't bounded as a whole, but wait this long at most for each piece.
-    /// Same as [`BotApiBuilder::timeout`](crate::bot_api::BotApiBuilder::timeout).
+    /// How long one JSON Bot API request may take, 75 seconds unless set. The client's own `getUpdates` long poll
+    /// may take this long beyond the 50 seconds it asks Telegram to wait. Uploads and downloads aren't bounded as a
+    /// whole, but each piece, and an upload's answer, may take this long at most. Same as
+    /// [`BotApiBuilder::timeout`](crate::bot_api::BotApiBuilder::timeout).
     #[cfg(feature = "bot-api")]
     pub fn bot_api_timeout(mut self, timeout: Duration) -> Self {
         self.bot_api_timeout = Some(timeout);
