@@ -343,12 +343,7 @@ fn generate(input: &DeriveInput, attrs: &EnumAttrs, commands: &[Command]) -> Tok
                     [#(::std::borrow::Cow::Borrowed(#aliases)),*];
             });
             quote! {
-                #krate::commands::CommandDescription {
-                    prefix: ::std::borrow::Cow::Borrowed(#prefix),
-                    command: ::std::borrow::Cow::Borrowed(#name),
-                    aliases: ::std::borrow::Cow::Borrowed(&#alias_static),
-                    description: ::std::borrow::Cow::Borrowed(#description),
-                }
+                #krate::commands::CommandDescription::with_aliases(#prefix, #name, &#alias_static, #description)
             }
         })
         .collect();
@@ -459,6 +454,9 @@ mod tests {
         refuses(r#"#[command(rename_rule = "kebab-case")] enum Cmd { Go }"#, "can't contain `-`");
         refuses(r#"#[command(prefix = "")] enum Cmd { Go }"#, "prefix can't be empty");
         refuses("#[command(prefixes = [])] enum Cmd { Go }", "at least one prefix");
+        refuses(r#"#[command(prefixes = ["/", "!", "/"])] enum Cmd { Go }"#, "the prefix `/` is given twice");
+        refuses(r#"#[command(prefix = "! ")] enum Cmd { Go }"#, "can't contain whitespace");
+        refuses(r#"#[command(prefixes = ["/", "a\tb"])] enum Cmd { Go }"#, "can't contain whitespace");
         refuses(r#"#[command(hide_menu, colour = "red")] enum Cmd { Go }"#, "unknown enum setting");
         refuses("#[command(hide_menu)] enum Cmd { #[command(hidden)] Go }", "unknown command setting");
         refuses("#[command(hide_menu)] enum Cmd { #[command(rest)] Go(String) }", "goes on the last field");

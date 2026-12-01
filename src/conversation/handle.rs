@@ -38,9 +38,12 @@ use crate::types::{CallbackQuery, Message};
 /// leaves conversations alone; [`Client::exit_conversation`] ends one.
 ///
 /// The conversation ends when the function returns, fails or panics, when a wait times out, when
-/// [`Client::exit_conversation`] ends it, or when the client stops. Updates it took and never read then go on to
-/// the handlers, never to another conversation. It lives in memory only: a restart ends it. For a flow that must
-/// outlive restarts, keep its state in a [`DialogueRouter`](crate::dialogue::DialogueRouter) storage instead.
+/// [`Client::exit_conversation`] ends it, or when the client's `run` ends, by [`Client::stop`] or by being dropped.
+/// Updates it took and never read then go on to the handlers, never to another conversation. Until it ends, its task
+/// holds the client, as a running handler does: one entered while no `run` takes updates waits for its timeout,
+/// for ever with `no_timeout`, and keeps the client alive meanwhile, even once every other clone is dropped. It
+/// lives in memory only: a restart ends it. For a flow that must outlive restarts, keep its state in a
+/// [`DialogueRouter`](crate::dialogue::DialogueRouter) storage instead.
 pub struct Conversation {
     client: Client,
     name: Arc<str>,
@@ -136,7 +139,7 @@ impl Conversation {
     /// it. The conversation's next waits don't take it again.
     pub fn skip<T: ConversationUpdate>(&self, update: T) {
         self.shared.skip(Item::uid(&update));
-        T::book(&self.client.0.handlers.listeners).hand_back(update);
+        <T as Listened>::book(&self.client.0.handlers.listeners).hand_back(update);
     }
 
     /// Ends the conversation without reporting an error: `return conversation.halt();` in the function, or
@@ -147,7 +150,8 @@ impl Conversation {
     }
 
     /// Waits for the first update `wanted` takes. Every other update the listeners took goes to `otherwise`
-    /// when it is of a wanted kind and `otherwise` is set, else on to the handlers.
+    /// when it is of a wanted kind and `otherwise` is set, else on to the handlers. The deadline bounds `otherwise`
+    /// too: meanwhile the conversation takes every update of its key.
     pub(crate) async fn next(
         &mut self,
         wanted: Wanted,
@@ -164,15 +168,10 @@ impl Conversation {
         let shared = Arc::clone(&self.shared);
         let _armed = shared.arm(&wanted, otherwise.is_some());
         loop {
-            let next = self.inbox.0.recv();
-            let answer = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, next).await.map_err(|_| Error::ListenerTimeout)?,
-                None => next.await,
-            };
-            let answer = answer.ok_or(Error::ListenerStopped)?;
+            let answer = within(deadline, self.inbox.0.recv()).await?.ok_or(Error::ListenerStopped)?;
             match (passes(&wanted, &answer), otherwise.as_mut()) {
-                (Some(true), _) => return Ok(prepare(answer).await),
-                (Some(false), Some(otherwise)) => otherwise(answer).await?,
+                (Some(true), _) => return Ok(self.prepare(answer).await),
+                (Some(false), Some(otherwise)) => within(deadline, otherwise(answer)).await??,
                 _ => self.skip_answer(answer),
             }
         }
@@ -183,6 +182,24 @@ impl Conversation {
             Answer::Message(message) => self.skip(message),
             Answer::CallbackQuery(query) => self.skip(query),
         }
+    }
+
+    /// Fills in what the client's fetch options ask for, as for a handler. The answer is held meanwhile, so a wait
+    /// dropped during the fetch, as by `select!` or `timeout`, hands it on to the handlers instead of losing it.
+    async fn prepare(&self, answer: Answer) -> Answer {
+        let mut held = Held { client: &self.client, shared: &self.shared, answer: Some(answer) };
+        if let Some(Answer::Message(message)) = &mut held.answer {
+            self.client.prefetch(std::slice::from_mut(message)).await;
+        }
+        held.take()
+    }
+}
+
+/// `future`'s output if it comes by `deadline`, else `Error::ListenerTimeout`; no deadline waits for it.
+async fn within<F: Future>(deadline: Option<Instant>, future: F) -> Result<F::Output> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.map_err(|_| Error::ListenerTimeout),
+        None => Ok(future.await),
     }
 }
 
@@ -197,32 +214,79 @@ fn passes(wanted: &Wanted, answer: &Answer) -> Option<bool> {
     }
 }
 
-/// Fills in what the client's fetch options ask for, as for a handler.
-async fn prepare(answer: Answer) -> Answer {
+/// An answer a wait took and is about to return. Dropped while it still holds the answer, it hands the answer to
+/// the handlers as one taken and never read.
+struct Held<'a> {
+    client: &'a Client,
+    shared: &'a Shared,
+    answer: Option<Answer>,
+}
+
+impl Held<'_> {
+    fn take(mut self) -> Answer {
+        self.answer.take().expect("an answer is held until it is taken")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(answer) = self.answer.take() {
+            unread(self.client, self.shared, answer);
+        }
+    }
+}
+
+/// Hands `answer`, which a conversation took and will never read, to the handlers. Marked first, so no conversation
+/// takes it, not even one entered meanwhile under the same key.
+fn unread(client: &Client, shared: &Shared, answer: Answer) {
+    let listeners = &client.0.handlers.listeners;
     match answer {
-        Answer::Message(message) => Answer::Message(message.prepare().await),
-        Answer::CallbackQuery(query) => Answer::CallbackQuery(query.prepare().await),
+        Answer::Message(message) => {
+            shared.drain(Item::uid(&message));
+            listeners.messages.hand_back(message);
+        }
+        Answer::CallbackQuery(query) => {
+            shared.drain(Item::uid(&query));
+            listeners.callbacks.hand_back(query);
+        }
     }
 }
 
 impl Drop for Conversation {
     fn drop(&mut self) {
         self.feeds.remove(&self.client);
-        // Taken but never read: the handlers get them, oldest first. Marked first, so no conversation takes them,
-        // not even one entered meanwhile under the same key.
-        let listeners = &self.client.0.handlers.listeners;
+        // Taken but never read: the handlers get them, oldest first.
         self.inbox.0.close();
         while let Ok(answer) = self.inbox.0.try_recv() {
-            match answer {
-                Answer::Message(message) => {
-                    self.shared.drain(Item::uid(&message));
-                    listeners.messages.hand_back(message);
-                }
-                Answer::CallbackQuery(query) => {
-                    self.shared.drain(Item::uid(&query));
-                    listeners.callbacks.hand_back(query);
-                }
-            }
+            unread(&self.client, &self.shared, answer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::Me;
+    use crate::dispatcher::listeners::Offer;
+    use crate::dispatcher::listeners::tests::message;
+    use crate::session::Session;
+
+    #[tokio::test]
+    async fn a_wait_dropped_while_its_answer_is_fetched_hands_the_answer_on() {
+        // A session that never answers: the fetch of the message the answer replies to never ends.
+        let (session, _sent) = Session::answering(Vec::new());
+        let mut client = Client::with_session(session);
+        Arc::get_mut(&mut client.0).unwrap().fetch.replies = true;
+        let key = Key { chat: Some(-5), user: Some(7), topic: None };
+        let mut conversation = Conversation::open(&client, Arc::from("ask"), key, &Options::default()).unwrap();
+        let mut answer = message(&client, 2, -5, Some(7), false);
+        answer.reply_to_message_id = Some(1);
+        let listeners = &client.0.handlers.listeners;
+        assert!(matches!(listeners.messages.offer(answer, &Me::default()), Offer::Claimed));
+
+        let waited = tokio::time::timeout(Duration::from_millis(50), conversation.wait().into_future()).await;
+        assert!(waited.is_err(), "the fetch can't end, so neither can the wait");
+        let returned = listeners.messages.take_returned();
+        assert!(matches!(returned.as_slice(), [back] if back.item.id == 2), "the answer was lost");
     }
 }

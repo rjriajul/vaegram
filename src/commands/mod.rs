@@ -296,7 +296,9 @@ where
 }
 
 /// Parses everything after the command, `rest`, without trailing whitespace, as the command's one field. No text
-/// at all is [`CommandParseError::TooFewArguments`], so a required `String` field is never silently empty.
+/// at all is [`CommandParseError::TooFewArguments`], so a required `String` field is never silently empty. Text
+/// that doesn't parse while its first word does has words too many: `42 spam` for an `i64` is
+/// [`CommandParseError::TooManyArguments`], not [`CommandParseError::InvalidArgument`].
 pub fn parse_rest<T>(rest: &str, field: &'static str) -> Result<T, CommandParseError>
 where
     T: FromStr,
@@ -306,7 +308,7 @@ where
     if rest.is_empty() {
         return Err(CommandParseError::TooFewArguments { expected: 1, found: 0 });
     }
-    parse_arg(rest, 0, field)
+    parse_whole(rest, field)
 }
 
 /// Like [`parse_rest`], for an optional field: nothing after the command is `None`.
@@ -316,14 +318,38 @@ where
     T::Err: StdError + Send + Sync + 'static,
 {
     let rest = rest.trim();
-    parse_opt_arg(Some(rest).filter(|rest| !rest.is_empty()), 0, field)
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    parse_whole(rest, field).map(Some)
+}
+
+/// Parses `rest`, trimmed and not empty, as one field, for [`parse_rest`] and [`parse_opt_rest`].
+fn parse_whole<T>(rest: &str, field: &'static str) -> Result<T, CommandParseError>
+where
+    T: FromStr,
+    T::Err: StdError + Send + Sync + 'static,
+{
+    let error = match parse_arg(rest, 0, field) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    // Asked only once the whole text failed, so a field that reads all of it costs one parse.
+    let mut words = rest.split_whitespace();
+    let first_parses = words.next().is_some_and(|first| first.len() < rest.len() && first.parse::<T>().is_ok());
+    if first_parses {
+        return Err(CommandParseError::TooManyArguments { expected: 1, found: 1 + words.count() });
+    }
+    Err(error)
 }
 
 /// One command's line in the help text.
 ///
-/// The strings are static when built with [`new`](Self::new), as the derive does, and owned when built with
-/// [`owned`](Self::owned), for a help text whose commands are known only at run time.
+/// The strings are static when built with [`new`](Self::new) or [`with_aliases`](Self::with_aliases), as the derive
+/// does, and owned when built with [`owned`](Self::owned), for a help text whose commands are known only at run time.
+/// Build it with these constructors: it may gain fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandDescription {
     /// Prefix shown before the name, such as `/`.
     pub prefix: Cow<'static, str>,
@@ -343,6 +369,32 @@ impl CommandDescription {
             prefix: Cow::Borrowed(prefix),
             command: Cow::Borrowed(command),
             aliases: Cow::Owned(Vec::new()),
+            description: Cow::Borrowed(description),
+        }
+    }
+
+    /// A command with aliases, from static text, for a `static` list:
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    ///
+    /// use vaegram::commands::CommandDescription;
+    ///
+    /// static BAN_ALIASES: [Cow<'static, str>; 1] = [Cow::Borrowed("b")];
+    /// static BAN: CommandDescription = CommandDescription::with_aliases("/", "ban", &BAN_ALIASES, "Ban a user");
+    ///
+    /// assert_eq!(BAN.to_string(), "/ban, /b - Ban a user");
+    /// ```
+    pub const fn with_aliases(
+        prefix: &'static str,
+        command: &'static str,
+        aliases: &'static [Cow<'static, str>],
+        description: &'static str,
+    ) -> Self {
+        CommandDescription {
+            prefix: Cow::Borrowed(prefix),
+            command: Cow::Borrowed(command),
+            aliases: Cow::Borrowed(aliases),
             description: Cow::Borrowed(description),
         }
     }
@@ -380,7 +432,9 @@ impl fmt::Display for CommandDescription {
 }
 
 /// The help text of a [`BotCommands`](trait@BotCommands) set: an optional header, then one line per shown command.
+/// Build it with [`new`](Self::new) or [`owned`](Self::owned): it may gain fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandDescriptions {
     /// Text before the command list.
     pub header: Option<Cow<'static, str>>,
@@ -449,12 +503,7 @@ mod tests {
 
     static SHOWN: [CommandDescription; 3] = [
         CommandDescription::new("/", "start", "Start the bot"),
-        CommandDescription {
-            prefix: Cow::Borrowed("/"),
-            command: Cow::Borrowed("ban"),
-            aliases: Cow::Borrowed(&BAN_ALIASES),
-            description: Cow::Borrowed("Ban a user"),
-        },
+        CommandDescription::with_aliases("/", "ban", &BAN_ALIASES, "Ban a user"),
         CommandDescription::new("/", "help", "Show this help"),
     ];
 
@@ -549,6 +598,18 @@ mod tests {
         assert!(err.to_string().starts_with("invalid minutes: "));
         let err: crate::Error = err.into();
         assert!(err.downcast_ref::<CommandParseError>().is_some());
+    }
+
+    #[test]
+    fn one_field_followed_by_more_words_has_too_many() {
+        use CommandParseError::{InvalidArgument, TooManyArguments};
+        assert!(matches!(parse_rest::<i64>("42 spam", "user_id"), Err(TooManyArguments { expected: 1, found: 2 })));
+        assert!(matches!(parse_opt_rest::<u8>(" 5 6  7 ", "n"), Err(TooManyArguments { expected: 1, found: 3 })));
+        // The first word doesn't parse either, so it is the one at fault.
+        let err = parse_rest::<i64>("spam 42", "user_id").unwrap_err();
+        assert!(matches!(err, InvalidArgument { index: 0, field: "user_id", .. }), "{err}");
+        assert!(matches!(parse_rest::<i64>("x", "user_id"), Err(InvalidArgument { .. })));
+        assert_eq!(parse_rest::<String>("a  b", "text").unwrap(), "a  b");
     }
 
     #[test]

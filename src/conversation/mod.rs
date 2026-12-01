@@ -50,9 +50,10 @@
 //! [`ignore_commands`](ConversationRef::ignore_commands)) or the wait's filter excludes it. One conversation runs
 //! per user in each chat by default ([`Scope`]); a second
 //! [`enter_conversation`](crate::Client::enter_conversation) there fails with [`ConversationError::Busy`] until the
-//! first ends, unless both are [`parallel`](ConversationRef::parallel). Under the topic scopes, start it from a
-//! message, and pin each wait for presses to its keyboard with [`message_id`](Wait::message_id): a press doesn't
-//! say its topic. Updates through a business connection never reach a conversation.
+//! first ends, unless both are [`parallel`](ConversationRef::parallel), and so does one for the whole chat while a
+//! member's runs, or the other way round. Under the topic scopes, start it from a message, and pin each wait for
+//! presses to its keyboard with [`message_id`](Wait::message_id): a press doesn't say its topic. Updates through a
+//! business connection never reach a conversation.
 //!
 //! # Conversations, `ask` and dialogues
 //!

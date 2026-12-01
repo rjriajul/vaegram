@@ -39,6 +39,8 @@ pub(crate) struct Tasks {
     running: JoinSet<()>,
     // Handlers `abandon` cancelled, each as the timeout it reports.
     abandoned: Arc<Mutex<Vec<HandlerError>>>,
+    // Tasks waiting in `without_slot` on another handler, with their slot handed back: not waiting for a slot.
+    parked: Arc<AtomicUsize>,
     /// The update `dispatch` is routing, for the unhandled-update handlers, while it routes it; a walk that goes on
     /// in the update's task takes it.
     pub(crate) fallback: Option<Fallback>,
@@ -54,6 +56,7 @@ impl Tasks {
             events: Arc::default(),
             running: JoinSet::new(),
             abandoned: Arc::default(),
+            parked: Arc::default(),
             fallback: None,
         }
     }
@@ -99,12 +102,14 @@ impl Tasks {
     }
 
     /// Whether so many handlers wait for a slot that no more updates should be taken until one ends. A task waiting
-    /// behind its own chat's waits for that chat, not for a slot, so it doesn't count.
+    /// behind its own chat's waits for that chat, not for a slot, and one waiting in `without_slot` waits on another
+    /// handler, so neither counts.
     pub(crate) fn full(&mut self) -> bool {
         let Some(limit) = self.limit else { return false };
         while self.running.try_join_next().is_some() {}
         let queued = self.lanes.as_ref().map_or(0, |lanes| lanes.queued.load(Ordering::Relaxed));
-        self.running.len().saturating_sub(queued) >= limit
+        let parked = self.parked.load(Ordering::Relaxed);
+        self.running.len().saturating_sub(queued + parked) >= limit
     }
 
     /// Returns once a started handler task ends.
@@ -153,7 +158,7 @@ impl Tasks {
             }
             None => None,
         };
-        let permits = self.permits.clone();
+        let (permits, parked) = (self.permits.clone(), self.parked.clone());
         let chat_id = item.chat_id();
         let (message_id, user_id, query_id) = (item.message_id(), item.user_id(), item.query_id());
         let failed = move |error| HandlerError { kind, chat_id, message_id, user_id, query_id, error };
@@ -167,7 +172,7 @@ impl Tasks {
                 }
                 None => None,
             };
-            let slot = Slot::new(permits.clone(), permit(permits).await);
+            let slot = Slot::new(permits.clone(), permit(permits).await, parked);
             let error = SLOT.scope(slot.clone(), handle(item, callbacks)).await?;
             Some((failed(error), (slot.take(), done)))
         });
@@ -219,11 +224,13 @@ struct SlotInner {
     /// Where a slot handed back is taken again; `None` without a cap.
     permits: Option<Arc<Semaphore>>,
     held: Mutex<Option<OwnedSemaphorePermit>>,
+    /// `Tasks::parked`, counting this task while it waits without its slot.
+    parked: Arc<AtomicUsize>,
 }
 
 impl Slot {
-    fn new(permits: Option<Arc<Semaphore>>, held: Option<OwnedSemaphorePermit>) -> Self {
-        Slot(Arc::new(SlotInner { permits, held: Mutex::new(held) }))
+    fn new(permits: Option<Arc<Semaphore>>, held: Option<OwnedSemaphorePermit>, parked: Arc<AtomicUsize>) -> Self {
+        Slot(Arc::new(SlotInner { permits, held: Mutex::new(held), parked }))
     }
 
     fn take(&self) -> Option<OwnedSemaphorePermit> {
@@ -235,6 +242,22 @@ impl Slot {
     }
 }
 
+/// A task counted in `Tasks::parked` until dropped, so a task cancelled while it waits is uncounted too.
+struct Parked(Arc<AtomicUsize>);
+
+impl Parked {
+    fn new(parked: &Arc<AtomicUsize>) -> Self {
+        parked.fetch_add(1, Ordering::Relaxed);
+        Parked(parked.clone())
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Awaits `future` with this handler task's slot of `max_concurrent_handlers` handed back, then waits for a slot
 /// again: for a handler that waits on another handler, such as for its conversation's turn, so the wait holds up no
 /// other chat. Outside a handler task, or without the cap, it just awaits `future`.
@@ -242,7 +265,10 @@ pub(crate) async fn without_slot<F: Future>(future: F) -> F::Output {
     let Ok(slot) = SLOT.try_with(Slot::clone) else { return future.await };
     let Some(held) = slot.take() else { return future.await };
     drop(held);
-    let output = future.await;
+    let output = {
+        let _parked = Parked::new(&slot.0.parked);
+        future.await
+    };
     slot.put(permit(slot.0.permits.clone()).await);
     output
 }
@@ -524,6 +550,35 @@ mod tests {
         release.send(()).unwrap();
         let last = tokio::time::timeout(second, got.recv()).await;
         assert_eq!(last.expect("the parked handler never got a slot back"), Some("parked"));
+    }
+
+    #[tokio::test]
+    async fn handlers_waiting_without_their_slot_never_fill_the_waiting_room() {
+        use crate::dispatcher::listeners::tests::query;
+        use crate::types::CallbackQuery;
+
+        let client = Client::offline();
+        let mut tasks = Tasks::new(false, Some(Arc::new(Semaphore::new(1))));
+        let (parked, mut got) = tokio::sync::mpsc::unbounded_channel();
+        // Each takes the only slot, then waits on another handler for good without it, as dialogue steps wait
+        // behind a slow one.
+        let waits: Callback<CallbackQuery> = Arc::new(move |_: CallbackQuery| -> BoxFuture {
+            let parked = parked.clone();
+            Box::pin(async move {
+                let _ = parked.send(());
+                without_slot(std::future::pending::<()>()).await;
+                Ok(())
+            })
+        });
+        let count = 1 + MAX_WAITING_HANDLERS;
+        for _ in 0..count {
+            tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![waits.clone()]);
+        }
+        for _ in 0..count {
+            let ran = tokio::time::timeout(Duration::from_secs(5), got.recv()).await;
+            assert_eq!(ran.expect("a handler never got the slot"), Some(()));
+        }
+        assert!(!tasks.full(), "handlers waiting on another handler stopped intake for every chat");
     }
 
     #[tokio::test]

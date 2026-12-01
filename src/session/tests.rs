@@ -5,10 +5,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    Affected, Answer, Arc, Call, ClientEvent, Connection, DEAD_AFTER, Identifiable, Incoming, MAX_CONTAINER_MSGS,
-    Observer, Options, PING_EVERY, PROBE_AFTER, PROBE_DEAD_AFTER, RPC_RESULT, Request, Runner, Salt, Serializable,
-    Session, UpdatesRx, base, constructor_id, functions, gzip_packed, internals, jitter, mpsc, msg_container, mtproto,
-    oneshot, outbox, skips_backoff, types,
+    Affected, Answer, Arc, BAD_CLOSE_WINDOW, BadCloses, Call, ClientEvent, Connection, DEAD_AFTER, Identifiable,
+    Incoming, MAX_CONTAINER_MSGS, MAX_RECONNECT_DELAY, Observer, Options, PING_EVERY, PROBE_AFTER, PROBE_DEAD_AFTER,
+    RECONNECT_DELAY, RPC_RESULT, Request, Runner, Salt, Serializable, Session, UpdatesRx, base, constructor_id,
+    functions, gzip_packed, internals, jitter, mpsc, msg_container, mtproto, oneshot, outbox, skips_backoff, types,
 };
 use crate::errors::{Error, RpcError};
 use crate::session::internals::data_center::Dc;
@@ -988,6 +988,55 @@ fn only_a_renewal_or_restart_skips_the_first_backoff() {
     assert!(!skips_backoff(true, true, 2), "a failed first attempt must back off");
 }
 
+#[test]
+fn bad_packet_closes_in_a_row_back_off_longer_each_time() {
+    let mut closes = BadCloses::default();
+    let mut now = tokio::time::Instant::now();
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        closes.record(now);
+        delays.push(closes.take_first_delay().as_millis());
+        now += MAX_RECONNECT_DELAY;
+    }
+    assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+    // A reconnect for anything else, even right after a bad close's, starts at the first step.
+    closes.record(now);
+    assert_eq!(closes.take_first_delay(), MAX_RECONNECT_DELAY);
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+    // Long after the last bad close, the next one starts over at the first step.
+    now += BAD_CLOSE_WINDOW;
+    closes.record(now);
+    assert_eq!(closes.take_first_delay(), RECONNECT_DELAY);
+}
+
+#[tokio::test]
+async fn a_packet_sealed_with_another_key_counts_as_a_bad_close() {
+    let (mut r, _frames, _updates) = runner().await;
+    let packet =
+        super::replay::seal(&[8; 256], &r.auth_key_id, &r.session_id, (internals::now() << 32) | 1, 0, &ping(1));
+    assert!(matches!(r.handle_packet(packet).await, Err(Error::Disconnected)));
+    assert_eq!(r.bad_closes.count, 1);
+}
+
+// Real time: a paused clock would jump past the connect timeout while the dial is in flight.
+#[tokio::test]
+async fn a_second_bad_close_in_a_row_waits_at_least_the_first_step_before_dialing() {
+    let (mut r, _frames, _updates, listener) = listening(Salt::default()).await;
+    for _ in 0..2 {
+        assert!(matches!(r.handle_packet(vec![0; 64]).await, Err(Error::Disconnected)));
+    }
+    let (_sender, requests) = mpsc::unbounded_channel();
+    let start = tokio::time::Instant::now();
+    let dialed = async {
+        let _ = listener.accept().await.unwrap();
+        start.elapsed()
+    };
+    let both = async { tokio::join!(r.reconnect(&requests, false, false), dialed) };
+    let ((), waited) = tokio::time::timeout(Duration::from_secs(5), both).await.expect("it never dialed again");
+    assert!(waited >= RECONNECT_DELAY, "dialed again after {waited:?}");
+}
+
 #[tokio::test]
 async fn a_request_racing_close_is_reported_to_the_observer() {
     let (mut r, _frames, _updates) = runner().await;
@@ -1026,6 +1075,56 @@ async fn a_panicking_listener_does_not_escape_the_packet_check() {
     let _rx = request(&mut r, ping(1));
     r.flush().await.unwrap();
     assert_eq!(recv(&mut frames, &r).await.2, ping(1));
+}
+
+#[tokio::test]
+async fn short_frames_do_not_keep_a_silent_connection_alive() {
+    let (mut r, mut frames, _updates) = runner().await;
+    let _rx = request(&mut r, ping(1));
+    r.flush().await.unwrap();
+    let _ = recv(&mut frames, &r).await;
+    tokio::time::pause();
+    let (step, mut silent, mut probed) = (PROBE_AFTER / 2, Duration::ZERO, false);
+    loop {
+        tokio::time::advance(step).await;
+        silent += step;
+        // An injected empty frame (a 1-byte abridged one) between every two ticks.
+        r.handle_packet(Vec::new()).await.unwrap();
+        match r.tick().await {
+            Ok(()) => probed |= r.probed,
+            Err(Error::Disconnected) => break,
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(silent <= PROBE_DEAD_AFTER, "the short frames kept a silent connection alive");
+    }
+    assert!(probed, "the silence was never probed");
+}
+
+#[tokio::test]
+async fn a_key_no_exchange_gives_is_refused_before_dialing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dc = Dc { id: 2, addr: listener.local_addr().unwrap(), test: false, media: false };
+    let options = Options::default();
+    for key in [[0; 256], crate::storage::session_string::NO_AUTH_KEY] {
+        let got = Session::connect(dc, Some((key, Salt::default())), &options, Arc::default(), None).await;
+        assert!(matches!(got, Err(Error::InvalidSession(_))), "{:?}", got.err());
+        // A file connection, with a key from the home session or the pool, too.
+        let known = Known { key, salt: Salt::default(), made: None };
+        let got = Session::connect_transfer(dc, Some(known), None, &options, Arc::default(), None, 1).await;
+        assert!(matches!(got, Err(Error::InvalidSession(_))), "{:?}", got.err());
+    }
+    let dialed = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(dialed.is_err(), "it dialed with a key everyone knows");
+}
+
+#[tokio::test]
+async fn a_frame_too_short_to_be_encrypted_is_dropped_without_closing() {
+    let (mut r, _frames, _updates) = runner().await;
+    let events = r.events.record();
+    // A 4-byte frame that isn't a negative error code reaches the session as a packet.
+    r.handle_packet(0i32.to_le_bytes().to_vec()).await.unwrap();
+    let short = "shorter than an encrypted message's header";
+    assert!(matches!(events.try_recv(), Ok(ClientEvent::PacketDropped { reason }) if reason == short));
 }
 
 // One frame from a raw server socket: the u32 length the transport puts in front, then the sealed packet.
@@ -1078,10 +1177,9 @@ async fn a_packet_that_fails_decryption_reconnects_and_the_pending_request_compl
     .await
     .expect("the request never went out");
 
-    // A frame the client can't decrypt. The first four bytes stay non-negative, or the transport would take the
-    // frame for the server refusing the connection: it drops the packet and closes the connection.
-    server.write_u32_le(8).await.unwrap();
-    server.write_all(&[0; 8]).await.unwrap();
+    // A frame the client can't decrypt, long enough to carry a header: it drops the packet and closes the connection.
+    server.write_u32_le(64).await.unwrap();
+    server.write_all(&[0; 64]).await.unwrap();
 
     // The client re-dials, asks what the server got of the pending request, and resends it when told nothing.
     let (mut again, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
@@ -1729,7 +1827,7 @@ async fn leased_connections_start_with_the_salt_the_slot_learned() {
     let (listener, dc, options) = transfer_dc().await;
     let (requests, _open) = mpsc::unbounded_channel();
     let learned = Arc::new(Learned { salt: 77.into(), time_offset: 0.into(), seen_offset: 0.into() });
-    let live = Session { learned, ..Session::local(requests) };
+    let live = Session { learned, auth_key: [7; 256], ..Session::local(requests) };
     let pool = TransferPool::default();
     pool.insert(dc, &live);
     // Learned after the slot stored 77: the live connection's current salt wins.
@@ -1821,8 +1919,8 @@ async fn leased_connections_are_numbered_apart() {
     let (_listener, dc, mut options) = transfer_dc().await;
     let seen = observe_context(&mut options);
     let pool = TransferPool::default();
-    // Its request channel is closed, so the slot keeps only its key.
-    pool.insert(dc, &Session::offline());
+    // Its request channel is closed, so the slot keeps only its key (a real one: the placeholder never dials).
+    pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
     let lease = pool.lease(dc, 2, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await.unwrap();
     for session in &lease.sessions {
         let e = session.invoke_with_timeout(&functions::Ping { ping_id: 1 }, Duration::from_millis(1)).await;

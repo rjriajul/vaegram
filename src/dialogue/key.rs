@@ -55,15 +55,10 @@ impl Scope {
     }
 }
 
-/// Who sent `message`: its user, else the chat it was sent on behalf of, else the user of a private chat.
+/// Who sent `message`: its user, else the chat it was sent on behalf of, as a conversation and the listeners see it.
+/// A message in a private chat always has its user: parsing fills it in from the chat when Telegram leaves it out.
 pub(crate) fn sender(message: &Message) -> Option<i64> {
-    if let Some(user) = &message.from_user {
-        return Some(user.id);
-    }
-    if let Some(chat) = &message.sender_chat {
-        return Some(chat.id);
-    }
-    (message.chat.id > 0).then_some(message.chat.id)
+    message.from_user.as_ref().map(|user| user.id).or(message.sender_chat.as_ref().map(|chat| chat.id))
 }
 
 /// The forum topic `message` is in, if any.

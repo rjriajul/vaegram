@@ -44,6 +44,7 @@ use crate::enums::ClientEvent;
 use crate::errors::{Error, Result, RpcError};
 use crate::raw::core::{gzip_packed, msg_container};
 use crate::raw::{Deserializable, Identifiable, LAYER, RemoteCall, Serializable, base, functions, types};
+use crate::storage::session_string::NO_AUTH_KEY;
 use crate::types::Json;
 use internals::{MsgId, SeqNo, ServerMsgIds};
 use outbox::{MAX_CONTAINER_MSGS, MAX_IDS};
@@ -63,11 +64,6 @@ const MSG_NEW_DETAILED_INFO: u32 = <types::MsgNewDetailedInfo as Identifiable>::
 const MSG_RESEND_REQ: u32 = <types::MsgResendReq as Identifiable>::CONSTRUCTOR_ID;
 const MSGS_ACK: u32 = <types::MsgsAck as Identifiable>::CONSTRUCTOR_ID;
 
-// A session with no connection (offline, Bot API mode, the test kit) has no auth key, but a zero key is refused
-// wherever a session is read back (`storage::session_string`), so it carries this placeholder instead. No packet is
-// sealed with it: such a session has no connection to seal one for, and a data center refuses a key it never made.
-const NO_AUTH_KEY: [u8; 256] = [0x5A; 256];
-
 const HANDSHAKE_ATTEMPTS: usize = 3;
 const PING_EVERY: Duration = Duration::from_secs(60);
 // No reads at all, not even a pong, for this long: the link died without the OS noticing.
@@ -82,6 +78,10 @@ const PROBE_DEAD_AFTER: Duration = Duration::from_secs(20);
 const ACKS_THRESHOLD: usize = 10;
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+// A close on a packet that failed its checks this soon after the one before counts as the same trouble, so the
+// reconnect after it backs off longer. More than the longest backoff, so a link that spoils every new connection
+// stays at it.
+const BAD_CLOSE_WINDOW: Duration = Duration::from_secs(60);
 // A server that accepts the connection but never finishes the key exchange.
 const KEY_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_secs(1);
@@ -624,6 +624,11 @@ impl Session {
         role: Role,
         pfs: Option<Arc<[u8]>>,
     ) -> Result<Session> {
+        // Every dial with a known key passes here, main or transfer, whatever store or pool the key came from: one no
+        // key exchange gives would seal the traffic with a key everyone knows.
+        if auth_key.is_some_and(|k| crate::storage::session_string::is_no_key(&k.key)) {
+            return Err(Error::InvalidSession(crate::storage::session_string::NO_KEY));
+        }
         let (updates, connection) = match role {
             Role::Main(updates) => (Some(updates), 0),
             Role::Transfer(connection) => (None, connection),
@@ -970,6 +975,7 @@ struct Runner {
     link_up: bool,
     last_read: tokio::time::Instant,
     probed: bool,
+    bad_closes: BadCloses,
 }
 
 impl Runner {
@@ -1013,6 +1019,7 @@ impl Runner {
             link_up: true,
             last_read: tokio::time::Instant::now(),
             probed: false,
+            bad_closes: BadCloses::default(),
         }
     }
 
@@ -1042,10 +1049,7 @@ impl Runner {
                     None => break Error::Disconnected,
                 },
                 packet = self.reader.recv() => match packet {
-                    Ok(p) => {
-                        self.heard();
-                        self.handle_packet(p).await
-                    }
+                    Ok(p) => self.handle_packet(p).await,
                     Err(e) => Err(e),
                 },
                 () = self.writer.control_ready() => self.writer.flush_control().await,
@@ -1093,7 +1097,7 @@ impl Runner {
     }
 
     async fn reconnect(&mut self, requests: &mpsc::UnboundedReceiver<Request>, renewing: bool, restarting: bool) {
-        let mut delay = RECONNECT_DELAY;
+        let mut delay = self.bad_closes.take_first_delay();
         let mut attempt = 0;
         self.control.dropped();
         // A session whose update receiver is gone (replaced by a DC switch, or dropped by a raw caller) still serves
@@ -1363,11 +1367,24 @@ impl Runner {
     async fn handle_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
         // A packet that fails decryption or the MTProto checks is discarded as the security guidelines say, and the
         // connection is closed: nothing on it can be trusted. `run` reconnects with backoff, resends the pending
-        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`).
-        let Ok((msg_id, seq_no, at)) = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id)
-        else {
-            self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
-            return Err(Error::Disconnected);
+        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`). A frame too short to
+        // hold an auth_key_id and msg_key (a stray non-error 4-byte frame) had no key tried on it: it is only dropped.
+        // Only a packet that opens shows the link is alive: a dropped frame doesn't put off the probe or the close.
+        let opened = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id);
+        let (msg_id, seq_no, at) = match opened {
+            Ok(opened) => {
+                self.heard();
+                opened
+            }
+            Err(mtproto::Error::TooShort) => {
+                self.events.emit(ClientEvent::PacketDropped { reason: "shorter than an encrypted message's header" });
+                return Ok(());
+            }
+            Err(_) => {
+                self.bad_closes.record(tokio::time::Instant::now());
+                self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
+                return Err(Error::Disconnected);
+            }
         };
         let body = &packet[at];
         const REPLAYED: &str = "msg_id seen before, even or outside the time window";
@@ -1533,6 +1550,35 @@ impl Runner {
 /// A key renewal or a restart reconnects at once; every other attempt waits out its backoff first.
 fn skips_backoff(renewing: bool, restarting: bool, attempt: u32) -> bool {
     (renewing || restarting) && attempt == 1
+}
+
+/// The closes on a packet that failed its checks, each less than [`BAD_CLOSE_WINDOW`] after the one before.
+#[derive(Default)]
+struct BadCloses {
+    count: u32,
+    last: Option<tokio::time::Instant>,
+    // The connection was just closed on a bad packet, and the reconnect for it hasn't started.
+    closed: bool,
+}
+
+impl BadCloses {
+    fn record(&mut self, now: tokio::time::Instant) {
+        let recent = self.last.is_some_and(|at| now.saturating_duration_since(at) < BAD_CLOSE_WINDOW);
+        self.count = if recent { self.count.saturating_add(1) } else { 1 };
+        self.last = Some(now);
+        self.closed = true;
+    }
+
+    /// The first backoff of a reconnect. After a close on a bad packet it is doubled for each recent one before, so
+    /// a connection that gets a bad packet every time it comes up isn't redialed at the first step forever; any
+    /// other reconnect (a lost link, a key renewal) starts at the first step.
+    fn take_first_delay(&mut self) -> Duration {
+        if !std::mem::take(&mut self.closed) {
+            return RECONNECT_DELAY;
+        }
+        let doublings = self.count.saturating_sub(1).min(6);
+        RECONNECT_DELAY.saturating_mul(1 << doublings).min(MAX_RECONNECT_DELAY)
+    }
 }
 
 /// Somewhere in the upper half of `delay`, so clients cut off together don't all come back at once.

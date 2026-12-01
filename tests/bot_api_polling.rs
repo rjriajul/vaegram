@@ -26,6 +26,8 @@ struct Telegram {
     updates: Vec<Value>,
     /// Answers the next polls get before any update, whole envelopes.
     errors: VecDeque<Value>,
+    /// How long a poll with nothing to answer waits, 100 ms unless set.
+    hold: Option<Duration>,
 }
 
 type Shared = Arc<Mutex<Telegram>>;
@@ -41,7 +43,7 @@ impl Stub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, polls) = mpsc::unbounded_channel();
-        let telegram: Shared = Arc::new(Mutex::new(Telegram { updates, errors: errors.into() }));
+        let telegram: Shared = Arc::new(Mutex::new(Telegram { updates, errors: errors.into(), hold: None }));
         let shared = telegram.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -147,7 +149,8 @@ async fn get_updates(body: &Value, telegram: &Shared) -> Value {
         telegram.updates.clone()
     };
     if found.is_empty() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let hold = telegram.lock().unwrap().hold;
+        tokio::time::sleep(hold.unwrap_or(Duration::from_millis(100))).await;
     }
     ok(Value::Array(found))
 }
@@ -272,15 +275,61 @@ async fn a_retry_after_delays_the_next_poll() {
 }
 
 #[tokio::test]
-async fn a_conflicting_poller_ends_run_with_the_error() {
+async fn a_webhook_ends_run_with_the_error() {
+    let webhook = json!({
+        "ok": false,
+        "error_code": 409,
+        "description": "Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first"
+    });
+    let stub = Stub::start(vec![], vec![webhook]).await;
+    let (client, _texts) = client(&stub.url, true).await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), client.run()).await.expect("run didn't end");
+    let error = ended.unwrap_err();
+    assert_eq!(error.rpc().map(|e| e.code), Some(409), "{error}");
+}
+
+#[tokio::test]
+async fn another_poller_taking_over_is_waited_out() {
     let conflict = json!({
         "ok": false,
         "error_code": 409,
         "description": "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"
     });
-    let stub = Stub::start(vec![], vec![conflict]).await;
-    let (client, _texts) = client(&stub.url, true).await;
-    let ended = tokio::time::timeout(Duration::from_secs(10), client.run()).await.expect("run didn't end");
-    let error = ended.unwrap_err();
-    assert_eq!(error.rpc().map(|e| e.code), Some(409), "{error}");
+    let mut stub = Stub::start(vec![], vec![conflict]).await;
+    let (client, mut texts) = client(&stub.url, true).await;
+    let runner = client.clone();
+    let run = tokio::spawn(async move { runner.run().await });
+
+    let (_, refused) = stub.next_poll().await;
+    let (_, next) = stub.next_poll().await;
+    assert!(next - refused >= Duration::from_millis(900), "polled again after {:?}", next - refused);
+    stub.push(message(1, "still here"));
+    assert_eq!(next_text(&mut texts).await, "still here");
+
+    client.stop();
+    tokio::time::timeout(Duration::from_secs(10), run).await.expect("run didn't stop").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_short_request_timeout_doesn_t_cut_the_long_poll() {
+    let mut stub = Stub::start(vec![], vec![]).await;
+    // Quiet polls take longer than a request may.
+    stub.telegram.lock().unwrap().hold = Some(Duration::from_millis(400));
+    let client = Client::builder("bot_api_polling", 1, "hash")
+        .bot_api(TOKEN)
+        .bot_api_url(&stub.url)
+        .bot_api_timeout(Duration::from_millis(200))
+        .start()
+        .await
+        .unwrap();
+    let runner = client.clone();
+    let run = tokio::spawn(async move { runner.run().await });
+
+    // A poll cut by the timeout would count as failed, and the next would wait a second.
+    let (_, first) = stub.next_poll().await;
+    let (_, second) = stub.next_poll().await;
+    assert!(second - first < Duration::from_millis(900), "polled again after {:?}", second - first);
+
+    client.stop();
+    tokio::time::timeout(Duration::from_secs(10), run).await.expect("run didn't stop").unwrap().unwrap();
 }

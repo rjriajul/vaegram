@@ -10,9 +10,9 @@ impl Client {
     /// `Error::Conversation` holding a [`ConversationError`](crate::conversation::ConversationError): `NotRegistered`,
     /// `WrongUpdate` when the conversation starts with the other update kind, `NoKey` when `update` lacks the chat
     /// or user its scope keys by, is a press under a topic scope or came through a business connection, and `Busy`
-    /// when a conversation already runs for the same key and they aren't
-    /// both parallel. Fails with `Error::ListenerStopped` between runs and `Error::ListenerLimitReached` past
-    /// `max_listeners`.
+    /// when a conversation already runs for the same chat or user, a chat-wide one counting for each member of its
+    /// chat, and they aren't both parallel. Fails with `Error::ListenerStopped` between runs and
+    /// `Error::ListenerLimitReached` past `max_listeners`.
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client, message: vaegram::types::Message) -> vaegram::Result<()> {

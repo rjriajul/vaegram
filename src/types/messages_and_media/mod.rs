@@ -164,7 +164,7 @@ pub use input_checklist::InputChecklist;
 pub use input_media::InputMedia;
 pub use input_poll_media::InputPollMedia;
 pub use input_poll_option::InputPollOption;
-pub use input_sticker::InputSticker;
+pub use input_sticker::{ExistingSticker, InputSticker};
 pub use input_story_content::InputStoryContent;
 pub use invoice::Invoice;
 pub use link_preview_options::LinkPreviewOptions;
