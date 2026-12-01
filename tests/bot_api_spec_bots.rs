@@ -233,7 +233,7 @@ async fn get_me_reads_every_capability_of_the_bot_full_info() {
         ("has_main_web_app", me.has_main_web_app),
         ("has_topics_enabled", me.has_topics_enabled),
         ("allows_users_to_create_topics", me.allows_users_to_create_topics),
-        ("has_topics_sidebar", me.has_topics_sidebar),
+        ("has_topic_sidebar", me.has_topic_sidebar),
         ("can_manage_bots", me.can_manage_bots),
     ];
     let lost: Vec<&str> = capabilities.iter().filter(|(_, on)| !on).map(|(name, _)| *name).collect();

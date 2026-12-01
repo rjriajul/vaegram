@@ -10,7 +10,9 @@ use std::time::Duration;
 use vaegram::enums::ClientEvent;
 use vaegram::filters;
 use vaegram::handlers::{HandlerError, UpdateKind};
-use vaegram::test::{CallKind, Recorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser};
+use vaegram::test::{
+    CallKind, CallRecorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser,
+};
 use vaegram::types::Message;
 use vaegram::utils::get_channel_id;
 use vaegram::{Client, Error};
@@ -33,7 +35,7 @@ fn taken(log: &Log) -> Vec<String> {
 }
 
 /// Waits for the next `messages.sendMessage` the client sends.
-async fn next_send(recorder: &Recorder) -> CallKind {
+async fn next_send(recorder: &CallRecorder) -> CallKind {
     loop {
         let call = soon(recorder.recv()).await.expect("the client is gone");
         if call.method == "messages.sendMessage" {

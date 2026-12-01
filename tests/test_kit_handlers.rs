@@ -7,7 +7,8 @@ use std::time::Duration;
 use vaegram::enums::ChatType;
 use vaegram::filters;
 use vaegram::test::{
-    CallKind, Recorder, Reply, TestBuilder, TestCallbackQuery, TestChat, TestError, TestMessage, TestUpdate, TestUser,
+    CallKind, CallRecorder, Reply, TestBuilder, TestCallbackQuery, TestChat, TestError, TestMessage, TestUpdate,
+    TestUser,
 };
 use vaegram::utils::get_channel_id;
 use vaegram::{Client, Error, RpcError};
@@ -20,7 +21,7 @@ async fn soon<T>(f: impl Future<Output = T>) -> T {
 }
 
 /// Waits for the next `messages.sendMessage` the client sends.
-async fn next_send(recorder: &Recorder) -> CallKind {
+async fn next_send(recorder: &CallRecorder) -> CallKind {
     loop {
         let call = soon(recorder.recv()).await.expect("the client is gone");
         if call.method == "messages.sendMessage" {

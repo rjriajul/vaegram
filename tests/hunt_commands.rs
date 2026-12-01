@@ -10,7 +10,7 @@ use vaegram::commands::{
     split_args, split_args_rest,
 };
 use vaegram::prelude::*;
-use vaegram::test::{Recorder, TestBuilder, TestChat, TestMessage, TestUser};
+use vaegram::test::{CallRecorder, TestBuilder, TestChat, TestMessage, TestUser};
 use vaegram::types::BotCommandScope;
 
 /// Every setting the derive takes, on one enum: the menu, the help text, the filter and `parse` all read it.
@@ -141,7 +141,7 @@ async fn soon<T>(f: impl Future<Output = T>) -> T {
 }
 
 /// Feeds `text` from user 42 in the private chat with them.
-async fn say(recorder: &Recorder, text: &str) {
+async fn say(recorder: &CallRecorder, text: &str) {
     soon(recorder.feed(TestMessage::private(42, text))).await;
 }
 

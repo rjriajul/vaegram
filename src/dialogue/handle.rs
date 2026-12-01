@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::{DialogueKey, DialogueStorage, Record};
+use super::{DialogueKey, DialogueRecord, DialogueStorage};
 use crate::errors::Result;
 
 /// One conversation's state, as a dialogue step gets it: read it with [`state`](Self::state), move on with
@@ -99,7 +99,7 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
     }
 
     async fn save(&self, state: S, expires_at: Option<SystemTime>) -> Result<()> {
-        let record = Record::new(state.clone()).with_expiry(expires_at);
+        let record = DialogueRecord::new(state.clone()).with_expiry(expires_at);
         self.storage.set(&self.key, record).await?;
         *self.snapshot() = Some(state);
         Ok(())
@@ -130,11 +130,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Dialogue, DialogueKey, DialogueStorage};
-    use crate::dialogue::MemoryStorage;
+    use crate::dialogue::DialogueMemoryStorage;
 
     #[tokio::test]
     async fn update_builds_on_a_state_another_handle_saved() {
-        let storage = Arc::new(MemoryStorage::<u8>::new());
+        let storage = Arc::new(DialogueMemoryStorage::<u8>::new());
         let key = DialogueKey::new("other-handle", 1, 1);
         let step = Dialogue::open(storage.clone(), key.clone(), None).await.unwrap();
         step.set(1).await.unwrap();
