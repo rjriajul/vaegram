@@ -7,6 +7,12 @@ impl Client {
     /// Takes gifts out of a gift collection and returns the updated [`GiftCollection`].
     ///
     /// The gifts stay on the profile. Fails with `Error::InvalidArgument` if `owned_gift_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.remove_collection_gifts("me", 10, vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn remove_collection_gifts(
         &self,
         owner_id: impl Into<PeerRef>,

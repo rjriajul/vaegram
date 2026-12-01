@@ -13,6 +13,12 @@ impl Client {
     /// when a conversation already runs for the same key and they aren't
     /// both parallel. Fails with `Error::ListenerStopped` between runs and `Error::ListenerLimitReached` past
     /// `max_listeners`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, message: vaegram::types::Message) -> vaegram::Result<()> {
+    /// client.enter_conversation("signup", message)?;
+    /// # Ok(()) }
+    /// ```
     pub fn enter_conversation<T: ConversationUpdate>(&self, name: &str, update: T) -> Result<()> {
         self.0.conversations.enter(self, name, update)
     }

@@ -18,6 +18,12 @@ impl Client {
     /// resend the sent message's media. The name's extension picks the MIME type. An empty file fails with
     /// `Error::FileSize` before any request. [`stop_transmission`](Client::stop_transmission) ends every transfer;
     /// drop the future to cancel only this one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, file: vaegram::types::Upload<'_>) -> vaegram::Result<()> {
+    /// let _upload = client.upload_file("photo.jpg");
+    /// # Ok(()) }
+    /// ```
     pub fn upload_file<'a>(&'a self, file: impl Into<Upload<'a>>) -> UploadFile<'a> {
         UploadFile { save: self.save_file(file) }
     }

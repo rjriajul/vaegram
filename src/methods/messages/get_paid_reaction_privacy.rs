@@ -8,6 +8,12 @@ impl Client {
     ///
     /// The setting applies to [`send_paid_reaction`](Client::send_paid_reaction) calls that don't pick their own
     /// privacy, and changes with [`toggle_paid_reaction_privacy`](Client::toggle_paid_reaction_privacy).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_paid_reaction_privacy().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_paid_reaction_privacy(&self) -> Result<PaidReactionPrivacy> {
         let updates = match self.invoke(&functions::messages::GetPaidReactionPrivacy {}).await? {
             base::Updates::Updates(u) => u.updates,

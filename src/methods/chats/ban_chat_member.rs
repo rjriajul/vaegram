@@ -19,6 +19,12 @@ impl Client {
     ///
     /// A basic group has no ban list: it only removes the user, who can be added back by any member allowed to
     /// add members, and ignores `until_date`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.ban_chat_member("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn ban_chat_member(&self, chat_id: impl Into<PeerRef>, user_id: impl Into<PeerRef>) -> BanChatMember<'_> {
         BanChatMember {
             client: self,

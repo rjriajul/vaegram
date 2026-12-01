@@ -23,6 +23,14 @@ pub struct GetSavedHistory<'a> {
 
 impl Client {
     /// Reads the messages of Saved Messages that came from a chat, newest first.
+    ///
+    /// Awaiting the pager collects every message into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_saved_history("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_saved_history(&self, chat_id: impl Into<PeerRef>) -> GetSavedHistory<'_> {
         GetSavedHistory {
             client: self,

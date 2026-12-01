@@ -5,6 +5,14 @@ use crate::types::Document;
 
 impl Client {
     /// Custom emoji usable as forum topic icons; a document's `id` is its custom emoji id.
+    ///
+    /// Returns the stickers as a `Vec<Document>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_forum_topic_icon_stickers().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_forum_topic_icon_stickers(&self) -> Result<Vec<Document>> {
         let request = functions::messages::GetStickerSet {
             stickerset: base::InputStickerSet::InputStickerSetEmojiDefaultTopicIcons,

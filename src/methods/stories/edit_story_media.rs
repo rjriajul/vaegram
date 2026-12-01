@@ -24,6 +24,15 @@ impl Client {
     /// Replaces the media of a story you posted and returns the edited [`Story`].
     ///
     /// Awaiting it uploads the new media first. The caption and media areas stay as they were unless set.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     media: vaegram::types::InputStoryContent<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.edit_story_media("me", 10, media).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_story_media<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

@@ -6,6 +6,12 @@ use crate::types::messages_and_media::input_document;
 
 impl Client {
     /// None moves it to the top.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, audio: &vaegram::types::Audio) -> vaegram::Result<()> {
+    /// client.set_profile_audio_position(audio, None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_profile_audio_position(&self, audio: &Audio, after: Option<&Audio>) -> Result<()> {
         if after.is_some_and(|a| a.id == audio.id) {
             return Err(Error::InvalidArgument("a song can't be placed after itself"));

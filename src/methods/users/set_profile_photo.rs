@@ -19,6 +19,12 @@ impl Client {
     /// Uploads a file and makes it your profile photo.
     ///
     /// Awaiting it uploads the file, then sets it. It returns once Telegram has accepted the new photo.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, photo: vaegram::types::Upload<'_>) -> vaegram::Result<()> {
+    /// client.set_profile_photo(photo).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_profile_photo<'a>(&'a self, photo: impl Into<Upload<'a>>) -> SetProfilePhoto<'a> {
         SetProfilePhoto::new(self, None, photo.into())
     }

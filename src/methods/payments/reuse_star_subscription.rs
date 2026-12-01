@@ -6,6 +6,12 @@ impl Client {
     /// Restores access to a lapsed Star subscription already paid for, without paying again.
     ///
     /// Fails with `Error::InvalidArgument` if `subscription_id` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.reuse_star_subscription("subscription_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn reuse_star_subscription(&self, subscription_id: &str) -> Result<()> {
         if subscription_id.is_empty() {
             return Err(Error::InvalidArgument("subscription_id is empty"));

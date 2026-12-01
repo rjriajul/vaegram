@@ -17,6 +17,14 @@ impl Client {
     /// Exports a `t.me` link to a message in a channel or supergroup.
     ///
     /// Other chats have no message links, so they fail with `Error::InvalidArgument`.
+    ///
+    /// Awaiting the request returns the link as a `String`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.export_message_link("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn export_message_link(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> ExportMessageLink<'_> {
         ExportMessageLink { client: self, chat_id: chat_id.into(), message_id, grouped: false, thread: false }
     }

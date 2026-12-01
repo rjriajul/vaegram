@@ -6,6 +6,14 @@ use crate::types::{StickerSet, StickerSetRef};
 impl Client {
     /// Loads a sticker set, with its stickers: by its short name, or by the [`StickerSetRef`] a
     /// [`Sticker`](crate::types::Sticker) or [`StickerSet`] carries.
+    ///
+    /// Returns the `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, set: vaegram::types::StickerSetRef) -> vaegram::Result<()> {
+    /// let _ = client.get_sticker_set(set).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_sticker_set(&self, set: impl Into<StickerSetRef>) -> Result<StickerSet> {
         let request = functions::messages::GetStickerSet { stickerset: set.into().input(), hash: 0 };
         StickerSet::parse(self.invoke(&request).await?)

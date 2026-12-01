@@ -7,6 +7,12 @@ impl Client {
     ///
     /// Returns `true` when it's free. Telegram answers a name it won't take with an error such as
     /// `SHORT_NAME_OCCUPIED` or `SHORT_NAME_INVALID`, which comes back unchanged.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_sticker_set_name("cats_by_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_sticker_set_name(&self, short_name: &str) -> Result<bool> {
         self.invoke(&functions::stickers::CheckShortName { short_name: short_name.into() }).await
     }

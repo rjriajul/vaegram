@@ -8,6 +8,12 @@ impl Client {
     /// Hands a chat you own to another user.
     ///
     /// `password` is your two-step verification password, which Telegram requires for the transfer.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.transfer_chat_ownership("me", 123456789, "hunter2").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn transfer_chat_ownership(
         &self,
         chat_id: impl Into<PeerRef>,

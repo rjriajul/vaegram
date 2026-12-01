@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Sets the chat you send as by default in a chat. See [`Client::get_send_as_chats`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_send_as_chat("me", -1001234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_send_as_chat(
         &self,
         chat_id: impl Into<PeerRef>,

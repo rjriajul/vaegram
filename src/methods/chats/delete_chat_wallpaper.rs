@@ -13,6 +13,12 @@ pub struct DeleteChatWallpaper<'a> {
 
 impl Client {
     /// Removes the wallpaper you set for a chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_chat_wallpaper("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_chat_wallpaper(&self, chat_id: impl Into<PeerRef>) -> DeleteChatWallpaper<'_> {
         DeleteChatWallpaper { client: self, chat_id: chat_id.into(), restore_previous: false }
     }

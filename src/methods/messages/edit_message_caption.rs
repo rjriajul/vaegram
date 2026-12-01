@@ -3,7 +3,15 @@ use crate::methods::EditMessageText;
 use crate::types::{MessageText, PeerRef, Text};
 
 impl Client {
+    /// Replaces the caption of `message_id` and returns the edited [`Message`](crate::types::Message).
+    ///
     /// An empty caption removes it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_caption("me", 10, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_caption(
         &self,
         chat_id: impl Into<PeerRef>,

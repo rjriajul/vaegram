@@ -17,6 +17,12 @@ impl Client {
     /// Asks Telegram to summarize the text of a message.
     ///
     /// Awaiting the request returns the summary as [`FormattedText`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.summarize_message("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn summarize_message(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> SummarizeMessage<'_> {
         SummarizeMessage { client: self, chat_id: chat_id.into(), message_id, to_language_code: None, tone: None }
     }

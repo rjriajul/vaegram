@@ -19,6 +19,12 @@ impl Client {
     ///
     /// Awaiting the request without calling [`all`](SetChatAvailableReactions::all) or
     /// [`reaction`](SetChatAvailableReactions::reaction) turns reactions off. Awaiting it returns `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_available_reactions("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_chat_available_reactions(&self, chat_id: impl Into<PeerRef>) -> SetChatAvailableReactions<'_> {
         SetChatAvailableReactions {
             client: self,

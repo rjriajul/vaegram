@@ -15,6 +15,14 @@ pub struct GetChatInviteLinkJoiners<'a> {
 
 impl Client {
     /// Lists the users who joined a chat through an invite link. User accounts only.
+    ///
+    /// Awaiting the pager collects every joiner into a `Vec<ChatJoiner>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_invite_link_joiners("me", "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_invite_link_joiners(
         &self,
         chat_id: impl Into<PeerRef>,

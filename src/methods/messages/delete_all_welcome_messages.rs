@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Deletes every welcome message of the chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_all_welcome_messages("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_all_welcome_messages(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         let request = functions::ephemeral::DeleteAllWelcomeMessages { peer: self.resolve_peer(chat_id).await? };
         accepted(self.invoke(&request).await?)

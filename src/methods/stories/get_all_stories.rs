@@ -8,6 +8,12 @@ impl Client {
     /// Returns the active stories of every chat you follow, fetching all pages.
     ///
     /// With `hidden` set, returns the stories of chats you moved to the hidden list instead of the main one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_all_stories(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_all_stories(&self, hidden: bool) -> Result<Vec<Story>> {
         let mut stories = Vec::new();
         let mut state: Option<String> = None;

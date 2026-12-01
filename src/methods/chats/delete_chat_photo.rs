@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Removes the photo of a basic group, supergroup or channel.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_chat_photo("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_chat_photo(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         let chat = self.resolve_chat(&chat_id.into()).await?;
         self.edit_chat_photo(chat, base::InputChatPhoto::InputChatPhotoEmpty).await

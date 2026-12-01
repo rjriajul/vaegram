@@ -10,6 +10,12 @@ pub struct EditSharedWidgetData<'a> {
 }
 impl Client {
     /// Replaces a shared widget's public data. An empty string clears it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.edit_shared_widget_data(1234567890, "{\"theme\":\"dark\"}").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_shared_widget_data(&self, widget_id: i64, public_data: impl Into<String>) -> EditSharedWidgetData<'_> {
         EditSharedWidgetData { client: self, widget_id, public_data: public_data.into(), cache_time: None }
     }

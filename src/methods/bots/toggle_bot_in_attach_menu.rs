@@ -15,6 +15,12 @@ pub struct ToggleBotInAttachMenu<'a> {
 
 impl Client {
     /// Adds a bot to the attachment menu, or removes it if `enabled` is false.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_bot_in_attach_menu(123456789, true).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn toggle_bot_in_attach_menu(&self, bot_id: impl Into<PeerRef>, enabled: bool) -> ToggleBotInAttachMenu<'_> {
         ToggleBotInAttachMenu { client: self, bot_id: bot_id.into(), enabled, write_allowed: false }
     }

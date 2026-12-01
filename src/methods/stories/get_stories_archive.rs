@@ -23,6 +23,12 @@ impl Client {
     /// Returns the archived stories of a chat as pages fetched on demand with [`StoryPages::next`].
     ///
     /// Only the chat itself, or a channel's admins, can read its archive.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_stories_archive("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_stories_archive(&self, chat_id: impl Into<PeerRef>) -> StoryPages<'_> {
         StoryPages::new(self, chat_id.into(), true)
     }

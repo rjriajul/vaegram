@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Removes the reaction a user or chat (`user_id` may be either) left on a message in a group.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_message_reaction("-1001234567890", 10, 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_message_reaction(
         &self,
         chat_id: impl Into<PeerRef>,

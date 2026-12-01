@@ -9,6 +9,12 @@ impl Client {
     ///
     /// Returns at most `limit` matches, split into [`FoundContacts::my_results`] and
     /// [`FoundContacts::global_results`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_contacts("news", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn search_contacts(&self, query: &str, limit: usize) -> Result<FoundContacts> {
         let limit = wire_limit(limit);
         let request = functions::contacts::Search { broadcasts: false, bots: false, q: query.into(), limit };

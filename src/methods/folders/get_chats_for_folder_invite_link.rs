@@ -6,6 +6,14 @@ use crate::utils::get_peer;
 impl Client {
     /// The chats of folder `folder_id` that an invite link can share: its supergroups and channels, pinned ones
     /// first. A folder with excluded chats or chat type flags can't be shared, so it offers none.
+    ///
+    /// Returns the chat ids as a `Vec<i64>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chats_for_folder_invite_link(10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chats_for_folder_invite_link(&self, folder_id: i32) -> Result<Vec<i64>> {
         let folders = self.get_folders().await?;
         let folder = folders

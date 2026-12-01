@@ -8,6 +8,12 @@ impl Client {
     ///
     /// An empty `message_ids` fails with `Error::InvalidArgument`. Returns one [`TranslatedText`] per translated
     /// message.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.translate_message_text("me", &[10, 11], "de").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn translate_message_text(
         &self,
         chat_id: impl Into<PeerRef>,

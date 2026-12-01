@@ -18,6 +18,15 @@ impl Client {
     ///
     /// An inline message id the Bot API layer couldn't decode makes awaiting return `Error::InvalidArgument`
     /// without sending anything.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// # ) -> vaegram::Result<()> {
+    /// client.edit_inline_reply_markup(inline_message_id, None).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_inline_reply_markup(
         &self,
         inline_message_id: InlineMessageId,

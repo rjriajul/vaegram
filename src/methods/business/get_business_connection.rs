@@ -8,6 +8,12 @@ impl Client {
     /// Returns a business connection by id, and remembers which data center serves it.
     ///
     /// Fails with `Error::Unexpected` if Telegram's answer holds no connection.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_business_connection("business_connection_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_business_connection(
         &self,
         business_connection_id: impl Into<String>,

@@ -7,6 +7,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Changes how the paid reactions the account already sent to one message are shown.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_paid_reaction_privacy("me", 10, vaegram::enums::PaidReactionPrivacy::Anonymous).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn toggle_paid_reaction_privacy(
         &self,
         chat_id: impl Into<PeerRef>,

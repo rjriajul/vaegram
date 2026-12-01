@@ -4,7 +4,13 @@ use crate::raw::{base, functions};
 use crate::types::StarAmount;
 
 impl Client {
-    /// The account's TON balance, in nanotons.
+    /// Returns the account's TON balance in nanotons as a `StarAmount`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_ton_balance().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_ton_balance(&self) -> Result<StarAmount> {
         let request = functions::payments::GetStarsStatus { ton: true, peer: base::InputPeer::InputPeerSelf };
         let base::payments::StarsStatus::StarsStatus(status) = self.invoke(&request).await?;

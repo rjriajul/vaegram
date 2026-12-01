@@ -5,6 +5,12 @@ use crate::types::QuickReply;
 
 impl Client {
     /// Returns the account's quick reply shortcuts.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_quick_replies().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_quick_replies(&self) -> Result<Vec<QuickReply>> {
         match self.invoke(&functions::messages::GetQuickReplies { hash: 0 }).await? {
             base::messages::QuickReplies::QuickReplies(q) => {

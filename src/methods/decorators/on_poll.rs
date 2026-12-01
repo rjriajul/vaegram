@@ -13,6 +13,12 @@ impl Client {
     /// handler only when the message cache is on and kept the poll; see [`PollUpdated`].
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_poll(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_poll<F, Fut, T>(&self, filter: Filter<PollUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(PollUpdated) -> Fut + Send + Sync + 'static,

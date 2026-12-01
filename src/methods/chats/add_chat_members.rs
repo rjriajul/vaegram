@@ -11,6 +11,12 @@ impl Client {
     /// Returns the users Telegram could not add, as [`FailedToAddMember`]. Fails with `Error::InvalidArgument` if
     /// `user_ids` is empty. `forward_limit` is how many recent messages new members of a basic group can see.
     /// Supergroups and channels ignore it. A basic group takes one request per user.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.add_chat_members("me", vec![123456789_i64], 0).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn add_chat_members(
         &self,
         chat_id: impl Into<PeerRef>,

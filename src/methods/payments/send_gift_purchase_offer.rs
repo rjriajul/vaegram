@@ -21,6 +21,12 @@ impl Client {
     /// Offers `price` for an upgraded gift owned by `owner_id`, open for `duration` seconds.
     ///
     /// The Stars are charged if the owner accepts. `gift` is the gift's name or its `t.me/nft/<name>` link.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, price: vaegram::types::StarAmount) -> vaegram::Result<()> {
+    /// let _ = client.send_gift_purchase_offer("me", "gift_name", price, 3600).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_gift_purchase_offer<'a>(
         &'a self,
         owner_id: impl Into<PeerRef>,

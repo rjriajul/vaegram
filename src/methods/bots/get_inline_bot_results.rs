@@ -19,6 +19,12 @@ impl Client {
     /// Sends an inline query to a bot, as typing `@bot query` in a chat does.
     ///
     /// Awaiting the request returns the bot's [`InlineBotResults`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_inline_bot_results(123456789, "news").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_inline_bot_results(
         &self,
         bot_id: impl Into<PeerRef>,

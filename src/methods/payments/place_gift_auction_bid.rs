@@ -23,6 +23,12 @@ impl Client {
     /// The bid is for the current account unless [`recipient`](PlaceGiftAuctionBid::recipient) is set. Nothing is
     /// paid above `star_count`: fails with `Error::InvalidArgument` if `star_count` is not positive or the payment form
     /// asks for more.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.place_gift_auction_bid(1234567890, 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn place_gift_auction_bid(&self, gift_id: i64, star_count: i64) -> PlaceGiftAuctionBid<'_> {
         PlaceGiftAuctionBid {
             client: self,

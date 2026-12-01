@@ -4,6 +4,12 @@ use crate::raw::{base, types};
 
 impl Client {
     /// Removes the sender, recipient and message from an upgraded gift; nothing is paid above `star_count`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.drop_gift_original_details("owned_gift_id", 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn drop_gift_original_details(&self, owned_gift_id: impl Into<String>, star_count: i64) -> Result<()> {
         let owned_gift_id: String = owned_gift_id.into();
         if star_count <= 0 {

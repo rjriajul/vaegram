@@ -6,6 +6,14 @@ use crate::raw::{base, functions};
 impl Client {
     /// Counts the public channel posts with this hashtag. Telegram allows a few free searches a day and refuses
     /// the rest with an error.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_posts_count("news").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn search_posts_count(&self, hashtag: &str) -> Result<i32> {
         let hashtag = hashtag.strip_prefix('#').unwrap_or(hashtag);
         if hashtag.is_empty() {

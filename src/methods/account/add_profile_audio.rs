@@ -9,6 +9,15 @@ impl Client {
     ///
     /// Fails with `Error::InvalidArgument` unless `media` is an audio file to upload or one already on Telegram. A new
     /// file is uploaded first, then saved to the profile.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     media: &vaegram::types::InputMedia<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// client.add_profile_audio(media).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn add_profile_audio(&self, media: &InputMedia<'_>) -> Result<()> {
         if media.kind != MediaKind::Audio {
             return Err(Error::InvalidArgument("profile music is an audio file"));

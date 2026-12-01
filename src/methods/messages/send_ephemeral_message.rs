@@ -34,6 +34,12 @@ impl Client {
     /// The text is plain or formatted [`Text`], or a rich message built with
     /// [`InputRichMessage`](crate::types::InputRichMessage). Awaiting the request returns the sent
     /// [`EphemeralMessage`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_ephemeral_message("me", 123456789, "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_ephemeral_message(
         &self,
         chat_id: impl Into<PeerRef>,

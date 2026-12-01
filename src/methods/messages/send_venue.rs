@@ -18,6 +18,12 @@ impl Client {
     /// Sends a venue: a point on the map with a title and an address.
     ///
     /// Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_venue("me", 52.52, 13.405, "Title", "Main Street 1").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_venue(
         &self,
         chat_id: impl Into<PeerRef>,

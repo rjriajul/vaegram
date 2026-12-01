@@ -7,6 +7,12 @@ impl Client {
     /// Creates a gift collection on a profile and returns it.
     ///
     /// `owned_gift_ids` are `owned_gift_id` values of [`OwnedGift`](crate::types::OwnedGift)s or unique gift slugs.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_gift_collection("me", "Favorites", vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn create_gift_collection(
         &self,
         owner_id: impl Into<PeerRef>,

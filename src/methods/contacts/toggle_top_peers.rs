@@ -7,6 +7,12 @@ impl Client {
     /// Turns the list of frequently used chats, which Telegram suggests when you share or search, on or off.
     ///
     /// Turning it off makes Telegram forget the ratings it has collected.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_top_peers(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn toggle_top_peers(&self, enabled: bool) -> Result<()> {
         accepted(self.invoke(&functions::contacts::ToggleTopPeers { enabled }).await?)
     }

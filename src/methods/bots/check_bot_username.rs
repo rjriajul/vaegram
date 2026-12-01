@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Returns whether a username is free for a new bot.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_bot_username("my_new_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_bot_username(&self, username: impl Into<String>) -> Result<bool> {
         self.invoke(&functions::bots::CheckUsername { additional: false, username: username.into() }).await
     }

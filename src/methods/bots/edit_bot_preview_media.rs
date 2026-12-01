@@ -19,6 +19,16 @@ impl Client {
     ///
     /// [`language_code`](EditBotPreviewMedia::language_code) edits one language's previews instead. Returns the new
     /// [`BotPreviewMedia`]. Any other media kind fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     old: &vaegram::types::BotPreviewMedia,
+    /// #     new: vaegram::types::InputMedia<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.edit_bot_preview_media(123456789, old, new).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_bot_preview_media<'a>(
         &'a self,
         bot_id: impl Into<PeerRef>,

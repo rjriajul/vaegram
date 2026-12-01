@@ -21,6 +21,12 @@ impl Client {
     /// Buys a gift from the gift shop with Stars and sends it to a chat.
     ///
     /// `gift_id` is an id from [`Client::get_available_gifts`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_gift("me", 1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_gift(&self, chat_id: impl Into<PeerRef>, gift_id: i64) -> SendGift<'_> {
         SendGift {
             client: self,

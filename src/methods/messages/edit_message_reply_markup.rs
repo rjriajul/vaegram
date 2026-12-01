@@ -18,6 +18,12 @@ impl Client {
     /// Replaces the inline keyboard of `message_id` and returns the edited [`Message`].
     ///
     /// Passing `None` removes the keyboard.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_message_reply_markup("me", 10, None).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_message_reply_markup(
         &self,
         chat_id: impl Into<PeerRef>,

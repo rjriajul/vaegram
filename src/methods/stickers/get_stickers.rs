@@ -7,6 +7,12 @@ impl Client {
     /// Returns the stickers Telegram suggests for an emoji.
     ///
     /// [`search_stickers`](Client::search_stickers) searches by a text query instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_stickers("👍").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_stickers(&self, emoji: impl Into<String>) -> Result<Vec<Sticker>> {
         let request = functions::messages::GetStickers { emoticon: emoji.into(), hash: 0 };
         Ok(match self.invoke(&request).await? {

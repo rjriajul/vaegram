@@ -23,6 +23,14 @@ impl Client {
     /// is for ([`kind`](SendPhoneNumberCode::kind)), how Telegram delivers it
     /// ([`settings`](SendPhoneNumberCode::settings)) and a solved reCAPTCHA
     /// ([`recaptcha_token`](SendPhoneNumberCode::recaptcha_token)).
+    ///
+    /// Awaiting the request returns the `SentCode`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_phone_number_code("+15551234567").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_phone_number_code(&self, phone_number: impl Into<String>) -> SendPhoneNumberCode<'_> {
         SendPhoneNumberCode {
             client: self,

@@ -11,6 +11,12 @@ impl Client {
     /// Returns [`LoginToken::Url`] with a `tg://login` link to show as a QR code, or
     /// [`LoginToken::Authorized`] with the user if the login already went through, in which case the session is
     /// saved.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.sign_in_qrcode().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn sign_in_qrcode(&self) -> Result<LoginToken> {
         let request = functions::auth::ExportLoginToken {
             api_id: self.0.api_id,

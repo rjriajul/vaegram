@@ -16,6 +16,12 @@ pub struct SetChatPhoto<'a> {
 
 impl Client {
     /// Uploads `photo` and sets it as the photo of a basic group, supergroup or channel.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, photo: vaegram::types::Upload<'_>) -> vaegram::Result<()> {
+    /// client.set_chat_photo("me", photo).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_chat_photo<'a>(&'a self, chat_id: impl Into<PeerRef>, photo: impl Into<Upload<'a>>) -> SetChatPhoto<'a> {
         SetChatPhoto { client: self, chat_id: chat_id.into(), file: photo.into(), video: false, video_start_ts: None }
     }

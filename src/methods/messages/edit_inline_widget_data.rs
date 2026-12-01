@@ -10,6 +10,15 @@ pub struct EditInlineWidgetData<'a> {
 }
 impl Client {
     /// Edits data on an inline widget.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// # ) -> vaegram::Result<()> {
+    /// client.edit_inline_widget_data(inline_message_id).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_inline_widget_data(&self, inline_message_id: InlineMessageId) -> EditInlineWidgetData<'_> {
         EditInlineWidgetData { client: self, inline_message_id, public_data: None, chat_data: None }
     }

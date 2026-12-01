@@ -4,7 +4,17 @@ use crate::raw::functions;
 use crate::types::{GiftCollection, PeerRef};
 
 impl Client {
+    /// Sets the order of the gifts in a collection.
+    ///
     /// The listed gifts move to the front of the collection in this order.
+    ///
+    /// Returns the updated `GiftCollection`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.reorder_collection_gifts("me", 10, vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn reorder_collection_gifts(
         &self,
         owner_id: impl Into<PeerRef>,

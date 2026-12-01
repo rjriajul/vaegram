@@ -8,6 +8,12 @@ impl Client {
     /// Sets the order of the pinned dialogs of Saved Messages, first to last.
     ///
     /// With `force` set, pinned dialogs that `chat_ids` leaves out are unpinned; without it they keep their pin.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.reorder_pinned_saved_dialogs(vec![123456789_i64], true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn reorder_pinned_saved_dialogs(
         &self,
         chat_ids: impl IntoIterator<Item = impl Into<PeerRef>>,

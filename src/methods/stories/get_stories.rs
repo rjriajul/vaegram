@@ -12,6 +12,12 @@ impl Client {
     /// for each missing message.
     ///
     /// Fails with `Error::InvalidArgument` if `story_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_stories("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_stories(&self, chat_id: impl Into<PeerRef>, story_ids: &[i32]) -> Result<Vec<Story>> {
         if story_ids.is_empty() {
             return Err(Error::InvalidArgument("get_stories needs at least one story id"));

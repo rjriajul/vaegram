@@ -7,6 +7,12 @@ impl Client {
     /// Returns the view and forward counts of messages, in the order of `message_ids`.
     ///
     /// Doesn't count as a view. Fails with `Error::InvalidArgument` when `message_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_messages_views("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_messages_views(
         &self,
         chat_id: impl Into<PeerRef>,

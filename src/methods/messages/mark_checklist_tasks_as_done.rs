@@ -7,6 +7,12 @@ impl Client {
     /// Marks checklist tasks of a message as done or not done.
     ///
     /// Fails with `Error::InvalidArgument` when both id slices are empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.mark_checklist_tasks_as_done("me", 10, &[1], &[2]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn mark_checklist_tasks_as_done(
         &self,
         chat_id: impl Into<PeerRef>,

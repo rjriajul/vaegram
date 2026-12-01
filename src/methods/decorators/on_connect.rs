@@ -9,6 +9,14 @@ impl Client {
     /// before a hook can be registered, so it never sees that one. It runs in a task of its own, so it has no
     /// order with `on_disconnect`; file connections don't trigger it. An `Err` goes to `on_error`. Registering
     /// again replaces it.
+    ///
+    /// Returns a [`HandlerRef`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_connect(|client| async move { let _ = client; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_connect<F, Fut, T>(&self, f: F) -> HandlerRef<'_>
     where
         F: Fn(Client) -> Fut + Send + Sync + 'static,

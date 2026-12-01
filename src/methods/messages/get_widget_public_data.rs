@@ -15,6 +15,12 @@ impl Client {
     /// Fetches the current public data of the widget in message `message_id`, as an app polls a widget on screen.
     ///
     /// Awaiting the request returns [`WidgetPublicData`]; poll again after its `period` seconds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_widget_public_data("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_widget_public_data(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> GetWidgetPublicData<'_> {
         GetWidgetPublicData { client: self, chat_id: chat_id.into(), message_id, hash: 0 }
     }

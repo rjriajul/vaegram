@@ -6,6 +6,14 @@ use crate::types::{Chat, NearbyChat};
 
 impl Client {
     /// Finds groups and channels near a location; people are left out.
+    ///
+    /// Returns the chats as a `Vec<NearbyChat>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_nearby_chats(52.52, 13.405).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_nearby_chats(&self, latitude: f64, longitude: f64) -> Result<Vec<NearbyChat>> {
         let point = types::InputGeoPoint { lat: latitude, long: longitude, accuracy_radius: None };
         let request = functions::contacts::GetLocated {

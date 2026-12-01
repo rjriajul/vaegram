@@ -7,6 +7,12 @@ impl Client {
     ///
     /// Calling [`SendMessage::link_preview_options`] replaces these options, so set `url` there again. Awaiting the
     /// request returns the sent [`Message`](crate::types::Message).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_web_page("me", "Hello", "https://example.com").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_web_page(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -18,6 +18,12 @@ impl Client {
     /// Sends a GIF or a silent MPEG-4 video as an animation.
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`Message`](crate::types::Message).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_animation("me", "animation.gif").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_animation<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

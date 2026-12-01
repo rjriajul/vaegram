@@ -7,6 +7,15 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Reports a chat to Telegram moderators with a reason and a free-form message.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     reason: vaegram::enums::ReportReason,
+    /// # ) -> vaegram::Result<()> {
+    /// client.report_chat("me", reason, "This is spam.").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn report_chat(&self, chat_id: impl Into<PeerRef>, reason: ReportReason, message: &str) -> Result<()> {
         let peer = self.resolve_peer(chat_id).await?;
         let request = functions::account::ReportPeer { peer, reason: reason.write(), message: message.into() };

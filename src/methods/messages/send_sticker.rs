@@ -24,6 +24,15 @@ impl Client {
     /// Sends a sticker: a file, or one picked from a set with [`StickerSource::from_set`].
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`crate::types::Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     sticker: vaegram::types::StickerSource<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.send_sticker("me", sticker).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_sticker<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

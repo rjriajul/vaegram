@@ -10,6 +10,12 @@ impl Client {
     /// messages and drops the least recently used. Edits and deletes seen in updates refresh or drop a message, but
     /// one missed while offline, or a change Telegram sends no update for, leaves the copy stale. Use
     /// [`get_messages`](Client::get_messages) for the message as it is now.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let cached = client.cached_message(-1001234567890, 10);
+    /// # Ok(()) }
+    /// ```
     pub fn cached_message(&self, chat_id: i64, message_id: i32) -> Option<Message> {
         let cached = self.0.caches.message(chat_id, message_id)?;
         // Outside channels message ids are per account, so the cache can hold another chat's message under this id.

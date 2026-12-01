@@ -23,6 +23,12 @@ impl Client {
     ///
     /// In Bot API mode (`ClientBuilder::bot_api`) the returned story holds its chat, id, dates and the reposted
     /// story's id: the Bot API answers with the story's chat and id alone.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.repost_business_story("business_connection_id", -1001234567890, 10, 86400).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn repost_business_story(
         &self,
         business_connection_id: impl Into<String>,

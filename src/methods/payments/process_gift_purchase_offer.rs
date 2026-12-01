@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Accepts or declines the purchase offer in message `message_id`. Accepting sells the gift.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.process_gift_purchase_offer(10, true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn process_gift_purchase_offer(&self, message_id: i32, accept: bool) -> Result<()> {
         let request = functions::payments::ResolveStarGiftOffer { decline: !accept, offer_msg_id: message_id };
         self.invoke(&request).await?;

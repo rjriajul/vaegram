@@ -7,6 +7,12 @@ use crate::utils::{get_chat_id, get_peer};
 
 impl Client {
     /// Returns channels similar to the given channel.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_similar_channels("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_similar_channels(&self, chat_id: impl Into<PeerRef>) -> Result<Vec<Chat>> {
         let channel = Some(self.resolve_channel(&chat_id.into()).await?);
         let found = self.invoke(&functions::channels::GetChannelRecommendations { channel }).await?;

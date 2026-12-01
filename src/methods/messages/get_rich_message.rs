@@ -9,6 +9,12 @@ impl Client {
     /// message is gone. User accounts only: a bot gets `BOT_METHOD_INVALID`.
     ///
     /// [`RichMessage::is_partial`]: crate::types::RichMessage::is_partial
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_rich_message("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_rich_message(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<Option<Message>> {
         let (chat_id, peer) = self.resolve(&chat_id.into()).await?;
         let found = self.invoke(&functions::messages::GetRichMessage { peer, id: message_id }).await?;

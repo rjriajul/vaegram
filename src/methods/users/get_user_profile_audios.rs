@@ -19,6 +19,14 @@ pub struct GetUserProfileAudios<'a> {
 
 impl Client {
     /// Lists the audios a user saved to their profile.
+    ///
+    /// Returns the audios as a `Vec<Audio>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_user_profile_audios(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_user_profile_audios(&self, user_id: impl Into<PeerRef>) -> GetUserProfileAudios<'_> {
         let pages = OffsetPages::starting_at(100, 0);
         GetUserProfileAudios { client: self, user_id: user_id.into(), user: None, total: None, pages }

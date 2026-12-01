@@ -15,6 +15,12 @@ impl Client {
     /// Creates a link that lets whoever opens it message you without paying.
     ///
     /// Awaiting returns a [`NoPaidMessagesToken`] with the token, its link and its expiry.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.export_no_paid_messages_token().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn export_no_paid_messages_token(&self) -> ExportNoPaidMessagesToken<'_> {
         ExportNoPaidMessagesToken { client: self, revoke: false, temporary: false }
     }

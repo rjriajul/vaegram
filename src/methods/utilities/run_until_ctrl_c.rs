@@ -13,6 +13,12 @@ impl Client {
     ///
     /// Once Ctrl-C is watched, tokio keeps it from ending the process for as long as the process runs, so a
     /// second Ctrl-C while handlers finish does nothing. If Ctrl-C can't be watched, this is just `run`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.run_until_ctrl_c().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn run_until_ctrl_c(&self) -> Result<()> {
         self.run_until(async {
             if tokio::signal::ctrl_c().await.is_err() {

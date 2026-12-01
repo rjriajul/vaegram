@@ -8,6 +8,12 @@ impl Client {
     ///
     /// The client keeps the last configuration it got and sends its hash, so Telegram answers with the whole
     /// configuration only when it changed.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_app_config().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_app_config(&self) -> Result<AppConfig> {
         let cached = self.0.app_config.lock().unwrap().clone();
         let hash = cached.as_ref().map_or(0, |c| c.hash);

@@ -6,6 +6,14 @@ use crate::types::{Document, InputSticker, MaskPosition, PeerRef, Upload};
 
 impl Client {
     /// Uploads a sticker file ahead of time for [`InputSticker`]. Its extension sets the format, as listed there.
+    ///
+    /// Returns the uploaded file as a `Document`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, sticker: vaegram::types::Upload<'_>) -> vaegram::Result<()> {
+    /// let _ = client.upload_sticker_file(123456789, sticker).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn upload_sticker_file(
         &self,
         user_id: impl Into<PeerRef>,

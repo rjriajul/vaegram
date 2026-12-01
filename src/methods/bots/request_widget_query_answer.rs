@@ -21,6 +21,12 @@ impl Client {
     /// Sends `data` (1-64 bytes) to the bot behind the widget in message `message_id`, as a tap in the widget does,
     /// and returns the bot's answer, which is `None` when it answered without data. Telegram allows each user 5
     /// queries per 5 seconds; the bot must answer within 15 seconds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, data: Vec<u8>) -> vaegram::Result<()> {
+    /// let _ = client.request_widget_query_answer("me", 10, data).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn request_widget_query_answer(
         &self,
         chat_id: impl Into<PeerRef>,

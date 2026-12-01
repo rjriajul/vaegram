@@ -21,6 +21,14 @@ impl Client {
     /// Lists the users and chats on a block list.
     ///
     /// Reads [`BlockList::Main`] unless [`block_list`](GetBlockedMessageSenders::block_list) picks another.
+    ///
+    /// Returns the senders as a `Vec<Chat>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_blocked_message_senders().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_blocked_message_senders(&self) -> GetBlockedMessageSenders<'_> {
         GetBlockedMessageSenders { client: self, list: BlockList::Main, pages: OffsetPages::starting_at(100, 0) }
     }

@@ -17,6 +17,12 @@ impl Client {
     /// error. A client that fails doesn't stop the others; call `stop` on each to end it.
     ///
     /// Fails with `Error::InvalidArgument` before running anything when the same client is given twice.
+    ///
+    /// ```no_run
+    /// # async fn f(clients: &[vaegram::Client]) -> vaegram::Result<()> {
+    /// vaegram::Client::compose(clients).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn compose(clients: &[Client]) -> Compose<'_> {
         Compose { clients, sequential: false }
     }

@@ -6,6 +6,12 @@ impl Client {
     /// Deletes messages in a chat of a business connection, for both sides.
     ///
     /// Takes 1 to 100 ids, otherwise it fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_business_messages("business_connection_id", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_business_messages(
         &self,
         business_connection_id: impl Into<String>,

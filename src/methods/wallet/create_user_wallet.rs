@@ -6,6 +6,14 @@ use crate::types::{PeerRef, UserTonWalletAddress};
 impl Client {
     /// Asks Telegram to create the user's wallet; `None` when it returns no address. This changes the user's
     /// account state, so call it only when you mean to.
+    ///
+    /// Returns the wallet address, or `None` when Telegram returns none.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_user_wallet(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn create_user_wallet(&self, user_id: impl Into<PeerRef>) -> Result<Option<UserTonWalletAddress>> {
         let id = vec![self.resolve_user(&user_id.into()).await?];
         let request = functions::wallet::GetUserAddresses { force: true, id, addresses: Vec::new() };

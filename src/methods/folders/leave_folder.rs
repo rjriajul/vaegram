@@ -17,6 +17,12 @@ impl Client {
     /// Leaves a shared folder.
     ///
     /// Awaiting removes the folder. The chats stay joined unless [`leave_chats`](LeaveFolder::leave_chats) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.leave_folder(10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn leave_folder(&self, folder_id: i32) -> LeaveFolder<'_> {
         LeaveFolder { client: self, folder_id, leave_chats: false }
     }

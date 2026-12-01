@@ -9,6 +9,12 @@ impl Client {
     /// Joins the given chats that were added to a shared folder.
     ///
     /// An empty `chat_ids` fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.join_folder_updates(10, vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn join_folder_updates(
         &self,
         folder_id: i32,

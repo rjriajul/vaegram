@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Suggests a birthday for a user to add to their profile.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.suggest_birthday(123456789, 14, 2, None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn suggest_birthday(
         &self,
         user_id: impl Into<PeerRef>,

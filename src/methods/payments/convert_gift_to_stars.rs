@@ -16,6 +16,12 @@ impl Client {
     ///
     /// `owned_gift_id` is the `owned_gift_id` of an [`OwnedGift`](crate::types::OwnedGift) or a unique gift slug;
     /// awaiting fails with `Error::InvalidArgument` if it is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.convert_gift_to_stars("owned_gift_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn convert_gift_to_stars(&self, owned_gift_id: impl Into<String>) -> ConvertGiftToStars<'_> {
         ConvertGiftToStars { client: self, owned_gift_id: owned_gift_id.into(), connection_id: None }
     }

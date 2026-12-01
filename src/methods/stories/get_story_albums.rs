@@ -5,6 +5,14 @@ use crate::types::{PeerRef, StoryAlbum};
 
 impl Client {
     /// Lists the story albums on a user's or channel's profile.
+    ///
+    /// Returns the albums as a `Vec<StoryAlbum>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_story_albums("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_story_albums(&self, chat_id: impl Into<PeerRef>) -> Result<Vec<StoryAlbum>> {
         let peer = self.resolve_peer(chat_id).await?;
         Ok(match self.invoke(&functions::stories::GetAlbums { peer, hash: 0 }).await? {

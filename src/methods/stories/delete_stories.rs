@@ -7,6 +7,12 @@ impl Client {
     /// Deletes stories of a chat and returns the ids that were deleted.
     ///
     /// Fails with `Error::InvalidArgument` if `story_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.delete_stories("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn delete_stories(&self, chat_id: impl Into<PeerRef>, story_ids: &[i32]) -> Result<Vec<i32>> {
         if story_ids.is_empty() {
             return Err(Error::InvalidArgument("delete_stories needs at least one story id"));

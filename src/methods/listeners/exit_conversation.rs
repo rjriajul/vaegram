@@ -13,6 +13,12 @@ impl Client {
     /// [`ignore`](crate::conversation::ConversationRef::ignore) or
     /// [`ignore_commands`](crate::conversation::ConversationRef::ignore_commands), or the conversation takes the
     /// command first. `stop_listening` never ends a conversation.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, message: vaegram::types::Message) -> vaegram::Result<()> {
+    /// let _ = client.exit_conversation("signup", &message);
+    /// # Ok(()) }
+    /// ```
     pub fn exit_conversation<T: ConversationUpdate>(&self, name: &str, update: &T) -> usize {
         self.0.conversations.exit(self, name, update)
     }

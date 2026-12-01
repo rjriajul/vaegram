@@ -25,6 +25,12 @@ pub struct CopyMediaGroup<'a> {
 
 impl Client {
     /// Copies the whole album that `message_id` belongs to, without a link to the original.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.copy_media_group("me", -1001234567890, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn copy_media_group(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -26,6 +26,12 @@ impl Client {
     /// `Error::InvalidArgument` if `shortcut` is empty, and with `QUICK_REPLIES_TOO_MUCH` or
     /// `REPLY_MESSAGES_TOO_MUCH` once the account's limit of shortcuts or of messages per shortcut is reached;
     /// [`check_quick_reply_shortcut`](Client::check_quick_reply_shortcut) tells beforehand.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.add_quick_reply_message("Hi", "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn add_quick_reply_message(
         &self,
         shortcut: impl Into<String>,

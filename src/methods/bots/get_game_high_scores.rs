@@ -5,7 +5,14 @@ use crate::raw::{base, functions, types};
 use crate::types::{GameHighScore, PeerRef};
 
 impl Client {
-    /// The top scores of the game in a chat message, plus `user_id` and their neighbours if they're further down.
+    /// Returns the top scores of the game in a chat message, plus `user_id` and their neighbours if they are
+    /// further down.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_game_high_scores("me", 10, 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_game_high_scores(
         &self,
         chat_id: impl Into<PeerRef>,
