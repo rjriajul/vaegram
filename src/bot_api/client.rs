@@ -11,7 +11,7 @@ use super::input_file::{self, Attachment};
 use crate::errors::{Error, Result, RpcError};
 
 const DEFAULT_URL: &str = "https://api.telegram.org";
-// Long enough for a getUpdates long poll of up to 50 seconds plus the answer.
+// How long a request may take, beyond the wait a `getUpdates` long poll asks Telegram for.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(75);
 // The most a connection may take to open, whatever the request timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -82,10 +82,20 @@ impl BotApi {
     /// Sends `method` with a JSON body built by hand and returns its `result` as it came, for the bridge, which
     /// reads only the fields it needs.
     pub(crate) async fn call(&self, method: &str, body: &Value) -> Result<Value> {
+        self.call_within(method, body, self.0.timeout).await
+    }
+
+    /// [`call`](Self::call) for a request Telegram holds open up to `hold` before it answers, as a `getUpdates`
+    /// long poll: it may take that much longer than the builder's timeout.
+    pub(crate) async fn call_holding(&self, method: &str, body: &Value, hold: Duration) -> Result<Value> {
+        self.call_within(method, body, self.0.timeout.saturating_add(hold)).await
+    }
+
+    async fn call_within(&self, method: &str, body: &Value, timeout: Duration) -> Result<Value> {
         let url = format!("{}/{method}", self.0.base);
         let body = serde_json::to_vec(body).map_err(invalid)?;
         let request = self.0.http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
-        read(request.timeout(self.0.timeout)).await
+        read(request.timeout(timeout)).await
     }
 
     /// [`call`](Self::call) with files: with any upload the body goes as `multipart/form-data`, every upload as a
@@ -131,8 +141,10 @@ impl BotApiBuilder {
         self
     }
 
-    /// How long one JSON request may take, 75 seconds unless set; it must be longer than any `getUpdates` timeout.
-    /// A file download may take as long as it needs, but waits this long at most for each piece of it.
+    /// How long one JSON request may take, 75 seconds unless set. The client's own `getUpdates` long poll may take
+    /// this long beyond the 50 seconds it asks Telegram to wait; a `getUpdates` sent through
+    /// [`invoke`](BotApi::invoke) has no such allowance, so its `timeout` must be shorter than this. A file download
+    /// may take as long as it needs, but waits this long at most for each piece of it.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self

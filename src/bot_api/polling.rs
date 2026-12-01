@@ -19,8 +19,9 @@ use crate::raw::{base, types};
 use crate::session::Incoming;
 use crate::session::internals::now;
 
-/// How long one `getUpdates` waits for an update, in seconds: under the HTTP client's 75-second timeout.
-const POLL_TIMEOUT: i64 = 50;
+/// How long one `getUpdates` waits for an update. The HTTP request may take this long beyond the client's timeout,
+/// so a short timeout doesn't cut every quiet poll.
+const POLL_WAIT: Duration = Duration::from_secs(50);
 /// The longest wait after failed polls in a row.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The kinds of update the bridge turns into TL ones; `getUpdates` leaves the others out, and `setWebhook` too unless
@@ -129,13 +130,13 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
             return None;
         }
         transport.offset.fetch_max(transport.handed.load(Ordering::Acquire), Ordering::AcqRel);
-        let body = if skip {
-            json!({ "offset": -1, "limit": 1, "timeout": 0 })
+        let (body, hold) = if skip {
+            (json!({ "offset": -1, "limit": 1, "timeout": 0 }), Duration::ZERO)
         } else {
             let offset = transport.offset.load(Ordering::Acquire);
-            json!({ "offset": offset, "timeout": POLL_TIMEOUT, "allowed_updates": ALLOWED })
+            (json!({ "offset": offset, "timeout": POLL_WAIT.as_secs(), "allowed_updates": ALLOWED }), POLL_WAIT)
         };
-        let updates = match transport.api.call("getUpdates", &body).await {
+        let updates = match transport.api.call_holding("getUpdates", &body, hold).await {
             Ok(Value::Array(updates)) => updates,
             Ok(_) => {
                 backoff(&mut failures, None).await;
