@@ -33,8 +33,11 @@ where
 }
 
 /// An update a conversation got from [`Conversation::wait_either`]: a new message or a button press.
+///
+/// The enum may gain variants, so match with a `_` arm.
 // Short-lived: each one is matched and moved out once, so boxing the larger variant would only add an allocation.
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Answer {
     /// A new message.

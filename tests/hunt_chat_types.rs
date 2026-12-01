@@ -10,7 +10,7 @@ use vaegram::Client;
 use vaegram::enums::{ChatMemberStatus, ChatType, PollType};
 use vaegram::filters;
 use vaegram::raw::{base, types};
-use vaegram::test::{Recorder, TestUpdate};
+use vaegram::test::{CallRecorder, TestUpdate};
 use vaegram::types::{
     ButtonStyle, ChatMemberUpdated, ChatPermissions, ChatPrivileges, ForceReply, InlineAction, InlineKeyboardButton,
     InlineKeyboardMarkup, KeyboardButton, KeyboardButtonPollType, KeyboardButtonRequestChat,
@@ -61,7 +61,7 @@ fn next_update(log: &Log) -> ChatMemberUpdated {
     updates.remove(0)
 }
 
-async fn feed(recorder: &Recorder, updates: types::Updates) {
+async fn feed(recorder: &CallRecorder, updates: types::Updates) {
     recorder.feed(TestUpdate::Raw(base::Updates::Updates(Box::new(updates)))).await;
 }
 

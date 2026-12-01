@@ -5,12 +5,12 @@
 //! [`any_state`](crate::filters::any_state), [`no_state`](crate::filters::no_state)); it gets the update and a
 //! [`Dialogue`] that reads and changes the conversation's state. The state is any `Clone` type of yours, usually an
 //! enum with a variant per step that carries what the earlier steps collected. A [`DialogueStorage`] keeps it:
-//! [`MemoryStorage`] in memory, `JsonFileStorage` (feature `dialogue-json`) in a file, or a backend of your own.
+//! [`DialogueMemoryStorage`] in memory, `JsonFileStorage` (feature `dialogue-json`) in a file, or a backend of your own.
 //! [`Scope`] picks whose conversation an update belongs to: by default each user's own in each chat.
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use vaegram::dialogue::{Dialogue, DialogueRouter, MemoryStorage};
+//! use vaegram::dialogue::{Dialogue, DialogueRouter, DialogueMemoryStorage};
 //! use vaegram::prelude::*;
 //!
 //! #[derive(Clone)]
@@ -20,7 +20,7 @@
 //! }
 //!
 //! # fn f(client: Client) {
-//! let mut signup = DialogueRouter::new("signup", MemoryStorage::new()).timeout(Duration::from_secs(600));
+//! let mut signup = DialogueRouter::new("signup", DialogueMemoryStorage::new()).timeout(Duration::from_secs(600));
 //! signup.on_message(filters::any_state(), filters::command("cancel"), |msg, dlg: Dialogue<Signup>| async move {
 //!     dlg.clear().await?;
 //!     msg.reply("Cancelled.").await
@@ -69,8 +69,8 @@ pub use handle::Dialogue;
 #[cfg(feature = "dialogue-json")]
 pub use json_file::JsonFileStorage;
 pub use key::{DialogueKey, Scope};
-pub use memory::MemoryStorage;
+pub use memory::DialogueMemoryStorage;
 pub use router::DialogueRouter;
-pub use storage::{DialogueStorage, Record};
+pub use storage::{DialogueRecord, DialogueStorage};
 
 pub use crate::filters::StateFilter;

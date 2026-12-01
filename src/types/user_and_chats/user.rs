@@ -52,7 +52,7 @@ pub struct User {
     /// Bots only: users can create topics in the bot chat.
     pub allows_users_to_create_topics: bool,
     /// Bots only: the bot chat shows its topics in a sidebar.
-    pub has_topics_sidebar: bool,
+    pub has_topic_sidebar: bool,
     /// Online status. `None` when Telegram did not send it.
     pub status: Option<UserStatus>,
     /// Unix time the user was last online. Set only when `status` is offline.
@@ -86,7 +86,7 @@ pub struct User {
     /// Bots only: monthly active users.
     pub active_users_count: Option<i32>,
     /// Bots only: inline queries ask for the user's location.
-    pub inline_needs_location: bool,
+    pub needs_inline_query_location: bool,
     /// Bots only: the hint shown in the inline query field.
     pub inline_query_placeholder: Option<String>,
     /// Bots only: you own this bot.
@@ -136,7 +136,7 @@ impl User {
             can_manage_bots: false,
             has_topics_enabled: false,
             allows_users_to_create_topics: false,
-            has_topics_sidebar: false,
+            has_topic_sidebar: false,
             status: None,
             last_online_date: None,
             next_offline_date: None,
@@ -153,7 +153,7 @@ impl User {
             phone_number: None,
             added_to_attachment_menu: false,
             active_users_count: None,
-            inline_needs_location: false,
+            needs_inline_query_location: false,
             inline_query_placeholder: None,
             can_be_edited: false,
             can_be_added_to_attachment_menu: false,
@@ -210,7 +210,7 @@ impl User {
                     can_manage_bots: u.bot_can_manage_bots,
                     has_topics_enabled: u.bot_forum_view,
                     allows_users_to_create_topics: u.bot_forum_can_manage_topics,
-                    has_topics_sidebar: u.bot_forum_sidebar,
+                    has_topic_sidebar: u.bot_forum_sidebar,
                     is_self: u.is_self,
                     is_contact: u.contact,
                     is_mutual_contact: u.mutual_contact,
@@ -224,7 +224,7 @@ impl User {
                     phone_number: u.phone.clone(),
                     added_to_attachment_menu: u.attach_menu_enabled,
                     active_users_count: u.bot_active_users,
-                    inline_needs_location: u.bot_inline_geo,
+                    needs_inline_query_location: u.bot_inline_geo,
                     inline_query_placeholder: u.bot_inline_placeholder.clone(),
                     can_be_edited: u.bot_can_edit,
                     can_be_added_to_attachment_menu: u.bot_attach_menu,
@@ -382,9 +382,9 @@ mod tests {
             (|u| u.stories_hidden = true, |u| u.is_stories_hidden),
             (|u| u.stories_unavailable = true, |u| u.is_stories_unavailable),
             (|u| u.attach_menu_enabled = true, |u| u.added_to_attachment_menu),
-            (|u| u.bot_inline_geo = true, |u| u.inline_needs_location),
+            (|u| u.bot_inline_geo = true, |u| u.needs_inline_query_location),
             (|u| u.bot_can_edit = true, |u| u.can_be_edited),
-            (|u| u.bot_forum_sidebar = true, |u| u.has_topics_sidebar),
+            (|u| u.bot_forum_sidebar = true, |u| u.has_topic_sidebar),
         ];
         for (i, (set, get)) in cases.iter().enumerate() {
             let mut user = raw(7);

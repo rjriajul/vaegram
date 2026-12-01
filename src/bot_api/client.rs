@@ -31,26 +31,6 @@ struct Inner {
     timeout: Duration,
 }
 
-/// A group that became a supergroup: the Bot API refused a request to the group and named the supergroup, which
-/// takes the group's requests from now on. It comes inside `Error::Other`; [`Error::downcast_ref`] reads it back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChatMigrated(i64);
-
-impl ChatMigrated {
-    /// The supergroup's id, Bot API style (`-100…`).
-    pub fn chat_id(&self) -> i64 {
-        self.0
-    }
-}
-
-impl fmt::Display for ChatMigrated {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the group is now the supergroup {}; send to that chat instead", self.0)
-    }
-}
-
-impl std::error::Error for ChatMigrated {}
-
 /// Builder for [`BotApi`], made by [`BotApi::builder`].
 #[must_use]
 pub struct BotApiBuilder {
@@ -91,9 +71,9 @@ impl BotApi {
     ///
     /// A request holding an [`InputFile::Upload`](super::InputFile::Upload) goes as `multipart/form-data`,
     /// others as JSON. Telegram's errors come back as [`Error::Rpc`]; a `retry_after` becomes `420 FLOOD_WAIT_<n>`,
-    /// so [`Error::flood_wait`] works as for MTProto, and a `migrate_to_chat_id` becomes a [`ChatMigrated`] in
-    /// `Error::Other`. A JSON request may take the builder's [`timeout`](BotApiBuilder::timeout) in all; an upload
-    /// isn't bounded as a whole, as a big file on a slow link takes as long as it takes.
+    /// so [`Error::flood_wait`] works as for MTProto, and a `migrate_to_chat_id` becomes
+    /// [`Error::ChatMigrated`]. A JSON request may take the builder's [`timeout`](BotApiBuilder::timeout) in all; an
+    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes.
     pub async fn invoke<R: Request>(&self, request: &R) -> Result<R::Response> {
         let (json, uploads) = input_file::collect(request).map_err(invalid)?;
         self.call_with_files(R::NAME, json, uploads).await
@@ -270,7 +250,7 @@ impl Envelope {
                 return Err(Error::Rpc(RpcError::new(420, "FLOOD_WAIT", Some(seconds))));
             }
             Some(Parameters { migrate_to_chat_id: Some(chat_id), .. }) => {
-                return Err(Error::other(ChatMigrated(chat_id)));
+                return Err(Error::ChatMigrated { chat_id });
             }
             _ => {}
         }
@@ -314,7 +294,7 @@ mod tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::{BotApi, ChatMigrated, Envelope, Field, error_name, form_fields};
+    use super::{BotApi, Envelope, Field, error_name, form_fields};
     use crate::bot_api::input_file::marker;
     use crate::errors::Error;
 
@@ -344,7 +324,7 @@ mod tests {
             r#"{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1001}}"#,
         );
         let error = moved.into_result::<bool>().unwrap_err();
-        assert_eq!(error.downcast_ref::<ChatMigrated>().map(ChatMigrated::chat_id), Some(-1001));
+        assert!(matches!(error, Error::ChatMigrated { chat_id: -1001 }), "{error}");
         assert!(error.to_string().contains("-1001"), "{error}");
     }
 

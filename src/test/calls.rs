@@ -15,7 +15,7 @@ const DELETE_CHANNEL_MESSAGES: u32 = functions::channels::DeleteMessages::CONSTR
 const SET_BOT_CALLBACK_ANSWER: u32 = functions::messages::SetBotCallbackAnswer::CONSTRUCTOR_ID;
 const SEND_REACTION: u32 = functions::messages::SendReaction::CONSTRUCTOR_ID;
 
-/// A request a test client sent, as its [`Recorder`](super::Recorder) saw it.
+/// A request a test client sent, as its [`CallRecorder`](super::CallRecorder) saw it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RecordedCall {
