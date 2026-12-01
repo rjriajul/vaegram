@@ -4,7 +4,26 @@ use crate::raw::{base, types};
 use crate::types::{LoginUrl, PeerRef, SwitchInlineQueryChosenChat, WebAppInfo};
 
 /// A keyboard of buttons attached to a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Build it row by row: each button joins the last row, and [`row`](Self::row) starts the next one.
+///
+/// ```
+/// use vaegram::types::{ButtonStyle, InlineKeyboardButton, InlineKeyboardMarkup};
+///
+/// let keyboard = InlineKeyboardMarkup::default()
+///     .callback("Yes", "yes")
+///     .callback("No", "no")
+///     .row()
+///     .button(InlineKeyboardButton::callback("Delete", "delete").style(ButtonStyle::Danger));
+/// assert_eq!(keyboard.rows.len(), 2);
+/// ```
+///
+/// For a list of unknown length, two buttons a row:
+/// `InlineKeyboardMarkup::new(buttons.chunks(2).map(<[_]>::to_vec))`.
+///
+/// A keyboard with no buttons is still sent as an empty keyboard; to remove one, pass `None` to
+/// `edit_reply_markup`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct InlineKeyboardMarkup {
@@ -28,10 +47,45 @@ impl InlineKeyboardMarkup {
         self
     }
 
+    /// Adds `button` to the last row, starting the first row if there is none. After
+    /// [`new`](Self::new), that is the last row passed in.
+    #[must_use]
+    pub fn button(mut self, button: InlineKeyboardButton) -> Self {
+        append_buttons(&mut self.rows, [button]);
+        self
+    }
+
+    /// Adds each of `buttons` to the last row, as [`button`](Self::button) does.
+    #[must_use]
+    pub fn buttons(mut self, buttons: impl IntoIterator<Item = InlineKeyboardButton>) -> Self {
+        append_buttons(&mut self.rows, buttons);
+        self
+    }
+
+    /// Adds a button that sends `data` to the bot, as [`InlineKeyboardButton::callback`].
+    #[must_use]
+    pub fn callback(self, text: impl Into<String>, data: impl Into<String>) -> Self {
+        self.button(InlineKeyboardButton::callback(text, data))
+    }
+
+    /// Adds a button that opens a link, as [`InlineKeyboardButton::url`].
+    #[must_use]
+    pub fn url(self, text: impl Into<String>, url: impl Into<String>) -> Self {
+        self.button(InlineKeyboardButton::url(text, url))
+    }
+
+    /// Starts a new row for the next buttons. Does nothing while the last row is empty, so the keyboard never
+    /// sends an empty row; until a button lands in it, the new row still counts in `rows`.
+    #[must_use]
+    pub fn row(mut self) -> Self {
+        start_row(&mut self.rows);
+        self
+    }
+
     /// Resolves the users that profile and login buttons name. Each user not known yet costs a request.
     pub(crate) async fn write(&self, client: &Client) -> Result<base::ReplyMarkup> {
         let mut rows = Vec::with_capacity(self.rows.len());
-        for row in &self.rows {
+        for row in self.rows.iter().filter(|row| !row.is_empty()) {
             let mut buttons = Vec::with_capacity(row.len());
             for button in row {
                 buttons.push(button.write(client).await?);
@@ -54,6 +108,25 @@ impl InlineKeyboardMarkup {
             Some(markup) => Ok(Some(markup.write(client).await?)),
             None => Ok(None),
         }
+    }
+}
+
+/// Adds `buttons` to the last row of a keyboard, creating the first row only when there is a button to put in it.
+pub(super) fn append_buttons<T>(rows: &mut Vec<Vec<T>>, buttons: impl IntoIterator<Item = T>) {
+    let mut buttons = buttons.into_iter().peekable();
+    if buttons.peek().is_none() {
+        return;
+    }
+    match rows.last_mut() {
+        Some(row) => row.extend(buttons),
+        None => rows.push(buttons.collect()),
+    }
+}
+
+/// Opens an empty row after a filled one; writers skip empty rows.
+pub(super) fn start_row<T>(rows: &mut Vec<Vec<T>>) {
+    if rows.last().is_some_and(|row| !row.is_empty()) {
+        rows.push(Vec::new());
     }
 }
 
@@ -315,6 +388,35 @@ mod tests {
         let markup = InlineKeyboardMarkup::new([vec![InlineKeyboardButton::callback("a", "b")]]);
         assert!(markup.clone().force_reply(true).force_reply);
         assert!(!markup.force_reply(true).force_reply(false).force_reply);
+    }
+
+    #[test]
+    fn builder_fills_rows_in_order_and_ignores_extra_breaks() {
+        let keyboard = InlineKeyboardMarkup::default()
+            .row()
+            .callback("a", "1")
+            .url("b", "https://t.me")
+            .row()
+            .row()
+            .buttons([InlineKeyboardButton::disabled("c"), InlineKeyboardButton::disabled("d")])
+            .buttons([]);
+        let labels: Vec<Vec<&str>> =
+            keyboard.rows.iter().map(|row| row.iter().map(|b| b.text.as_str()).collect()).collect();
+        assert_eq!(labels, [vec!["a", "b"], vec!["c", "d"]]);
+        assert_eq!(keyboard.rows[0][0].action, InlineAction::Callback("1".into()));
+        assert_eq!(InlineKeyboardMarkup::default().buttons([]).row().rows.len(), 0);
+
+        let appended = InlineKeyboardMarkup::new([vec![InlineKeyboardButton::disabled("x")]]).callback("y", "y");
+        assert_eq!(appended.rows.len(), 1);
+        assert_eq!(appended.rows[0][1].text, "y");
+    }
+
+    #[tokio::test]
+    async fn empty_rows_are_not_sent() {
+        let keyboard = InlineKeyboardMarkup::new([vec![], vec![InlineKeyboardButton::disabled("a")]]).row();
+        assert_eq!(keyboard.rows.len(), 3);
+        let rows = inline(keyboard.write(&Client::offline()).await.unwrap()).rows;
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
