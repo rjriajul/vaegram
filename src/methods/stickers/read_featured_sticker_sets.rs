@@ -6,6 +6,12 @@ impl Client {
     /// Marks featured sticker sets as seen.
     ///
     /// Fails with `Error::InvalidArgument` if `set_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.read_featured_sticker_sets(&[1234567890]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn read_featured_sticker_sets(&self, set_ids: &[i64]) -> Result<()> {
         if set_ids.is_empty() {
             return Err(Error::InvalidArgument("read_featured_sticker_sets needs at least one set id"));

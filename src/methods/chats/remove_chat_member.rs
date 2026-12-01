@@ -19,6 +19,12 @@ impl Client {
     /// and then unbans, which also lifts any restriction the member had and any ban they already had: a banned user
     /// ends up free to join again. It is not atomic: if the unban fails, the member stays banned and its error is
     /// returned.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.remove_chat_member("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn remove_chat_member(&self, chat_id: impl Into<PeerRef>, user_id: impl Into<PeerRef>) -> RemoveChatMember<'_> {
         RemoveChatMember { client: self, chat_id: chat_id.into(), user_id: user_id.into() }
     }

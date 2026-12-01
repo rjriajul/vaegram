@@ -20,6 +20,12 @@ impl Client {
     /// Gifts Premium for `month_count` months to a user, paid in Stars.
     ///
     /// Fails with `Error::InvalidArgument` if `user_id` is not a user.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.gift_premium_subscription(123456789, 3).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn gift_premium_subscription(
         &self,
         user_id: impl Into<PeerRef>,

@@ -19,6 +19,12 @@ impl Client {
     /// Stops updating a live location message.
     ///
     /// Awaiting the request returns the edited [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.stop_message_live_location("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn stop_message_live_location(
         &self,
         chat_id: impl Into<PeerRef>,

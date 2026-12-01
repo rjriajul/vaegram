@@ -24,6 +24,12 @@ impl Client {
     /// Pays a [`PaymentForm`] from [`Client::get_payment_form`].
     ///
     /// Awaiting returns a [`PaymentResult`], which holds a URL when the provider asks for verification.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, form: vaegram::types::PaymentForm) -> vaegram::Result<()> {
+    /// let _ = client.send_payment_form(form).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_payment_form(&self, form: PaymentForm) -> SendPaymentForm<'_> {
         SendPaymentForm {
             client: self,

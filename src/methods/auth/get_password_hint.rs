@@ -4,6 +4,12 @@ use crate::raw::{base, functions};
 
 impl Client {
     /// Returns the hint of the cloud password. `None` if there is no password or it has no hint.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_password_hint().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_password_hint(&self) -> Result<Option<String>> {
         let base::account::Password::Password(p) = self.invoke(&functions::account::GetPassword {}).await?;
         Ok(p.hint.filter(|h| !h.is_empty()))

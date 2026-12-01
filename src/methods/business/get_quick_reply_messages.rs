@@ -18,6 +18,12 @@ impl Client {
     /// The messages are in the account's own chat, with ids from a sequence of their own that only quick reply
     /// methods such as [`send_quick_reply_messages`](Client::send_quick_reply_messages) and
     /// [`edit_quick_reply_message`](Client::edit_quick_reply_message) understand.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_quick_reply_messages(10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_quick_reply_messages(&self, shortcut_id: i32) -> GetQuickReplyMessages<'_> {
         GetQuickReplyMessages { client: self, shortcut_id, message_ids: None }
     }

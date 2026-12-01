@@ -20,6 +20,14 @@ impl Client {
     /// Lists the votes cast in the poll of a message, 50 per request.
     ///
     /// Walks every option unless [`option`](GetPollVotes::option) is set.
+    ///
+    /// Awaiting the pager collects every vote into a `Vec<PollVote>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_poll_votes("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_poll_votes(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> GetPollVotes<'_> {
         GetPollVotes { client: self, chat_id: chat_id.into(), message_id, option: None, pages: OffsetPages::new(50) }
     }

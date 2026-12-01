@@ -9,6 +9,12 @@ impl Client {
     /// makes no sense.
     ///
     /// Calls already in flight keep the options they started with.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_link_preview_options(None);
+    /// # Ok(()) }
+    /// ```
     pub fn set_link_preview_options(&self, options: Option<LinkPreviewOptions>) {
         *self.0.link_preview_options.lock().unwrap_or_else(PoisonError::into_inner) = options;
     }

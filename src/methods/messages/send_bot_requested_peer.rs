@@ -12,6 +12,12 @@ impl Client {
     /// [`KeyboardButtonRequestChat`](crate::types::KeyboardButtonRequestChat)). Fails with
     /// [`Error::InvalidArgument`] when `peers` is empty, and with a Telegram error when the peers don't match what
     /// the button asks for.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_bot_requested_peer("me", 10, 1, vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_bot_requested_peer(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -4,6 +4,14 @@ use crate::raw::{base, functions};
 
 impl Client {
     /// Asks Telegram for a short name that fits a sticker set `title`.
+    ///
+    /// Returns the name as a `String`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_suggested_sticker_set_name("Cat Club").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_suggested_sticker_set_name(&self, title: &str) -> Result<String> {
         let request = functions::stickers::SuggestShortName { title: title.into() };
         let base::stickers::SuggestedShortName::SuggestedShortName(name) = self.invoke(&request).await?;

@@ -27,6 +27,15 @@ impl Client {
     /// Swaps the account's wallet for one you hold the key to.
     ///
     /// Returns the new [`TonWalletState`]. The old wallet is detached.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     proof: vaegram::types::TonWalletOwnershipProof,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.replace_ton_wallet(proof).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn replace_ton_wallet(&self, proof: TonWalletOwnershipProof) -> ReplaceTonWallet<'_> {
         ReplaceTonWallet { client: self, proof, password: None, anchor_public_key: None }
     }

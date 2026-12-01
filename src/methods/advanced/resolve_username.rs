@@ -7,6 +7,14 @@ use crate::utils::get_peer_id;
 impl Client {
     /// Always asks Telegram. Chat arguments given as `@username` use the stored peer instead while the name was
     /// seen less than 8 hours ago.
+    ///
+    /// Returns its id as an `i64`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.resolve_username("my_new_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn resolve_username(&self, username: &str) -> Result<i64> {
         let request =
             functions::contacts::ResolveUsername { username: username.trim_start_matches('@').into(), referer: None };

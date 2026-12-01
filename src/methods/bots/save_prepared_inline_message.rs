@@ -16,6 +16,17 @@ impl Client {
     /// Stores a message that `user_id` can share from the bot's Mini App.
     ///
     /// Without any `allow_*` option it can go to every chat type.
+    ///
+    /// Awaiting the request returns the `PreparedInlineMessage` with the id the Mini App hands back.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     result: vaegram::types::InlineQueryResult,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.save_prepared_inline_message(123456789, result).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn save_prepared_inline_message(
         &self,
         user_id: impl Into<PeerRef>,

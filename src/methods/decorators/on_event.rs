@@ -11,6 +11,12 @@ impl Client {
     /// With no listener, an unhandled handler error and a failed storage call are printed to stderr as a line
     /// starting with `vaegram:`; with one, they only come here. A listener can only be set once the client is
     /// built, so what the storage reports while it opens is always printed.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_event(|event| { let _ = event; });
+    /// # Ok(()) }
+    /// ```
     pub fn on_event<F>(&self, callback: F)
     where
         F: Fn(ClientEvent) + Send + Sync + 'static,

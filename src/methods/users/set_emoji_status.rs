@@ -17,6 +17,12 @@ impl Client {
     ///
     /// For a collectible status, pass `None` here and use [`collectible_id`](SetEmojiStatus::collectible_id). Setting
     /// both fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_emoji_status(None).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_emoji_status(&self, custom_emoji_id: Option<i64>) -> SetEmojiStatus<'_> {
         SetEmojiStatus { client: self, custom_emoji_id, collectible_id: None, until: None }
     }

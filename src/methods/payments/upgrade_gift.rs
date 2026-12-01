@@ -17,6 +17,12 @@ impl Client {
     ///
     /// `owned_gift_id` is the `owned_gift_id` of an owned gift, or a unique gift's slug. Awaiting fails with
     /// `Error::InvalidArgument` if it is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.upgrade_gift("owned_gift_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn upgrade_gift(&self, owned_gift_id: impl Into<String>) -> UpgradeGift<'_> {
         UpgradeGift {
             client: self,

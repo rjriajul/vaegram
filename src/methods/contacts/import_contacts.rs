@@ -6,6 +6,15 @@ use crate::types::{InputPhoneContact, User};
 
 impl Client {
     /// Imports phone contacts and returns the users Telegram matched to them.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     contacts: &[vaegram::types::InputPhoneContact],
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.import_contacts(contacts).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn import_contacts(&self, contacts: &[InputPhoneContact]) -> Result<Vec<User>> {
         let contacts = contacts
             .iter()

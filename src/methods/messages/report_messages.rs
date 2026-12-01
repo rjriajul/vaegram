@@ -18,6 +18,14 @@ impl Client {
     ///
     /// Awaiting it without an option asks Telegram for the options to choose from, and each answer says what the
     /// next step needs.
+    ///
+    /// Awaiting the request returns the [`ReportResult`] for this step.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.report_messages("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn report_messages(&self, chat_id: impl Into<PeerRef>, message_ids: &[i32]) -> ReportMessages<'_> {
         ReportMessages {
             client: self,

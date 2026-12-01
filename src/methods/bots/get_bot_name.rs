@@ -13,6 +13,12 @@ impl Client {
     /// Returns this bot's default name, the one users of a language without its own see.
     ///
     /// [`language_code`](GetBotName::language_code) returns the one for a language instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_name().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_bot_name(&self) -> GetBotName<'_> {
         GetBotName { client: self, language_code: String::new() }
     }

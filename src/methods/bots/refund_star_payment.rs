@@ -5,6 +5,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Refunds a Stars payment made to the bot, found by its payment charge id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.refund_star_payment(123456789, "charge_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn refund_star_payment(
         &self,
         user_id: impl Into<PeerRef>,

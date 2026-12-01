@@ -14,6 +14,14 @@ pub struct GetSavedDialogs<'a> {
 
 impl Client {
     /// Lists the dialogs Saved Messages is split into, one per original chat or sender.
+    ///
+    /// Awaiting the pager collects every dialog into a `Vec<SavedDialog>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_saved_dialogs().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_saved_dialogs(&self) -> GetSavedDialogs<'_> {
         GetSavedDialogs { client: self, pages: DialogPages::new() }
     }

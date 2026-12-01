@@ -50,6 +50,14 @@ impl Client {
     ///
     /// Telegram allows a few free searches a day. After that each one costs Stars, up to the cap set with
     /// [`allow_paid_stars`](SearchPosts::allow_paid_stars).
+    ///
+    /// Awaiting the pager collects every post into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_posts().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_posts(&self) -> SearchPosts<'_> {
         SearchPosts { client: self, query: None, hashtag: None, allow_paid_stars: None, pages: Pages::by_rate() }
     }

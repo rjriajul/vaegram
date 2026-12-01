@@ -9,6 +9,12 @@ impl Client {
     /// Returns how many members a group or channel has.
     ///
     /// Fails with [`Error::Unexpected`] if Telegram sends no member count.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_members_count("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_members_count(&self, chat_id: impl Into<PeerRef>) -> Result<i32> {
         // The Bot API's `getChat` carries no count; `getChatMemberCount` does.
         #[cfg(feature = "bot-api")]

@@ -22,6 +22,14 @@ impl Client {
     /// `listen`, and `f` runs through the handler pipeline: `on_error`, `ordered` and `max_concurrent_handlers` apply.
     /// It expires silently after its timeout (the client's `listener_timeout`, 5 minutes unless set);
     /// `remove_handler` removes it sooner. Fails with `Error::ListenerStopped` between runs.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.register_next_step_handler(|message: vaegram::types::Message| async move {
+    ///     message.reply("Hi!").await
+    /// });
+    /// # Ok(()) }
+    /// ```
     pub fn register_next_step_handler<T, F, Fut, R>(&self, f: F) -> RegisterNextStepHandler<'_, T>
     where
         T: Listenable,

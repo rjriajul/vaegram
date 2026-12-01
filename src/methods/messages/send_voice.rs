@@ -18,6 +18,12 @@ impl Client {
     /// Sends a voice note.
     ///
     /// Awaiting the request uploads the file if needed and returns the sent [`crate::types::Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_voice("me", "voice.ogg").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_voice<'a>(&'a self, chat_id: impl Into<PeerRef>, voice: impl Into<FileSource<'a>>) -> SendVoice<'a> {
         let media = InputMedia::voice(voice);
         SendVoice { client: self, chat_id: chat_id.into(), media, options: SendOptions::default(), progress: None }

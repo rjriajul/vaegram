@@ -8,6 +8,12 @@ impl Client {
     /// Asks Telegram to send the code for `phone_number` again.
     ///
     /// Use the `phone_code_hash` it returns from then on.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.resend_code("+15551234567", "phone_code_hash").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn resend_code(&self, phone_number: &str, phone_code_hash: &str) -> Result<SentCode> {
         let request = functions::auth::ResendCode {
             phone_number: phone_number.into(),

@@ -7,6 +7,12 @@ impl Client {
     /// Returns a Mini App of a bot by its short name.
     ///
     /// Fails with `Error::InvalidArgument` if `short_name` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_app(123456789, "app").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_bot_app(&self, bot_id: impl Into<PeerRef>, short_name: impl Into<String>) -> Result<BotApp> {
         let short_name = short_name.into();
         if short_name.is_empty() {

@@ -21,6 +21,14 @@ impl Client {
     /// Sets a user's score in a game message.
     ///
     /// Fails unless the score beats the user's current one. See [`SetGameScore::force`].
+    ///
+    /// Awaiting the request returns the edited `Message`, or `None` when Telegram doesn't report it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_game_score("me", 10, 123456789, 0).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_game_score(
         &self,
         chat_id: impl Into<PeerRef>,

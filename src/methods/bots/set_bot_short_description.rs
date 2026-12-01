@@ -15,6 +15,12 @@ impl Client {
     /// Sets this bot's short description for every language that has none of its own.
     ///
     /// [`language_code`](SetBotShortDescription::language_code) sets it for one language instead.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_bot_short_description("Cat pictures.").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_bot_short_description(&self, short_description: impl Into<String>) -> SetBotShortDescription<'_> {
         SetBotShortDescription {
             client: self,

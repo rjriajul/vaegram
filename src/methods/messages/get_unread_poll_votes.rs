@@ -16,6 +16,14 @@ pub struct GetUnreadPollVotes<'a> {
 
 impl Client {
     /// Walks your polls in a chat that have votes you haven't seen, newest first.
+    ///
+    /// Awaiting the pager collects every poll into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_unread_poll_votes("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_unread_poll_votes(&self, chat_id: impl Into<PeerRef>) -> GetUnreadPollVotes<'_> {
         GetUnreadPollVotes { client: self, chat_id: chat_id.into(), top_msg_id: None, pages: Pages::new() }
     }

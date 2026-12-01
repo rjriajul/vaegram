@@ -4,6 +4,14 @@ use crate::types::{ChatInviteLink, PeerRef};
 
 impl Client {
     /// Renames a subscription link, the only thing Telegram lets you change on one.
+    ///
+    /// Returns the edited `ChatInviteLink`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_chat_subscription_invite_link("me", "https://t.me/+abcdefghij", "Monthly").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn edit_chat_subscription_invite_link(
         &self,
         chat_id: impl Into<PeerRef>,

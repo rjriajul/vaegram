@@ -9,6 +9,12 @@ impl Client {
     ///
     /// Fetches the password settings and answers Telegram's SRP check with `password`. Saves the session
     /// and returns the signed-in user.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_password("hunter2").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_password(&self, password: &str) -> Result<User> {
         let auth = self.check_password_raw(password).await?;
         self.authorized(auth).await

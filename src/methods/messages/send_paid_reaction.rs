@@ -21,6 +21,12 @@ impl Client {
     ///
     /// A `star_count` below 1 or above `i32::MAX` fails with `Error::InvalidArgument`. Awaiting the request returns
     /// `()`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_paid_reaction("me", 10, 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_paid_reaction(
         &self,
         chat_id: impl Into<PeerRef>,

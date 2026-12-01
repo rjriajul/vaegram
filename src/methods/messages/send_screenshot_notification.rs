@@ -6,6 +6,12 @@ use crate::types::{PeerRef, ReplyParameters};
 
 impl Client {
     /// Tells a private chat that a screenshot of it was taken.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.send_screenshot_notification("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn send_screenshot_notification(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         let (chat_id, peer) = self.resolve(&chat_id.into()).await?;
         let reply_to = ReplyParameters::new(0).write(self, chat_id).await?;

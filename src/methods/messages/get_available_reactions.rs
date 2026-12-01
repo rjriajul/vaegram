@@ -5,6 +5,12 @@ use crate::types::AvailableReaction;
 
 impl Client {
     /// Returns the reactions Telegram offers.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_available_reactions().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_available_reactions(&self) -> Result<Vec<AvailableReaction>> {
         match self.invoke(&functions::messages::GetAvailableReactions { hash: 0 }).await? {
             base::messages::AvailableReactions::AvailableReactions(r) => {

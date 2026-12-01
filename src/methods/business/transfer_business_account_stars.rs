@@ -4,6 +4,12 @@ use crate::raw::{base, types};
 
 impl Client {
     /// Transfers Stars from the business account behind a connection to this bot.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.transfer_business_account_stars("business_connection_id", 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn transfer_business_account_stars(
         &self,
         business_connection_id: impl Into<String>,

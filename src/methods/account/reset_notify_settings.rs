@@ -7,6 +7,12 @@ impl Client {
     /// Resets the notification settings of every chat, and the account-wide defaults, to Telegram's defaults.
     ///
     /// This drops every mute and every other exception at once.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.reset_notify_settings().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn reset_notify_settings(&self) -> Result<()> {
         accepted(self.invoke(&functions::account::ResetNotifySettings {}).await?)
     }

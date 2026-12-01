@@ -20,6 +20,14 @@ impl Client {
     /// dispatcher sends the requests, so they go out untagged even inside [`tagged`](crate::observe::tagged). What
     /// waits out a FLOOD_WAIT or a back-off isn't asked sooner, and neither is updates.getState after one failed:
     /// asking early only fails again.
+    ///
+    /// Awaiting it returns how many messages and then how many other updates came back.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.recover_gaps().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn recover_gaps(&self) -> RecoverGaps<'_> {
         RecoverGaps { client: self, chat_ids: None }
     }

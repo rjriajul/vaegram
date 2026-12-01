@@ -10,6 +10,12 @@ impl Client {
     ///
     /// Users the client hasn't seen are still requested, with an access hash of 0. Compare
     /// [`get_messages`](Client::get_messages), which has the same shape.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_users(vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_users(&self, user_ids: impl IntoIterator<Item = impl Into<PeerRef>>) -> Result<Vec<Option<User>>> {
         let users: Vec<PeerRef> = user_ids.into_iter().map(Into::into).collect();
         let mut user_ids = Vec::with_capacity(users.len());

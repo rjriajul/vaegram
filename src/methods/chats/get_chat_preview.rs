@@ -6,6 +6,14 @@ use crate::types::{ChatPreview, PeerRef};
 impl Client {
     /// Reads what an invite link shows about its chat without joining it. `chat` is filled when the account is
     /// already a member or may peek into the chat.
+    ///
+    /// Returns the `ChatPreview` for the link.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_preview("https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_preview(&self, invite_link: &str) -> Result<ChatPreview> {
         let PeerRef::Invite(hash) = PeerRef::from(invite_link) else {
             return Err(Error::InvalidArgument("get_chat_preview takes an invite link"));

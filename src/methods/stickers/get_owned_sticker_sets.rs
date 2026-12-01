@@ -16,6 +16,14 @@ pub struct GetOwnedStickerSets<'a> {
 
 impl Client {
     /// Lists the sticker sets the account created.
+    ///
+    /// Awaiting the pager collects every set into a `Vec<StickerSet>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_owned_sticker_sets().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_owned_sticker_sets(&self) -> GetOwnedStickerSets<'_> {
         GetOwnedStickerSets { client: self, pages: SetPages::new() }
     }

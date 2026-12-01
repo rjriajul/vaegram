@@ -4,6 +4,12 @@ impl Client {
     /// Ends every upload and download in flight with `Error::Disconnected`, and the calls in flight to other data
     /// centers, which share those connections. It doesn't wait, so a `.progress` callback can call it. The next
     /// transfer connects again. To cancel a single transfer, drop its future.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.stop_transmission();
+    /// # Ok(()) }
+    /// ```
     pub fn stop_transmission(&self) {
         self.0.transfers.close_all();
     }

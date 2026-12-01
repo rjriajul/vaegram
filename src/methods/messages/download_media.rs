@@ -99,6 +99,12 @@ impl Client {
     /// anything is sent. An expired file reference fails the download.
     /// [`Message::download`](crate::types::Message::download) and `Story::download` re-read their source once and
     /// retry.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let bytes = client.download_media("AgACAgQAAxkBAAIAAAA").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn download_media(&self, media: impl TryInto<FileLocation, Error: Into<Error>>) -> DownloadMedia<'_> {
         DownloadMedia::new(self, media.try_into().map_err(Into::into), None)
     }

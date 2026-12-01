@@ -12,6 +12,14 @@ pub struct GetRecentStickers<'a> {
 
 impl Client {
     /// Lists the stickers the account used recently.
+    ///
+    /// Awaiting the pager collects every sticker into a `Vec<Sticker>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_recent_stickers().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_recent_stickers(&self) -> GetRecentStickers<'_> {
         GetRecentStickers { client: self, attached: false }
     }

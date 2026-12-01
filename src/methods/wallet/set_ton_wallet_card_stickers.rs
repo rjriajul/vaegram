@@ -16,6 +16,15 @@ impl Client {
     /// Sets or updates the stickers and background on the account's TON wallet card.
     ///
     /// User accounts only. Returns the updated [`TonWalletCard`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     stickers: Vec<vaegram::types::InputTonWalletCardSticker>,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.set_ton_wallet_card_stickers(stickers).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_ton_wallet_card_stickers(
         &self,
         stickers: impl IntoIterator<Item = InputTonWalletCardSticker>,

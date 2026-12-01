@@ -17,6 +17,12 @@ impl Client {
     ///
     /// [`scope`](DeleteBotCommands::scope) and [`language_code`](DeleteBotCommands::language_code) pick another
     /// list. Users the deleted list covered see the next wider one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.delete_bot_commands().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_bot_commands(&self) -> DeleteBotCommands<'_> {
         DeleteBotCommands { client: self, scope: BotCommandScope::Default, language_code: String::new() }
     }

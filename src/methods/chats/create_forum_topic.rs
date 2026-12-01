@@ -20,6 +20,12 @@ impl Client {
     ///
     /// Awaiting returns the new [`ForumTopic`], built from the service message in Telegram's reply. Fails with
     /// `Error::Unexpected` if the reply holds no such message.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_forum_topic("me", "Cat Club").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_forum_topic(&self, chat_id: impl Into<PeerRef>, title: impl Into<String>) -> CreateForumTopic<'_> {
         CreateForumTopic {
             client: self,

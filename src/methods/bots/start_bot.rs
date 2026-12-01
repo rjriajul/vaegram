@@ -6,6 +6,14 @@ use crate::types::{Message, PeerRef};
 
 impl Client {
     /// Starts a bot with a deep-link parameter, in its private chat or in a group (`chat_id`).
+    ///
+    /// Returns the message the bot sends with it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.start_bot(123456789, "me", "start").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn start_bot(
         &self,
         bot_id: impl Into<PeerRef>,

@@ -5,6 +5,14 @@ impl Client {
     /// and `true` again once it is back, at the same points `on_disconnect` and `on_connect` run; renewing a
     /// `pfs` temporary key doesn't count. After `disconnect`, or once the session ended for good, it stays `false`.
     /// `stop` only ends `run`, so the connection stays up. File connections don't count.
+    ///
+    /// Returns whether it is up right now.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.is_connected();
+    /// # Ok(()) }
+    /// ```
     pub fn is_connected(&self) -> bool {
         self.session().is_connected()
     }

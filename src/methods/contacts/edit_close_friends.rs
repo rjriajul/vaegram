@@ -8,6 +8,12 @@ impl Client {
     /// Replaces your close friends list with these users.
     ///
     /// An empty list clears it. Fails with `Error::InvalidArgument` if an id names a chat or a channel.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.edit_close_friends(vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn edit_close_friends(&self, user_ids: impl IntoIterator<Item = impl Into<PeerRef>>) -> Result<()> {
         let mut id = Vec::new();
         for user in user_ids {

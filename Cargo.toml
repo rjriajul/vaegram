@@ -11,6 +11,9 @@ keywords = ["telegram", "mtproto", "bot", "client", "async"]
 categories = ["api-bindings", "network-programming", "asynchronous"]
 exclude = [".github", "tools", "tests/botapi_coverage.rs"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [workspace]
 members = ["vae", "vaegram-macros"]
 
@@ -53,6 +56,29 @@ webpki-roots = { version = "1", optional = true }
 libc = "0.2"
 
 [features]
+# Every optional feature below: `--features full` builds the whole crate.
+full = [
+    "json",
+    "serde",
+    "unstable-raw",
+    "sqlite",
+    "redb",
+    "redis",
+    "mongodb",
+    "postgres",
+    "s3",
+    "vault",
+    "dialogue-json",
+    "bot-api",
+    "webhook-server",
+    "macros",
+    "metrics",
+    "opentelemetry",
+    "regex",
+    "websocket",
+    "dns-config",
+    "web-proxy",
+]
 # `ToJson` for every TL type and function; off by default to keep the generated code small.
 json = []
 # `serde::Serialize` for the friendly types users receive (`Message`, `User`, `Chat`, ...), not for TL types.
@@ -107,6 +133,18 @@ harness = false
 [[example]]
 name = "dump_recording"
 required-features = ["json"]
+
+[[example]]
+name = "bot_api"
+required-features = ["bot-api"]
+
+[[example]]
+name = "webhook"
+required-features = ["webhook-server"]
+
+[[example]]
+name = "command_derive"
+required-features = ["macros"]
 
 [[test]]
 name = "command_derive"

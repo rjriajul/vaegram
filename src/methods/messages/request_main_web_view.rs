@@ -15,6 +15,12 @@ pub struct RequestMainWebView<'a> {
 
 impl Client {
     /// Opens the main mini app of a bot from a chat. Returns the [`WebView`] to load.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.request_main_web_view("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn request_main_web_view(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -7,6 +7,12 @@ impl Client {
     /// Calls a custom method of a bot's Mini App with JSON `params`. Returns the JSON string the bot answers with.
     ///
     /// Fails with `Error::InvalidArgument` if `method` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.invoke_web_view_custom_method(123456789, "get_data", "{}").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn invoke_web_view_custom_method(
         &self,
         bot_id: impl Into<PeerRef>,

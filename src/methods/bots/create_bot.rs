@@ -17,6 +17,12 @@ impl Client {
     /// Creates a bot owned by the account, managed by the bot `manager_bot_id`.
     ///
     /// Awaiting the request returns the new bot as a [`User`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_bot(123456789, "My Bot", "my_new_bot").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_bot(
         &self,
         manager_bot_id: impl Into<PeerRef>,

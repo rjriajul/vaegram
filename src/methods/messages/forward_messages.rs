@@ -22,6 +22,12 @@ impl Client {
     /// Forwards `message_ids` from `from_chat_id` to `chat_id`.
     ///
     /// Takes 1 to 100 ids, otherwise it returns `Error::InvalidArgument`. Returns the forwarded [`Message`]s.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.forward_messages("me", -1001234567890, &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn forward_messages<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

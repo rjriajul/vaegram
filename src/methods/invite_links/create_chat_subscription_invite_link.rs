@@ -17,6 +17,14 @@ pub struct CreateChatSubscriptionInviteLink<'a> {
 impl Client {
     /// Channel link that charges `subscription_price` Stars every `subscription_period` seconds
     /// (Telegram only accepts 30 days).
+    ///
+    /// Awaiting the request returns the new `ChatInviteLink`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.create_chat_subscription_invite_link("me", 2_592_000, 100).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn create_chat_subscription_invite_link(
         &self,
         chat_id: impl Into<PeerRef>,

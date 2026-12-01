@@ -20,6 +20,12 @@ impl Client {
     ///
     /// Awaiting the request uploads the files and returns the sent [`Message`]s sorted by id. An album can't be a
     /// suggested post, and any other item count fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_media_group("me", vec![vaegram::types::InputMedia::photo("photo.jpg")]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_media_group<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

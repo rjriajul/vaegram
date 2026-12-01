@@ -8,6 +8,15 @@ impl Client {
     ///
     /// Every setting is replaced; to change one, start from
     /// [`get_reactions_notify_settings`](Client::get_reactions_notify_settings).
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     settings: vaegram::types::ReactionsNotifySettings,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.set_reactions_notify_settings(settings).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_reactions_notify_settings(
         &self,
         settings: ReactionsNotifySettings,

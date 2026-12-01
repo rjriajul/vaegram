@@ -6,6 +6,12 @@ impl Client {
     /// Marks your account online, or offline when `offline` is true.
     ///
     /// Telegram answers `false` when it takes no action (seen live), so either answer means the call went through.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.update_status(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn update_status(&self, offline: bool) -> Result<()> {
         self.invoke(&functions::account::UpdateStatus { offline }).await.map(|_| ())
     }

@@ -8,6 +8,12 @@ impl Client {
     ///
     /// `chat_id` is the channel, not its direct messages chat. `paid_message_star_count` is the Stars price per
     /// message, and 0 makes messages free. A negative price fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_chat_direct_messages_group("me", true, 1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_chat_direct_messages_group(
         &self,
         chat_id: impl Into<PeerRef>,

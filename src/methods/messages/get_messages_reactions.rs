@@ -8,6 +8,12 @@ impl Client {
     /// Returns the current reactions of messages of one chat.
     ///
     /// Telegram answers only for messages that have reactions. An empty `message_ids` sends nothing.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_messages_reactions("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_messages_reactions(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -18,6 +18,12 @@ pub struct ForwardMediaGroup<'a> {
 
 impl Client {
     /// Forwards the whole album that `message_id` belongs to.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.forward_media_group("me", -1001234567890, 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn forward_media_group(
         &self,
         chat_id: impl Into<PeerRef>,

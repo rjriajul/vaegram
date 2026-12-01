@@ -16,6 +16,12 @@ impl Client {
     /// Changes the notification settings of a chat.
     ///
     /// Only the settings set on the builder change.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.update_chat_notifications("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn update_chat_notifications(&self, chat_id: impl Into<PeerRef>) -> UpdateChatNotifications<'_> {
         let settings = types::InputPeerNotifySettings {
             show_previews: None,

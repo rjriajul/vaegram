@@ -21,6 +21,14 @@ impl Client {
     /// Replaces the prefilled text and title of a business chat link, found by its slug.
     ///
     /// Awaiting fails with `Error::InvalidArgument` if `slug` is empty.
+    ///
+    /// Awaiting the request returns the edited `BusinessChatLink`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_business_chat_link("abc", "Hello").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_business_chat_link(&self, slug: impl Into<String>, text: impl Into<Text>) -> EditBusinessChatLink<'_> {
         EditBusinessChatLink { client: self, slug: slug.into(), text: text.into(), parse_mode: None, title: None }
     }

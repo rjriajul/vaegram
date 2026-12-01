@@ -25,6 +25,12 @@ impl Client {
     /// query id.
     ///
     /// While it stays open, call [`WebViewSession::prolong`] every 60 seconds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.request_web_view("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn request_web_view(&self, chat_id: impl Into<PeerRef>, bot_id: impl Into<PeerRef>) -> RequestWebView<'_> {
         RequestWebView {
             client: self,

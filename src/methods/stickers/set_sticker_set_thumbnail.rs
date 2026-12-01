@@ -9,6 +9,14 @@ impl Client {
     /// Sets the thumbnail of a regular or mask set, or removes it with `None` so apps show the first sticker.
     ///
     /// `user_id` is the set's owner, who the file is uploaded for.
+    ///
+    /// Returns the updated `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_sticker_set_thumbnail("cats_by_bot", 123456789, None).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_sticker_set_thumbnail(
         &self,
         name: &str,

@@ -19,6 +19,12 @@ impl Client {
     /// Sets a cloud password on an account that has none.
     ///
     /// Fails with `Error::InvalidArgument` if the account already has one or `password` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.enable_cloud_password("hunter2").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn enable_cloud_password(&self, password: impl Into<String>) -> EnableCloudPassword<'_> {
         EnableCloudPassword { client: self, password: password.into(), hint: None, email: None }
     }

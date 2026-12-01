@@ -7,6 +7,12 @@ impl Client {
     /// Turns sponsored messages (ads in channels) on or off for the account.
     ///
     /// Only Telegram Premium accounts can turn them off; Telegram answers with an error for others.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.toggle_sponsored_messages(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn toggle_sponsored_messages(&self, enabled: bool) -> Result<()> {
         accepted(self.invoke(&functions::account::ToggleSponsoredMessages { enabled }).await?)
     }

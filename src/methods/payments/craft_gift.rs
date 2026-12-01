@@ -5,6 +5,14 @@ use crate::types::{CraftGiftResult, Message, ServiceAction};
 
 impl Client {
     /// Crafts an upgraded gift from these owned gifts, which are used up whether or not it works.
+    ///
+    /// Returns the `CraftGiftResult`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.craft_gift(vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn craft_gift(
         &self,
         owned_gift_ids: impl IntoIterator<Item = impl AsRef<str>>,

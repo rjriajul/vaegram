@@ -16,6 +16,12 @@ impl Client {
     /// Approves the suggested post in `message_id`.
     ///
     /// The post is published right away unless [`send_date`](ApproveSuggestedPost::send_date) is set.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.approve_suggested_post("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn approve_suggested_post(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> ApproveSuggestedPost<'_> {
         ApproveSuggestedPost { client: self, chat_id: chat_id.into(), message_id, send_date: None }
     }

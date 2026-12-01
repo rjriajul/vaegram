@@ -20,6 +20,12 @@ impl Client {
     ///
     /// Fails with `Error::InvalidArgument` for a basic group: it has no ban list, and a removed member can simply
     /// be added back.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.unban_chat_member("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn unban_chat_member(&self, chat_id: impl Into<PeerRef>, user_id: impl Into<PeerRef>) -> UnbanChatMember<'_> {
         UnbanChatMember { client: self, chat_id: chat_id.into(), user_id: user_id.into(), only_if_banned: false }
     }

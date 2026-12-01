@@ -17,6 +17,12 @@ impl Client {
     /// of `Other` as typed events are added, so match the variants you need and keep a `_` arm.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_unhandled_update(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_unhandled_update<F, Fut, T>(&self, filter: Filter<Update>, f: F) -> HandlerRef<'_>
     where
         F: Fn(Update) -> Fut + Send + Sync + 'static,

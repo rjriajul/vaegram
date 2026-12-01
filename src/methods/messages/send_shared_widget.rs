@@ -21,6 +21,12 @@ pub struct SendSharedWidget<'a> {
 impl Client {
     /// Sends again a shared widget this bot created, by its [`Widget::id`](crate::types::Widget::id). Only bots can
     /// send widgets. Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_shared_widget("me", 1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_shared_widget(&self, chat_id: impl Into<PeerRef>, widget_id: i64) -> SendSharedWidget<'_> {
         SendSharedWidget {
             client: self,

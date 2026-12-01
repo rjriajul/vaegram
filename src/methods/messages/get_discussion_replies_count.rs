@@ -6,6 +6,12 @@ use crate::types::PeerRef;
 
 impl Client {
     /// Returns how many replies `message_id` has.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_discussion_replies_count("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_discussion_replies_count(&self, chat_id: impl Into<PeerRef>, message_id: i32) -> Result<i32> {
         let request = functions::messages::GetReplies {
             peer: self.resolve_peer(chat_id).await?,

@@ -24,6 +24,14 @@ pub struct GetStarTransactions<'a> {
 
 impl Client {
     /// Lists the account's Star transactions, newest first.
+    ///
+    /// Awaiting the pager collects every transaction into a `Vec<StarTransaction>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_star_transactions().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_star_transactions(&self) -> GetStarTransactions<'_> {
         GetStarTransactions {
             client: self,

@@ -6,6 +6,12 @@ use crate::types::PrivacyRule;
 
 impl Client {
     /// Returns the rules for one privacy setting.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, key: vaegram::enums::PrivacyKey) -> vaegram::Result<()> {
+    /// let _ = client.get_privacy(key).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_privacy(&self, key: PrivacyKey) -> Result<Vec<PrivacyRule>> {
         let rules = self.invoke(&functions::account::GetPrivacy { key: key.write() }).await?;
         Ok(PrivacyRule::parse_all(self, rules))

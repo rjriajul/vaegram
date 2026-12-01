@@ -47,6 +47,12 @@ impl Client {
     /// get, may not come again. The other way, a state written while a handler was still running, or waiting for a
     /// free slot, already counts its update, so a kill before that handler finishes loses it, as does a handler that
     /// [`stop_with_timeout`](Self::stop_with_timeout) cancels.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.run().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn run(&self) -> Result<()> {
         // Boxed: callers' `Send` proofs stop here, not deep in `drive` (nightly `recursion_depth_exceeding_limit`).
         let run: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> = Box::pin(async move {
@@ -150,6 +156,12 @@ impl Client {
     ///
     /// For Ctrl-C, use [`run_until_ctrl_c`](Self::run_until_ctrl_c) in place of `run`; for Ctrl-C or SIGTERM, as a
     /// service needs, [`run_until_signal`](Self::run_until_signal).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.stop();
+    /// # Ok(()) }
+    /// ```
     pub fn stop(&self) {
         self.0.stop.send_replace(true);
     }
@@ -162,6 +174,12 @@ impl Client {
     /// runs out is cancelled too, and that error goes out as `HandlerFailed`, not as a timeout. Called after `stop`,
     /// it bounds the wait already begun; called again, the earliest deadline counts. The updates of the handlers it
     /// cancels already count in the update state `run` saves, so they don't come again.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, timeout: std::time::Duration) -> vaegram::Result<()> {
+    /// client.stop_with_timeout(timeout);
+    /// # Ok(()) }
+    /// ```
     pub fn stop_with_timeout(&self, timeout: Duration) {
         // A timeout too long to fall on a deadline bounds nothing.
         if let Some(deadline) = Instant::now().checked_add(timeout) {

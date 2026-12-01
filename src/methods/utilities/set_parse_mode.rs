@@ -7,6 +7,12 @@ impl Client {
     /// Changes the markup every later text and caption is read with, unless a call sets its own `parse_mode`.
     ///
     /// Calls already in flight keep the mode they started with.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_parse_mode(vaegram::enums::ParseMode::Html);
+    /// # Ok(()) }
+    /// ```
     pub fn set_parse_mode(&self, mode: ParseMode) {
         *self.0.parse_mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
     }

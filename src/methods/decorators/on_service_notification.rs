@@ -11,6 +11,12 @@ impl Client {
     /// pass `filter`.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_service_notification(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_service_notification<F, Fut, T>(&self, filter: Filter<ServiceNotification>, f: F) -> HandlerRef<'_>
     where
         F: Fn(ServiceNotification) -> Fut + Send + Sync + 'static,

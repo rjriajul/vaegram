@@ -20,6 +20,14 @@ pub struct GetGiftsForCrafting<'a> {
 
 impl Client {
     /// Lists the user's gifts that can go into crafting an upgraded `gift_id` gift.
+    ///
+    /// Awaiting the pager collects every gift into a `Vec<OwnedGift>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_gifts_for_crafting(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_gifts_for_crafting(&self, gift_id: i64) -> GetGiftsForCrafting<'_> {
         GetGiftsForCrafting { client: self, gift_id, owner_id: None, total: None, pages: OffsetPages::new(100) }
     }

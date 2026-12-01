@@ -8,6 +8,12 @@ impl Client {
     ///
     /// Telegram refuses it with an error when the account may not change the setting, for instance in a region
     /// where the choice is locked.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_content_settings(true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_content_settings(&self, sensitive_enabled: bool) -> Result<()> {
         accepted(self.invoke(&functions::account::SetContentSettings { sensitive_enabled }).await?)
     }

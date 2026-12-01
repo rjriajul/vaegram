@@ -8,6 +8,14 @@ impl Client {
     ///
     /// In Bot API mode (`ClientBuilder::bot_api`) `sticker` must name its set, as one from
     /// [`get_sticker_set`](Client::get_sticker_set) does: the Bot API reads the set back by its name.
+    ///
+    /// Returns the updated `StickerSet`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, sticker: &vaegram::types::Sticker) -> vaegram::Result<()> {
+    /// let _ = client.set_sticker_keywords(sticker, vec!["one", "two"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_sticker_keywords(
         &self,
         sticker: &Sticker,

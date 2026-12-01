@@ -7,6 +7,12 @@ impl Client {
     /// Pins these owned gifts to the top of a profile, replacing the pinned ones.
     ///
     /// Pass an empty list, such as `Vec::<&str>::new()`, to unpin all of them.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_pinned_gifts("me", vec!["owned_gift_id"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_pinned_gifts(
         &self,
         chat_id: impl Into<PeerRef>,

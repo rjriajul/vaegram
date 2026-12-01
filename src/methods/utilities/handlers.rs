@@ -4,6 +4,14 @@ use crate::handlers::HandlerInfo;
 impl Client {
     /// Lists the handlers registered now: the `on_*` routes grouped by kind, each kind in the order its handlers
     /// run, then the raw handlers and the lifecycle hooks. Next-step handlers are not listed.
+    ///
+    /// Returns them as a `Vec<HandlerInfo>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.handlers();
+    /// # Ok(()) }
+    /// ```
     pub fn handlers(&self) -> Vec<HandlerInfo> {
         self.0.handlers.current().list()
     }

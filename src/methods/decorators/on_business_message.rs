@@ -19,6 +19,12 @@ impl Client {
     /// be renewed once it expires, so download what you need while handling the message.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_business_message(vaegram::filters::all(), |message| async move { message.reply("Hi!").await });
+    /// # Ok(()) }
+    /// ```
     pub fn on_business_message<F, Fut, T>(&self, filter: Filter<Message>, f: F) -> HandlerRef<'_>
     where
         F: Fn(Message) -> Fut + Send + Sync + 'static,

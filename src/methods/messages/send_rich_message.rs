@@ -20,6 +20,15 @@ impl Client {
     ///
     /// A client in Bot API mode sends HTML and Markdown without embedded files; blocks and files fail with
     /// `bot_api::Unsupported`.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     rich_message: vaegram::types::InputRichMessage,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.send_rich_message("me", rich_message).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_rich_message(
         &self,
         chat_id: impl Into<PeerRef>,

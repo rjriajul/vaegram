@@ -7,6 +7,12 @@ use crate::utils::{CHANNEL_OFFSET, channel_id_of};
 
 impl Client {
     /// Unpins every pinned message in a chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.unpin_all_chat_messages("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn unpin_all_chat_messages(&self, chat_id: impl Into<PeerRef>) -> Result<()> {
         self.unpin_all(chat_id.into(), None).await
     }

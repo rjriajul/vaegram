@@ -8,6 +8,14 @@ impl Client {
     /// Lists the gifts in the gift shop, including sold-out ones (see [`Gift::is_sold_out`]).
     ///
     /// Unique gifts are left out. A gift that doesn't parse is skipped.
+    ///
+    /// Returns the gifts as a `Vec<Gift>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_available_gifts().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_available_gifts(&self) -> Result<Vec<Gift>> {
         let gifts = self.invoke(&functions::payments::GetStarGifts { hash: 0 }).await?;
         let base::payments::StarGifts::StarGifts(gifts) = gifts else {

@@ -8,6 +8,12 @@ impl Client {
     ///
     /// Accepts the full link or its slug. Returns what the link would add, including the chats the account
     /// hasn't joined. A link with no slug fails with `Error::InvalidArgument`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.check_folder_invite_link("https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn check_folder_invite_link(&self, invite_link: &str) -> Result<FolderInviteLinkInfo> {
         let invite =
             self.invoke(&functions::chatlists::CheckChatlistInvite { slug: slug(invite_link)?.into() }).await?;

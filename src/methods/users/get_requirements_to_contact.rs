@@ -11,6 +11,12 @@ impl Client {
     /// Stars, instead of getting `PRIVACY_PREMIUM_REQUIRED` or a payment error back from the send.
     ///
     /// Fails with `Error::InvalidArgument` if `user_ids` is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_requirements_to_contact(vec![123456789_i64]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_requirements_to_contact(
         &self,
         user_ids: impl IntoIterator<Item = impl Into<PeerRef>>,

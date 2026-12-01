@@ -17,6 +17,12 @@ impl Client {
     /// Sends an animated dice message with a random result.
     ///
     /// Awaiting the request returns the sent [`Message`].
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_dice("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_dice(&self, chat_id: impl Into<PeerRef>) -> SendDice<'_> {
         let media = types::InputMediaDice { emoticon: "🎲".into() };
         SendDice { client: self, chat_id: chat_id.into(), media, options: SendOptions::default() }

@@ -13,6 +13,12 @@ impl Client {
     /// [`on_business_message`](Client::on_business_message).
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_edited_business_message(vaegram::filters::all(), |message| async move { message.reply("Hi!").await });
+    /// # Ok(()) }
+    /// ```
     pub fn on_edited_business_message<F, Fut, T>(&self, filter: Filter<Message>, f: F) -> HandlerRef<'_>
     where
         F: Fn(Message) -> Fut + Send + Sync + 'static,

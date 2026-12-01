@@ -19,6 +19,15 @@ impl Client {
     /// Sets a user's score in a game sent through inline mode.
     ///
     /// Fails unless the score beats the user's current one. See [`SetInlineGameScore::force`].
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     inline_message_id: vaegram::types::InlineMessageId,
+    /// # ) -> vaegram::Result<()> {
+    /// client.set_inline_game_score(inline_message_id, 123456789, 0).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_inline_game_score(
         &self,
         inline_message_id: InlineMessageId,

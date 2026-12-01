@@ -24,6 +24,14 @@ impl Client {
     ///
     /// Without [`query`](SearchMessages::query), [`from_user`](SearchMessages::from_user) or
     /// [`filter`](SearchMessages::filter) it walks the whole history.
+    ///
+    /// Awaiting the pager collects every match into a `Vec<Message>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_messages("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn search_messages(&self, chat_id: impl Into<PeerRef>) -> SearchMessages<'_> {
         SearchMessages {
             client: self,

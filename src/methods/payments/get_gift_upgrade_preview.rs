@@ -5,6 +5,14 @@ use crate::types::GiftUpgradePreview;
 
 impl Client {
     /// Shows what upgrading the gift with this `gift_id` can turn it into.
+    ///
+    /// Returns the `GiftUpgradePreview`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_gift_upgrade_preview(1234567890).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_gift_upgrade_preview(&self, gift_id: i64) -> Result<GiftUpgradePreview> {
         let request = functions::payments::GetStarGiftUpgradePreview { gift_id };
         Ok(GiftUpgradePreview::parse(&self.invoke(&request).await?))

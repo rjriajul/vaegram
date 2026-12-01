@@ -16,6 +16,14 @@ impl Client {
     /// Telegram can answer `TAKEOUT_INIT_DELAY_<seconds>` until the user confirms the export in another app or
     /// the delay passes. [`Error::flood_wait`](crate::Error::flood_wait) gives the wait, and the client's retry
     /// policy sleeps off the ones it accepts, by default up to a minute.
+    ///
+    /// Returns the `TakeoutSession` to run requests under.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.takeout().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn takeout(&self) -> Takeout<'_> {
         let request = functions::account::InitTakeoutSession {
             contacts: false,

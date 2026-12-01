@@ -16,6 +16,15 @@ pub struct SendLivePhoto<'a> {
 
 impl Client {
     /// Sends a photo that plays `live_photo`, a video of up to 10 seconds and 10 MB, when held.
+    ///
+    /// Awaiting the request uploads the files if needed and returns the sent
+    /// [`Message`](crate::types::Message).
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_live_photo("me", "photo.jpg", "video.mp4").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_live_photo<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

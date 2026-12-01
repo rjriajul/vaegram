@@ -18,6 +18,14 @@ pub struct GetMessageReactionsList<'a> {
 
 impl Client {
     /// Walks the reactions to `message_id` in `chat_id`.
+    ///
+    /// Awaiting the pager collects every reaction into a `Vec<PeerReaction>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_message_reactions_list("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_message_reactions_list(
         &self,
         chat_id: impl Into<PeerRef>,

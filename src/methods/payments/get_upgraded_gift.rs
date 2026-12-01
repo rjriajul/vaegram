@@ -6,7 +6,17 @@ use crate::raw::{base, functions};
 use crate::types::UniqueGift;
 
 impl Client {
+    /// Returns a unique gift by its name or link.
+    ///
     /// `gift` is the gift's name or its `t.me/nft/<name>` link.
+    ///
+    /// Returns the `UniqueGift`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_upgraded_gift("gift_name").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_upgraded_gift(&self, gift: &str) -> Result<UniqueGift> {
         let request = functions::payments::GetUniqueStarGift { slug: gift_slug(gift)?.into() };
         let base::payments::UniqueStarGift::UniqueStarGift(reply) = self.invoke(&request).await?;

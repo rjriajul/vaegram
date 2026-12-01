@@ -16,6 +16,15 @@ impl Client {
     ///
     /// Awaiting the request returns a [`SentGuestMessage`] holding the inline message id of the message the bot sent,
     /// which [`SentGuestMessage::edit_text`] and [`SentGuestMessage::edit_reply_markup`] edit.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     result: vaegram::types::InlineQueryResult,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.answer_guest_query(1234567890, result).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn answer_guest_query(
         &self,
         guest_query_id: i64,

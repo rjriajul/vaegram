@@ -8,6 +8,12 @@ impl Client {
     /// Returns the fact checks of messages of one chat, in the order of `message_ids`.
     ///
     /// A message without a fact check still gets an entry, with no text. An empty `message_ids` sends nothing.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_fact_check("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_fact_check(&self, chat_id: impl Into<PeerRef>, message_ids: &[i32]) -> Result<Vec<FactCheck>> {
         if message_ids.is_empty() {
             return Ok(Vec::new());

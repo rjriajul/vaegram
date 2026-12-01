@@ -15,6 +15,12 @@ impl Client {
     /// Returns this bot's command list for the default scope and language.
     ///
     /// [`scope`](GetBotCommands::scope) and [`language_code`](GetBotCommands::language_code) pick another list.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_bot_commands().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_bot_commands(&self) -> GetBotCommands<'_> {
         GetBotCommands { client: self, scope: BotCommandScope::Default, language_code: String::new() }
     }

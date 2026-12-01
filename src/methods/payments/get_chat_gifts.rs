@@ -24,6 +24,14 @@ pub struct GetChatGifts<'a> {
 
 impl Client {
     /// Lists the gifts on a chat's profile.
+    ///
+    /// Awaiting the pager collects every gift into a `Vec<OwnedGift>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_gifts("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_gifts(&self, chat_id: impl Into<PeerRef>) -> GetChatGifts<'_> {
         GetChatGifts::new(self, Some(chat_id.into()), None)
     }

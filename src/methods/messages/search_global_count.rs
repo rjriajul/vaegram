@@ -8,6 +8,14 @@ impl Client {
     /// Counts the messages of all chats that match a text and a kind of message.
     ///
     /// Pass [`MessagesFilter::Empty`] to count any kind.
+    ///
+    /// Returns the count as an `i32`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.search_global_count("news", vaegram::enums::MessagesFilter::Empty).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn search_global_count(&self, query: impl Into<String>, filter: MessagesFilter) -> Result<i32> {
         let request = functions::messages::SearchGlobal {
             broadcasts_only: false,

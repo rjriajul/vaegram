@@ -10,6 +10,15 @@ impl Client {
     /// Media in the option is uploaded first. Telegram currently accepts only custom emoji entities in the option
     /// text; a plain string is parsed with the client's default parse mode, so pass `Text::new().plain(..)` to send it
     /// as is.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     option: vaegram::types::InputPollOption<'_>,
+    /// # ) -> vaegram::Result<()> {
+    /// client.add_poll_option("me", 10, "Blue").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn add_poll_option<'a>(
         &self,
         chat_id: impl Into<PeerRef>,

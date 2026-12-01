@@ -14,6 +14,12 @@ impl Client {
     /// process. Once a signal is watched, tokio keeps it from ending the process for as long as the process runs, so
     /// a second signal while handlers finish does nothing. If SIGTERM can't be watched, this falls back to Ctrl-C;
     /// if Ctrl-C can't be watched either, it is just `run`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.run_until_signal().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn run_until_signal(&self) -> Result<()> {
         // Created before `run_until` is entered, so a SIGTERM that arrives while `run` starts is caught.
         #[cfg(unix)]

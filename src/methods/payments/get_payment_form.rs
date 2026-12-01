@@ -7,6 +7,14 @@ impl Client {
     /// Reads the price of an invoice.
     ///
     /// Nothing is paid until the form goes to [`Client::send_payment_form`].
+    ///
+    /// Returns the `PaymentForm`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client, invoice: vaegram::types::InvoiceRef) -> vaegram::Result<()> {
+    /// let _ = client.get_payment_form(invoice).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_payment_form(&self, invoice: InvoiceRef) -> Result<PaymentForm> {
         let invoice = invoice.write(self).await?;
         self.payment_form(invoice).await

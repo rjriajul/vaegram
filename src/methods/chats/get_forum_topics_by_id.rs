@@ -8,6 +8,12 @@ impl Client {
     /// Returns the forum topics with the given ids.
     ///
     /// Fails with `Error::InvalidArgument` if `topic_ids` is empty. Deleted topics are left out.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_forum_topics_by_id("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_forum_topics_by_id(
         &self,
         chat_id: impl Into<PeerRef>,

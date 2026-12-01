@@ -28,6 +28,14 @@ pub struct GetChatAdminInviteLinks<'a> {
 
 impl Client {
     /// Lists the invite links an admin created in a chat.
+    ///
+    /// Awaiting the pager collects every link into a `Vec<ChatInviteLink>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_admin_invite_links("me", 123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_chat_admin_invite_links(
         &self,
         chat_id: impl Into<PeerRef>,

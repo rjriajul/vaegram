@@ -8,6 +8,12 @@ impl Client {
     /// Cancels or restores a user's Stars subscription to the bot by its payment charge id.
     ///
     /// `is_canceled` false restores a canceled subscription.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.edit_user_star_subscription(123456789, "charge_id", true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn edit_user_star_subscription(
         &self,
         user_id: impl Into<PeerRef>,

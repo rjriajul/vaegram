@@ -14,6 +14,12 @@ pub struct BlockUser<'a> {
 
 impl Client {
     /// Blocks a user on [`BlockList::Main`] unless [`block_list`](BlockUser::block_list) picks another.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.block_user(123456789).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn block_user(&self, user_id: impl Into<PeerRef>) -> BlockUser<'_> {
         BlockUser { client: self, user_id: user_id.into(), list: BlockList::Main }
     }

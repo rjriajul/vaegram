@@ -6,6 +6,12 @@ use crate::types::{ChatAdminWithInviteLinks, PeerRef};
 
 impl Client {
     /// Returns the admins of the chat who created invite links, with their link counts.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_chat_admins_with_invite_links("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_chat_admins_with_invite_links(
         &self,
         chat_id: impl Into<PeerRef>,

@@ -4,6 +4,14 @@ use crate::raw::functions;
 
 impl Client {
     /// Asks Telegram; 401 answers such as a revoked session or a pending 2FA password give false.
+    ///
+    /// Returns whether it still holds.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.is_authorized().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn is_authorized(&self) -> Result<bool> {
         match self.invoke(&functions::updates::GetState {}).await {
             Ok(_) => Ok(true),

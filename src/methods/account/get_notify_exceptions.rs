@@ -15,6 +15,14 @@ impl Client {
     /// Lists the chats and forum topics whose notification settings differ from your defaults, such as muted chats.
     ///
     /// The account-wide defaults for private chats, groups and channels aren't exceptions and are left out.
+    ///
+    /// Returns the exceptions as a `Vec<NotifyException>`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_notify_exceptions().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn get_notify_exceptions(&self) -> GetNotifyExceptions<'_> {
         GetNotifyExceptions { client: self, compare_sound: false, compare_stories: false }
     }

@@ -10,6 +10,12 @@ impl Client {
     /// `transcription_id` is [`TranscribedAudio::transcription_id`](crate::types::TranscribedAudio::transcription_id)
     /// of the text [`transcribe_audio`](Client::transcribe_audio) returned. Set `good` to `false` to report a bad
     /// transcript.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.rate_transcribed_audio("me", 10, 1234567890, true).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn rate_transcribed_audio(
         &self,
         chat_id: impl Into<PeerRef>,

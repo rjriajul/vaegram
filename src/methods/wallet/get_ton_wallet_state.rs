@@ -5,6 +5,14 @@ use crate::types::TonWalletState;
 
 impl Client {
     /// Telegram answers `WALLET_UNAVAILABLE` where wallets aren't available to the account.
+    ///
+    /// Returns the `TonWalletState`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_ton_wallet_state().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn get_ton_wallet_state(&self) -> Result<TonWalletState> {
         Ok(TonWalletState::parse(self, &self.invoke(&functions::wallet::GetState {}).await?))
     }

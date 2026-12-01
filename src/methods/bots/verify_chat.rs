@@ -17,6 +17,12 @@ pub struct VerifyChat<'a> {
 
 impl Client {
     /// Verifies a chat on behalf of your organization.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.verify_chat("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn verify_chat(&self, chat_id: impl Into<PeerRef>) -> VerifyChat<'_> {
         VerifyChat { client: self, chat_id: chat_id.into(), custom_description: None, parse_mode: None }
     }

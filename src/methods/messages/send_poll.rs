@@ -33,6 +33,12 @@ impl Client {
     /// Telegram currently accepts only custom emoji entities in the question and option texts; a plain string is
     /// parsed with the client's default parse mode, so pass `Text::new().plain(..)` to send it as is.
     /// [`parse_mode`](SendPoll::parse_mode) picks another mode for this poll.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_poll("me", "Which one?", vec!["Yes", "No"]).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_poll<'a>(
         &'a self,
         chat_id: impl Into<PeerRef>,

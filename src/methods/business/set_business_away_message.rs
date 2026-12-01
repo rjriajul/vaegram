@@ -19,6 +19,15 @@ impl Client {
     /// Sets the away message to the quick reply shortcut `shortcut_id`, sent to `recipients`.
     ///
     /// The message is active at all times unless [`schedule`](SetBusinessAwayMessage::schedule) narrows it.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     recipients: &vaegram::types::BusinessRecipients,
+    /// # ) -> vaegram::Result<()> {
+    /// let _ = client.set_business_away_message(10, recipients).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn set_business_away_message<'a>(
         &'a self,
         shortcut_id: i32,

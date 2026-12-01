@@ -20,6 +20,12 @@ pub struct EditForumTopic<'a> {
 
 impl Client {
     /// Edits a forum topic. Only the fields set on the builder change.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.edit_forum_topic("me", 10).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_forum_topic(&self, chat_id: impl Into<PeerRef>, topic_id: i32) -> EditForumTopic<'_> {
         let chat_id = chat_id.into();
         EditForumTopic { client: self, chat_id, topic_id, title: None, icon_emoji_id: None, closed: None, hidden: None }

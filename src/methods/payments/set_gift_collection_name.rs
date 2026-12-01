@@ -5,6 +5,14 @@ use crate::types::{GiftCollection, PeerRef};
 
 impl Client {
     /// Renames a gift collection and returns it.
+    ///
+    /// Returns the renamed `GiftCollection`.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.set_gift_collection_name("me", 10, "Favorites").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_gift_collection_name(
         &self,
         owner_id: impl Into<PeerRef>,

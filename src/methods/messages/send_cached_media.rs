@@ -24,6 +24,12 @@ impl Client {
     ///
     /// Awaiting the request returns the sent [`Message`]. A malformed file id fails with `Error::InvalidArgument`
     /// before any request is sent.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.send_cached_media("me", "AgACAgQAAxkBAAIAAAA").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn send_cached_media(&self, chat_id: impl Into<PeerRef>, file_id: impl Into<String>) -> SendCachedMedia<'_> {
         SendCachedMedia {
             client: self,

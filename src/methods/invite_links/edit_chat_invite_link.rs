@@ -23,6 +23,12 @@ impl Client {
     ///
     /// A client in Bot API mode sends `editChatInviteLink`, which sets every option at once: one left unset goes
     /// back to none (no name, expiry or member limit, no approval), instead of keeping its value.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.edit_chat_invite_link("me", "https://t.me/+abcdefghij").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn edit_chat_invite_link(
         &self,
         chat_id: impl Into<PeerRef>,

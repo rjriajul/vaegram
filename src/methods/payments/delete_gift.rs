@@ -15,6 +15,12 @@ impl Client {
     ///
     /// `owned_gift_id` is the `owned_gift_id` of an owned gift, or a unique gift's slug. Fails with
     /// `Error::InvalidArgument` if it is empty.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.delete_gift("owned_gift_id").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn delete_gift(&self, owned_gift_id: impl Into<String>) -> DeleteGift<'_> {
         DeleteGift { client: self, owned_gift_id: owned_gift_id.into(), connection_id: None }
     }

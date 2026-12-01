@@ -19,6 +19,12 @@ impl Client {
     /// with [`invoke`](Client::invoke).
     ///
     /// Together with `invoke` this is the raw escape hatch: the friendly API never needs it.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.resolve_peer("me").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn resolve_peer(&self, chat_id: impl Into<PeerRef>) -> Result<base::InputPeer> {
         Ok(self.resolve(&chat_id.into()).await?.1)
     }

@@ -14,6 +14,12 @@ impl Client {
     /// [`Transcription::wait`](crate::types::Transcription::wait) instead.
     ///
     /// Returns a [`HandlerRef`] that sets the handler's group, makes it stop later groups, or gives its id.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.on_transcription(vaegram::filters::all(), |update| async move { let _ = update; Ok(()) });
+    /// # Ok(()) }
+    /// ```
     pub fn on_transcription<F, Fut, T>(&self, filter: Filter<TranscriptionUpdated>, f: F) -> HandlerRef<'_>
     where
         F: Fn(TranscriptionUpdated) -> Fut + Send + Sync + 'static,

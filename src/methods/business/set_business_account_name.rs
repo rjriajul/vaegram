@@ -4,6 +4,12 @@ use crate::raw::functions;
 
 impl Client {
     /// Sets the name of the business account behind a connection. An empty `last_name` clears the last name.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_business_account_name("business_connection_id", "Alice", "Smith").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_business_account_name(
         &self,
         business_connection_id: impl Into<String>,

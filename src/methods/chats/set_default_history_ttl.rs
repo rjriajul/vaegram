@@ -7,6 +7,12 @@ impl Client {
     /// Sets the auto-delete timer new chats of the account start with. 0 turns it off.
     ///
     /// [`set_chat_ttl`](Client::set_chat_ttl) sets the timer of one existing chat.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.set_default_history_ttl(0).await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn set_default_history_ttl(&self, ttl_seconds: i32) -> Result<()> {
         accepted(self.invoke(&functions::messages::SetDefaultHistoryTTL { period: ttl_seconds }).await?)
     }

@@ -18,6 +18,15 @@ impl Client {
     /// Sets the administrator privileges of a member.
     ///
     /// In basic groups any privilege makes the user a full admin, and `ChatPrivileges::default()` demotes them.
+    ///
+    /// ```no_run
+    /// # async fn f(
+    /// #     client: &vaegram::Client,
+    /// #     privileges: vaegram::types::ChatPrivileges,
+    /// # ) -> vaegram::Result<()> {
+    /// client.promote_chat_member("me", 123456789, privileges).await?;
+    /// # Ok(()) }
+    /// ```
     pub fn promote_chat_member(
         &self,
         chat_id: impl Into<PeerRef>,

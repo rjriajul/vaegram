@@ -6,6 +6,12 @@ use crate::utils::compute_password_check;
 
 impl Client {
     /// Removes the cloud password, given the current one.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// client.remove_cloud_password("hunter2").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn remove_cloud_password(&self, password: &str) -> Result<()> {
         let base::account::Password::Password(p) = self.invoke(&functions::account::GetPassword {}).await?;
         let settings = types::account::PasswordInputSettings {
