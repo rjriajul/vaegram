@@ -1028,6 +1028,22 @@ async fn a_panicking_listener_does_not_escape_the_packet_check() {
     assert_eq!(recv(&mut frames, &r).await.2, ping(1));
 }
 
+#[tokio::test]
+async fn a_key_no_exchange_gives_is_refused_before_dialing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dc = Dc { id: 2, addr: listener.local_addr().unwrap(), test: false, media: false };
+    let options = Options::default();
+    for key in [[0; 256], crate::storage::session_string::NO_AUTH_KEY] {
+        let got = Session::connect(dc, Some((key, Salt::default())), &options, Arc::default(), None).await;
+        assert!(matches!(got, Err(Error::InvalidSession(_))), "{:?}", got.err());
+        // A file connection, with a key from the home session or the pool, too.
+        let known = Known { key, salt: Salt::default(), made: None };
+        let got = Session::connect_transfer(dc, Some(known), None, &options, Arc::default(), None, 1).await;
+        assert!(matches!(got, Err(Error::InvalidSession(_))), "{:?}", got.err());
+    }
+    let dialed = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(dialed.is_err(), "it dialed with a key everyone knows");
+}
 // One frame from a raw server socket: the u32 length the transport puts in front, then the sealed packet.
 async fn read_frame(server: &mut TcpStream) -> Vec<u8> {
     let len = server.read_u32_le().await.unwrap();
@@ -1729,7 +1745,7 @@ async fn leased_connections_start_with_the_salt_the_slot_learned() {
     let (listener, dc, options) = transfer_dc().await;
     let (requests, _open) = mpsc::unbounded_channel();
     let learned = Arc::new(Learned { salt: 77.into(), time_offset: 0.into(), seen_offset: 0.into() });
-    let live = Session { learned, ..Session::local(requests) };
+    let live = Session { learned, auth_key: [7; 256], ..Session::local(requests) };
     let pool = TransferPool::default();
     pool.insert(dc, &live);
     // Learned after the slot stored 77: the live connection's current salt wins.
@@ -1821,8 +1837,8 @@ async fn leased_connections_are_numbered_apart() {
     let (_listener, dc, mut options) = transfer_dc().await;
     let seen = observe_context(&mut options);
     let pool = TransferPool::default();
-    // Its request channel is closed, so the slot keeps only its key.
-    pool.insert(dc, &Session::offline());
+    // Its request channel is closed, so the slot keeps only its key (a real one: the placeholder never dials).
+    pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
     let lease = pool.lease(dc, 2, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await.unwrap();
     for session in &lease.sessions {
         let e = session.invoke_with_timeout(&functions::Ping { ping_id: 1 }, Duration::from_millis(1)).await;

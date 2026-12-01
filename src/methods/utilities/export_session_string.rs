@@ -5,8 +5,8 @@ impl Client {
     /// Returns the session as one `VAE_…` string, to start from later with `.session_string(…)`.
     ///
     /// It is the account's auth key: anyone with it is logged in as you. A client that never logged in, like an
-    /// [`offline`](crate::Client::offline) one or a Bot API one, has no account, and the string it exports cannot
-    /// connect to Telegram.
+    /// [`offline`](crate::Client::offline) one or a Bot API one, has no account, and the string it exports is
+    /// refused when read back.
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {

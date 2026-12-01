@@ -21,7 +21,10 @@
 //! - `1` + base64url of dc (u8), an IPv4 or IPv6 address, port (u16 BE) and the key. These carry no user id:
 //!   the client asks who it is once connected.
 //!
-//! An all-zero auth key, which no key exchange can produce, is refused like a damaged string in every form.
+//! An auth key no key exchange gives, all zero or the public [`NO_AUTH_KEY`] of a session with no connection, is
+//! refused like a damaged string in every form: anyone can read what is sealed with a key everyone knows. A session
+//! file keeps the placeholder of a client with no connection, so its reader refuses only the all-zero key, and
+//! a client refuses the placeholder when it would connect with it.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -61,10 +64,14 @@ const ADDRESS_FIRST_V6_LEN: usize = 275;
 const OLD_VAEGRAM: &str = "this session string is from an older vaegram; log in again";
 pub(crate) const NEWER_VAEGRAM: &str = "this session string needs a newer vaegram";
 const DAMAGED: &str = "session string is damaged (CRC mismatch); export it again";
-const ZERO_KEY: &str = "session string has an all-zero auth key; log in again";
+pub(crate) const NO_KEY: &str = "session string has no real auth key; log in again";
 const MALFORMED: &str = "session string has a malformed field";
 const NOT_BASE64: &str = "session string has characters outside base64url";
 const UNKNOWN: &str = "not a session string this version can read";
+
+/// The auth key of a session with no connection (offline, Bot API mode, the test kit). It is in the published
+/// source, so a reader refuses it with the all-zero key: a session that carries it is never a login.
+pub(crate) const NO_AUTH_KEY: [u8; 256] = [0x5A; 256];
 
 /// `s` as a session string: `VAE_` and generation 1, the only form vaegram writes. It holds the auth key, so it is
 /// the login itself.
@@ -103,8 +110,8 @@ fn field(b: &mut Vec<u8>, tag: u8, value: &[u8]) {
 }
 
 /// Reads a session string in any form the [module](self) lists; whitespace anywhere is ignored. Fails with a
-/// message to show the user when the string is damaged, from an older or newer vaegram, or has an all-zero auth
-/// key, or is not a session string.
+/// message to show the user when the string is damaged, from an older or newer vaegram, has no real auth key, or is
+/// not a session string.
 pub fn parse(s: &str) -> Result<SessionData, &'static str> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).take(MAX_ENCODED + 1).collect();
     if s.len() > MAX_ENCODED {
@@ -128,8 +135,9 @@ fn decode(body: &str) -> Result<Vec<u8>, &'static str> {
     base64url_decode(body.trim_end_matches('=')).ok_or(NOT_BASE64)
 }
 
-fn is_zero(key: &[u8; 256]) -> bool {
-    key.iter().all(|&b| b == 0)
+/// Whether `key` is one no key exchange gives: all zero, or [`NO_AUTH_KEY`].
+pub(crate) fn is_no_key(key: &[u8; 256]) -> bool {
+    *key == NO_AUTH_KEY || key.iter().all(|&b| b == 0)
 }
 
 fn split_crc(raw: &[u8]) -> Option<&[u8]> {
@@ -141,7 +149,11 @@ fn parse_generation(raw: &[u8]) -> Result<SessionData, &'static str> {
     if raw.len() > MAX_DECODED {
         return Err(UNKNOWN);
     }
-    decode_fields(split_crc(raw).ok_or(DAMAGED)?)
+    let s = decode_fields(split_crc(raw).ok_or(DAMAGED)?)?;
+    if is_no_key(&s.auth_key) {
+        return Err(NO_KEY);
+    }
+    Ok(s)
 }
 
 pub(crate) fn decode_fields(body: &[u8]) -> Result<SessionData, &'static str> {
@@ -177,8 +189,9 @@ pub(crate) fn decode_fields(body: &[u8]) -> Result<SessionData, &'static str> {
     let (Some(dc_id), Some(auth_key), Some(user_id), Some(flags)) = (dc_id, auth_key, user_id, flags) else {
         return Err(MALFORMED);
     };
-    if is_zero(&auth_key) {
-        return Err(ZERO_KEY);
+    // No writer puts an all-zero key in a file; a session with no connection writes NO_AUTH_KEY, which reads back.
+    if auth_key == [0; 256] {
+        return Err(NO_KEY);
     }
     s.dc_id = dc_id as i32;
     s.auth_key = auth_key;
@@ -211,8 +224,8 @@ fn parse_address_first(raw: &[u8]) -> Result<SessionData, &'static str> {
     };
     let (port, key) = rest.split_at(2);
     let key: [u8; 256] = key.try_into().unwrap();
-    if is_zero(&key) {
-        return Err(ZERO_KEY);
+    if is_no_key(&key) {
+        return Err(NO_KEY);
     }
     let mut s = SessionData::new(raw[0] as i32, key);
     let port = u16::from_be_bytes([port[0], port[1]]);
@@ -243,8 +256,8 @@ fn parse_import(raw: &[u8]) -> Result<SessionData, &'static str> {
     s.api_id = if len < LEGACY_LEN { 0 } else { be_u32(take(4)) as i32 };
     s.test_mode = take(1)[0] != 0;
     s.auth_key = take(256).try_into().unwrap();
-    if is_zero(&s.auth_key) {
-        return Err(ZERO_KEY);
+    if is_no_key(&s.auth_key) {
+        return Err(NO_KEY);
     }
     s.user_id = if len == LEGACY_U32_USER_LEN { be_u32(take(4)) as i64 } else { be_u64(take(8)) as i64 };
     s.is_bot = take(1)[0] != 0;
@@ -449,21 +462,37 @@ mod tests {
     #[test]
     fn an_all_zero_key_is_refused() {
         let exported = export(&SessionData::new(4, [0; 256]));
-        assert_eq!(parse(&exported).err(), Some(ZERO_KEY));
+        assert_eq!(parse(&exported).err(), Some(NO_KEY));
+    }
+
+    #[test]
+    fn the_placeholder_key_is_refused_in_every_string_form() {
+        assert_eq!(parse(&export(&SessionData::new(4, NO_AUTH_KEY))).err(), Some(NO_KEY));
+        let address_first = address_first_with(&[149, 154, 167, 51], 443, &NO_AUTH_KEY);
+        assert_eq!(parse(&address_first).err(), Some(NO_KEY));
+        assert_eq!(parse(&legacy_with_key(&NO_AUTH_KEY)).err(), Some(NO_KEY));
+        assert_eq!(parse(&wz_v3_with_key(&NO_AUTH_KEY)).err(), Some(NO_KEY));
+    }
+
+    // A client with no connection saves its session like any other, and its file opens again.
+    #[test]
+    fn the_session_file_reader_takes_the_placeholder_key_back() {
+        let read = decode_fields(&encode_fields(&SessionData::new(4, NO_AUTH_KEY))).map(|s| s.auth_key);
+        assert_eq!(read, Ok(NO_AUTH_KEY));
     }
 
     #[test]
     fn an_all_zero_key_is_refused_in_imports() {
         let address_first = address_first_with(&[149, 154, 167, 51], 443, &[0; 256]);
-        assert_eq!(parse(&address_first).err(), Some(ZERO_KEY));
-        assert_eq!(parse(&legacy_with_key(&[0; 256])).err(), Some(ZERO_KEY));
-        assert_eq!(parse(&wz_v3_with_key(&[0; 256])).err(), Some(ZERO_KEY));
+        assert_eq!(parse(&address_first).err(), Some(NO_KEY));
+        assert_eq!(parse(&legacy_with_key(&[0; 256])).err(), Some(NO_KEY));
+        assert_eq!(parse(&wz_v3_with_key(&[0; 256])).err(), Some(NO_KEY));
     }
 
     #[test]
     fn an_all_zero_key_is_refused_by_the_session_file_reader() {
         let bytes = encode_fields(&SessionData::new(4, [0; 256]));
-        assert_eq!(decode_fields(&bytes).err(), Some(ZERO_KEY));
+        assert_eq!(decode_fields(&bytes).err(), Some(NO_KEY));
     }
 
     #[test]

@@ -44,6 +44,7 @@ use crate::enums::ClientEvent;
 use crate::errors::{Error, Result, RpcError};
 use crate::raw::core::{gzip_packed, msg_container};
 use crate::raw::{Deserializable, Identifiable, LAYER, RemoteCall, Serializable, base, functions, types};
+use crate::storage::session_string::NO_AUTH_KEY;
 use crate::types::Json;
 use internals::{MsgId, SeqNo, ServerMsgIds};
 use outbox::{MAX_CONTAINER_MSGS, MAX_IDS};
@@ -62,11 +63,6 @@ const MSG_DETAILED_INFO: u32 = <types::MsgDetailedInfo as Identifiable>::CONSTRU
 const MSG_NEW_DETAILED_INFO: u32 = <types::MsgNewDetailedInfo as Identifiable>::CONSTRUCTOR_ID;
 const MSG_RESEND_REQ: u32 = <types::MsgResendReq as Identifiable>::CONSTRUCTOR_ID;
 const MSGS_ACK: u32 = <types::MsgsAck as Identifiable>::CONSTRUCTOR_ID;
-
-// A session with no connection (offline, Bot API mode, the test kit) has no auth key, but a zero key is refused
-// wherever a session is read back (`storage::session_string`), so it carries this placeholder instead. No packet is
-// sealed with it: such a session has no connection to seal one for, and a data center refuses a key it never made.
-const NO_AUTH_KEY: [u8; 256] = [0x5A; 256];
 
 const HANDSHAKE_ATTEMPTS: usize = 3;
 const PING_EVERY: Duration = Duration::from_secs(60);
@@ -624,6 +620,11 @@ impl Session {
         role: Role,
         pfs: Option<Arc<[u8]>>,
     ) -> Result<Session> {
+        // Every dial with a known key passes here, main or transfer, whatever store or pool the key came from: one no
+        // key exchange gives would seal the traffic with a key everyone knows.
+        if auth_key.is_some_and(|k| crate::storage::session_string::is_no_key(&k.key)) {
+            return Err(Error::InvalidSession(crate::storage::session_string::NO_KEY));
+        }
         let (updates, connection) = match role {
             Role::Main(updates) => (Some(updates), 0),
             Role::Transfer(connection) => (None, connection),
