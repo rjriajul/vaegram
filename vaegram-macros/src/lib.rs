@@ -53,7 +53,8 @@ use syn::{DeriveInput, parse_macro_input};
 /// takes all the remaining text instead of one word. A command without fields refuses any text after it, unless
 /// it's `allow_extra`. Trailing whitespace is never part of an argument. Too few or too many words are
 /// `TooFewArguments` or `TooManyArguments`, and a word that doesn't parse is `InvalidArgument`, which names the
-/// field.
+/// field. A single field whose text doesn't parse while its first word does, as `/ban 42 spam` for `Ban(i64)`, has
+/// words too many: `TooManyArguments`.
 ///
 /// # Enum settings: `#[command(...)]` on the enum
 ///
