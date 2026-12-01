@@ -442,6 +442,32 @@ async fn a_chat_wide_conversation_waits_for_one_members_answer() {
 }
 
 #[tokio::test]
+async fn a_chat_wide_conversation_and_a_members_own_do_not_run_at_once() {
+    let (client, recorder) = Client::recording();
+    let errors = errors(&client);
+    let ask = |mut conv: Conversation, msg: Message| async move {
+        msg.reply("Number?").await?;
+        let n: u32 = conv.form().number().await?;
+        msg.reply(format!("Got {n}.")).await?;
+        Ok::<_, vaegram::Error>(())
+    };
+    client.conversation("quiz", ask).scope(Scope::Chat).ignore_commands();
+    client.conversation("form", ask).ignore_commands();
+    go(&client);
+    let group = TestChat::supergroup(77);
+
+    say(&recorder, &group, 1, "/go quiz").await;
+    texts(&recorder, group.id(), &["Number?"]).await;
+    // The quiz takes every member's text, so a member's own form would never get its answers.
+    say(&recorder, &group, 2, "/go form").await;
+    let refused = until(&recorder, || errors.lock().unwrap().iter().any(|e| e.contains("already running"))).await;
+    assert!(refused, "{errors:?}");
+    // The quiz goes on and takes the member's answer.
+    say(&recorder, &group, 2, "5").await;
+    texts(&recorder, group.id(), &["Number?", "Got 5."]).await;
+}
+
+#[tokio::test]
 async fn parallel_conversations_share_a_chat_and_pass_on_what_they_do_not_want() {
     let (client, recorder) = Client::recording();
     let errors = errors(&client);
