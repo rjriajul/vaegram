@@ -3,8 +3,8 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-0.4.0 is in the `0.4.0-nightly.*` series until it is released. Every breaking change is collected, with its fix,
-on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
+0.4.0 is in the `0.4.0-nightly.*` series until it is released. Each breaking change below is marked **Breaking:**
+and says how to update code written for 0.3.0.
 
 ## [0.4.0] - unreleased
 
@@ -75,9 +75,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
 ### Changed
 
 - **Breaking:** `User::has_topics_sidebar` is now `User::has_topic_sidebar`, and `User::inline_needs_location` is now
-  `User::needs_inline_query_location`, matching Bot API 10.5. See the migration guide.
+  `User::needs_inline_query_location`, matching Bot API 10.5; rename the field reads.
 - **Breaking:** `TransactionPartner::AffiliateProgram`'s `sponsor_user` is `Option<User>` instead of `User`: a
-  commission can arrive with no sponsoring bot named. 0.3.0 had no way to say so; see the migration guide.
+  commission can arrive with no sponsoring bot named, which 0.3.0 had no way to say. Match it as `Some(user)`.
 - **Breaking:** `dialogue::MemoryStorage` is `dialogue::DialogueMemoryStorage` and `dialogue::Record` is
   `dialogue::DialogueRecord`, apart from the session `storage::MemoryStorage` and `storage::recording::Record`;
   `test::Recorder` is `test::CallRecorder`, apart from `storage::recording::Recorder`. All three are new in 0.4.0, so
@@ -92,14 +92,24 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   dialogue's `Scope`, so no `0` sentinel; steps are documented to run in registration order, first match wins.
 - `bot_api::raw` is documented as exempt from semver: a Bot API update may add or change a raw type, field or method
   in any 0.4.x release.
-- The friendly types and handlers follow API layer 234 rather than 233. New enum variants and struct
-  fields make exhaustive `match`es and struct literals fail until the new cases are handled; see the migration
-  guide for the list.
+- **Breaking:** the raw API (`vaegram::raw`, what `Client::invoke` sends) follows layer 234 rather than 233. The
+  friendly types it changed are `#[non_exhaustive]`, so only raw code breaks. `base::MessageAction` gains
+  `MessageActionStarGiftOnchainOffer` and `MessageActionBotInvite`, and `base::WalletTransactionPeer` gains
+  `WalletTransactionPeerOnchainGift`, so an exhaustive `match` over either needs the new arms. Struct literals need
+  the new fields of `functions::messages::GetForumTopics` (`icon_emoji_id`, `closed`),
+  `functions::payments::GetResaleStarGifts` (`ton_only`, `fragment_only`) and the types `CommunityFull`, `Config`,
+  `DraftMessage`, `DraftMessageEmpty`, `MessageActionGramTransfer`, `PageBlockBlockquoteBlocks`, `PeerSettings`,
+  `StarGiftUnique`, `UpdateChannelTooLong`, `WalletTransaction`, `messages::Dialogs`, `messages::DialogsSlice`,
+  `messages::ForumTopics`, `messages::PeerDialogs`, `updates::ChannelDifference`,
+  `updates::ChannelDifferenceTooLong`, `updates::Difference` and `updates::DifferenceSlice`: a new optional field
+  is `None`, a new flag `false`.
 - **Breaking:** `CallbackQuery::answer_ephemeral` now returns `SendEphemeralMessage` instead of `Result<...>`. A
   button on an inline message is accepted: the request names no chat, and it refuses media, `reply_to` and
   `message_thread_id` when awaited rather than up front.
 - **Breaking:** `RichBlock::expandable_blockquote` takes the blocks to quote (`impl IntoIterator<Item = RichBlock>`)
-  instead of one `RichText`, so the quote can hold pictures and widget blocks like Bot API 10.5 does.
+  instead of one `RichText`, so the quote can hold pictures and widget blocks like Bot API 10.5 does. To match,
+  `RichBlockKind::ExpandableBlockQuote` holds `blocks: Vec<RichBlock>` in place of `text`; a plain text quote reads
+  as one paragraph block.
 - **Breaking:** `Message::reply_sticker`, `Message::answer_sticker` and `SendSticker` take a `StickerSource`; a
   `FileSource` still converts into it.
 - **Breaking:** `InputSticker::existing` takes an `impl ExistingSticker` instead of an `impl Into<FileLocation>`.
