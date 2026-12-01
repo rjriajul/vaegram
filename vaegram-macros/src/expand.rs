@@ -343,12 +343,7 @@ fn generate(input: &DeriveInput, attrs: &EnumAttrs, commands: &[Command]) -> Tok
                     [#(::std::borrow::Cow::Borrowed(#aliases)),*];
             });
             quote! {
-                #krate::commands::CommandDescription {
-                    prefix: ::std::borrow::Cow::Borrowed(#prefix),
-                    command: ::std::borrow::Cow::Borrowed(#name),
-                    aliases: ::std::borrow::Cow::Borrowed(&#alias_static),
-                    description: ::std::borrow::Cow::Borrowed(#description),
-                }
+                #krate::commands::CommandDescription::with_aliases(#prefix, #name, &#alias_static, #description)
             }
         })
         .collect();

@@ -321,9 +321,11 @@ where
 
 /// One command's line in the help text.
 ///
-/// The strings are static when built with [`new`](Self::new), as the derive does, and owned when built with
-/// [`owned`](Self::owned), for a help text whose commands are known only at run time.
+/// The strings are static when built with [`new`](Self::new) or [`with_aliases`](Self::with_aliases), as the derive
+/// does, and owned when built with [`owned`](Self::owned), for a help text whose commands are known only at run time.
+/// Build it with these constructors: it may gain fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandDescription {
     /// Prefix shown before the name, such as `/`.
     pub prefix: Cow<'static, str>,
@@ -343,6 +345,32 @@ impl CommandDescription {
             prefix: Cow::Borrowed(prefix),
             command: Cow::Borrowed(command),
             aliases: Cow::Owned(Vec::new()),
+            description: Cow::Borrowed(description),
+        }
+    }
+
+    /// A command with aliases, from static text, for a `static` list:
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    ///
+    /// use vaegram::commands::CommandDescription;
+    ///
+    /// static BAN_ALIASES: [Cow<'static, str>; 1] = [Cow::Borrowed("b")];
+    /// static BAN: CommandDescription = CommandDescription::with_aliases("/", "ban", &BAN_ALIASES, "Ban a user");
+    ///
+    /// assert_eq!(BAN.to_string(), "/ban, /b - Ban a user");
+    /// ```
+    pub const fn with_aliases(
+        prefix: &'static str,
+        command: &'static str,
+        aliases: &'static [Cow<'static, str>],
+        description: &'static str,
+    ) -> Self {
+        CommandDescription {
+            prefix: Cow::Borrowed(prefix),
+            command: Cow::Borrowed(command),
+            aliases: Cow::Borrowed(aliases),
             description: Cow::Borrowed(description),
         }
     }
@@ -380,7 +408,9 @@ impl fmt::Display for CommandDescription {
 }
 
 /// The help text of a [`BotCommands`](trait@BotCommands) set: an optional header, then one line per shown command.
+/// Build it with [`new`](Self::new) or [`owned`](Self::owned): it may gain fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandDescriptions {
     /// Text before the command list.
     pub header: Option<Cow<'static, str>>,
@@ -449,12 +479,7 @@ mod tests {
 
     static SHOWN: [CommandDescription; 3] = [
         CommandDescription::new("/", "start", "Start the bot"),
-        CommandDescription {
-            prefix: Cow::Borrowed("/"),
-            command: Cow::Borrowed("ban"),
-            aliases: Cow::Borrowed(&BAN_ALIASES),
-            description: Cow::Borrowed("Ban a user"),
-        },
+        CommandDescription::with_aliases("/", "ban", &BAN_ALIASES, "Ban a user"),
         CommandDescription::new("/", "help", "Show this help"),
     ];
 
