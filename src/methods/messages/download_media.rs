@@ -1506,9 +1506,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_bots_download_under_8_mib_goes_as_a_users() {
+    async fn a_bots_download_under_8_mib_goes_ungated_on_4_connections_with_one_chunk_on_each() {
         let c = CHUNK as usize;
-        for bot in [true, false] {
+        // A bot keeps one chunk in flight on each connection, a user account two.
+        for (bot, last) in [(true, 2), (false, 1)] {
             let client = Client::offline();
             if !bot {
                 as_user(&client);
@@ -1517,10 +1518,11 @@ mod tests {
             let start = Instant::now();
             assert_eq!(client.download_media(document(2, 6 * c)).await.unwrap().len(), 6 * c);
             let requests = requests(&mut dc, start);
-            // The first chunk alone, and the other 5 at once on 4 connections when it's in.
+            // The first chunk alone, and 4 at once on 4 connections when it's in. The last goes with them on a user
+            // account, and when one of those is in on a bot.
             let second = Duration::from_secs(1);
             let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-            assert_eq!(at, [Duration::ZERO, second, second, second, second, second], "bot: {bot}");
+            assert_eq!(at, [Duration::ZERO, second, second, second, second, last * second], "bot: {bot}");
             assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4, "bot: {bot}");
         }
     }

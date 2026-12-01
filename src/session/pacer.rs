@@ -21,18 +21,17 @@ pub(crate) const LARGE: u64 = 8 << 20;
 // FLOOD_WAITs) on 4 unpaced; the 2,000 MiB run went at 20.25 and 20.37. Pacing at 40 parts a second gives the same
 // 20 MiB/s. Nothing is measured on other DCs, nor for several processes on one bot token: the pace is per
 // client and per DC. Those are sustained transfers, and nothing shows a short burst floods, so a bot's transfer
-// under LARGE goes as a user's, unpaced, and doesn't wait for 8 handshakes before its first byte. So does a download
-// of unknown size, which is anything fetched by file_id, a large file too, and chat photos: as before, its chunks
-// go one at a time on one connection, and a pace or a gate would only queue many of them behind each other. User
-// accounts go unpaced; what is measured for them is at USER and USER_UPLOAD_SPREAD.
+// under LARGE goes unpaced on a user's 4 connections, see SMALL_BOT, and doesn't wait for 8 handshakes before its
+// first byte. So does a download of unknown size, which is anything fetched by file_id, a large file too, and chat
+// photos: as before, its chunks go one at a time on one connection, and a pace or a gate would only queue many of
+// them behind each other. User accounts go unpaced; what is measured for them is at USER and USER_UPLOAD_SPREAD.
 const BOT: Shapes = Shapes { download: Shape::new(8, 1), upload: Shape::new(8, 2) };
 const BOT_DOWNLOAD_RATE: u64 = 20 << 20;
 const BOT_UPLOAD_RATE: u64 = 39 << 19;
-// 4 MiB of 512 KiB chunks on 4 connections down, two on each, so a connection always has its next chunk asked for
-// while one arrives. Measured 2026-10-28 from one server 180-230 ms from DC5, 5 runs of 50 MiB each: a user account
-// went from a median 6.76 MB/s with one chunk on each connection to 10.66 with two, and a bot from 7.13 to 10.14,
-// with no FLOOD_WAIT in any run. Nothing is measured on a shorter path or over a larger file. 4 MiB of 512 KiB parts
-// on 4 up.
+// A user account without Premium: 4 MiB of 512 KiB chunks on 4 connections down, two on each, so a connection always
+// has its next chunk asked for while one arrives. Measured 2026-10-28 from one server 180-230 ms from DC5, 5 runs of
+// 50 MiB each: a median 10.66 MB/s against 6.76 with one chunk on each connection, with no FLOOD_WAIT in any run.
+// Nothing is measured on a shorter path or over a larger file. 4 MiB of 512 KiB parts on 4 up.
 const USER: Shapes = Shapes { download: Shape::new(4, 2), upload: Shape::new(4, 2) };
 // What a user account without Premium uploads a LARGE file on in place of USER's 4 connections, unless it is in DC 2
 // or DC 4 or the builder set the connections: the same 4 MiB of parts, one on each of 8. Telegram's own client
@@ -44,6 +43,11 @@ const USER: Shapes = Shapes { download: Shape::new(4, 2), upload: Shape::new(4, 
 // GitHub-hosted runner, one 2,000 MiB run on 4 connections went at 15.77 MB/s and one with 24 parts on 12
 // connections at 15.75, both about 30 parts a second.
 const USER_UPLOAD_SPREAD: Shape = Shape::new(8, 1);
+// A bot's transfer under LARGE: a user's, but with one chunk on each connection down as before, since more than one
+// getFile on a connection is what drew a bot's FLOOD_WAITs in the sustained runs above.
+const SMALL_BOT: Shapes = Shapes { download: Shape::new(4, 1), upload: Shape::new(4, 2) };
+// A download from a CDN without Premium keeps one chunk on each of 4 connections: nothing is measured there.
+const CDN: Shape = Shape::new(4, 1);
 // The server throttles Premium transfers less: 16 MiB down and 4 MiB up, on 8 connections each.
 const PREMIUM: Shapes = Shapes { download: Shape::new(8, 4), upload: Shape::new(8, 1) };
 
@@ -126,10 +130,10 @@ impl TransferSettings {
     /// account's own DC, where its uploads go.
     pub(crate) fn plan(&self, direction: Direction, bot: bool, premium: bool, bytes: Option<u64>, home: i32) -> Plan {
         let large = bytes.is_some_and(|bytes| bytes >= LARGE);
+        let spread = large && direction == Direction::Upload && self.spreads_upload(bot, premium, home);
+        let shape = if spread { USER_UPLOAD_SPREAD } else { self.shape(direction, bot, large, premium) };
         let bot = bot && large;
         let rate = if large { self.rate(direction, bot) } else { None };
-        let spread = large && direction == Direction::Upload && self.spreads_upload(bot, premium, home);
-        let shape = if spread { USER_UPLOAD_SPREAD } else { self.shape(direction, bot, premium) };
         Plan { shape, rate, gated: bot && direction == Direction::Download }
     }
 
@@ -139,23 +143,28 @@ impl TransferSettings {
         !bot && !premium && !matches!(home, 2 | 4) && self.upload.connections.is_none()
     }
 
-    /// The shape a download from a CDN gets, whatever the account: nothing is measured there. A user account's own
-    /// shape, a bot's too: without the builder's download connections, the 4 connections it had before, 8 with
-    /// Premium.
+    /// The shape a download from a CDN gets, whatever the account: nothing is measured there. Without the builder's
+    /// download connections, the 4 connections it had before, 8 with Premium.
     pub(crate) fn cdn_shape(&self, premium: bool) -> Shape {
-        self.shape(Direction::Download, false, premium)
+        self.sized(Direction::Download, if premium { PREMIUM.download } else { CDN })
     }
 
-    fn shape(&self, direction: Direction, bot: bool, premium: bool) -> Shape {
-        let shapes = match (bot, premium) {
-            (true, _) => &BOT,
-            (false, true) => &PREMIUM,
-            (false, false) => &USER,
+    fn shape(&self, direction: Direction, bot: bool, large: bool, premium: bool) -> Shape {
+        let shapes = match (bot, large, premium) {
+            (true, true, _) => &BOT,
+            (true, false, _) => &SMALL_BOT,
+            (false, _, true) => &PREMIUM,
+            (false, _, false) => &USER,
         };
         let shape = match direction {
             Direction::Download => shapes.download,
             Direction::Upload => shapes.upload,
         };
+        self.sized(direction, shape)
+    }
+
+    /// `shape` on the builder's connections for `direction`, when it sets them.
+    fn sized(&self, direction: Direction, shape: Shape) -> Shape {
         Shape { connections: self.lane(direction).connections.unwrap_or(shape.connections), ..shape }
     }
 
@@ -335,7 +344,7 @@ mod tests {
         // The bytes in flight down: 4 MiB, 16 MiB with Premium.
         let in_flight = |premium| user(Direction::Download, premium, 2).shape.in_flight(PART);
         assert_eq!((in_flight(false), in_flight(true)), (4 << 20, 16 << 20));
-        assert_eq!(settings.cdn_shape(false), Shape::new(4, 2));
+        assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
         assert_eq!(settings.cdn_shape(true), Shape::new(8, 4));
     }
 
@@ -346,13 +355,13 @@ mod tests {
         let rate = 19 * (1 << 20) + (1 << 19);
         assert_eq!(bot(Direction::Download, Some(LARGE)), plan(Shape::new(8, 1), Some(20 << 20), true));
         assert_eq!(bot(Direction::Upload, Some(LARGE)), plan(Shape::new(8, 2), Some(rate), false));
-        // Under 8 MiB, or of unknown size, a bot's transfer goes as a user's.
-        for direction in [Direction::Download, Direction::Upload] {
-            for small in [Some(LARGE - 1), None] {
-                assert_eq!(bot(direction, small), settings.plan(direction, false, false, small, 5));
-            }
+        // Under 8 MiB, or of unknown size, a bot's transfer goes unpaced on a user's 4 connections, with one chunk
+        // on each down.
+        for small in [Some(LARGE - 1), None] {
+            assert_eq!(bot(Direction::Download, small), plan(Shape::new(4, 1), None, false));
+            assert_eq!(bot(Direction::Upload, small), plan(Shape::new(4, 2), None, false));
         }
-        assert_eq!(settings.cdn_shape(false), Shape::new(4, 2));
+        assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
     }
 
     #[test]
