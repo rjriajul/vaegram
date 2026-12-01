@@ -63,6 +63,11 @@ const MSG_NEW_DETAILED_INFO: u32 = <types::MsgNewDetailedInfo as Identifiable>::
 const MSG_RESEND_REQ: u32 = <types::MsgResendReq as Identifiable>::CONSTRUCTOR_ID;
 const MSGS_ACK: u32 = <types::MsgsAck as Identifiable>::CONSTRUCTOR_ID;
 
+// A session with no connection (offline, Bot API mode, the test kit) has no auth key, but a zero key is refused
+// wherever a session is read back (`storage::session_string`), so it carries this placeholder instead. No packet is
+// sealed with it: such a session has no connection to seal one for, and a data center refuses a key it never made.
+const NO_AUTH_KEY: [u8; 256] = [0x5A; 256];
+
 const HANDSHAKE_ATTEMPTS: usize = 3;
 const PING_EVERY: Duration = Duration::from_secs(60);
 // No reads at all, not even a pong, for this long: the link died without the OS noticing.
@@ -474,12 +479,12 @@ impl Session {
             }
         });
         let (options, learned) = (Arc::new(options.clone()), Arc::default());
-        Session { requests, dc_id: 0, auth_key: [0; 256], key_made: None, options, pfs: None, learned, control }
+        Session { requests, dc_id: 0, auth_key: NO_AUTH_KEY, key_made: None, options, pfs: None, learned, control }
     }
 
     fn local(requests: mpsc::UnboundedSender<Request>) -> Session {
         let (options, learned, control) = (Arc::default(), Arc::default(), Arc::default());
-        Session { requests, dc_id: 2, auth_key: [0; 256], key_made: None, options, pfs: None, learned, control }
+        Session { requests, dc_id: 2, auth_key: NO_AUTH_KEY, key_made: None, options, pfs: None, learned, control }
     }
 
     #[cfg(test)]
@@ -1356,11 +1361,13 @@ impl Runner {
     }
 
     async fn handle_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
-        // Drop anything that fails decryption or the MTProto checks: it isn't from the server.
+        // A packet that fails decryption or the MTProto checks is discarded as the security guidelines say, and the
+        // connection is closed: nothing on it can be trusted. `run` reconnects with backoff, resends the pending
+        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`).
         let Ok((msg_id, seq_no, at)) = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id)
         else {
             self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
-            return Ok(());
+            return Err(Error::Disconnected);
         };
         let body = &packet[at];
         const REPLAYED: &str = "msg_id seen before, even or outside the time window";

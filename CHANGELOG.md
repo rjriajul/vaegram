@@ -116,6 +116,12 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   longer resolves the same topic again.
 - The client-passed-in handler style of `0.4.0-nightly.1` was reverted: handlers are written as `|msg|` and
   shortcuts as `msg.reply(..)`, as in 0.3.0.
+- A packet that fails decryption or the MTProto checks now closes the connection and re-dials, as Telegram's
+  security guidelines recommend; the reconnect resends the pending requests, which then complete.
+- A session string, or a session file record, whose auth key is all zero is refused when it is read, instead of
+  reaching the data center and failing there with `Transport(404)`. A session with no connection (offline, Bot API
+  mode, the test kit) carries a placeholder key, so the sessions it saves still open. A zero-key session saved by an
+  earlier nightly is refused once: log in again to replace it.
 
 ### Removed
 
