@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::fmt;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -9,6 +10,7 @@ use http_body::{Frame, SizeHint};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Notify;
 
 use super::Request;
@@ -123,8 +125,14 @@ impl BotApi {
     }
 
     /// Starts downloading the file `getFile` named by `file_path`; its bytes are read as they arrive. No byte may
-    /// take longer than the builder's timeout to come, the answer's head included, but the whole file may.
+    /// take longer than the builder's timeout to come, the answer's head included, but the whole file may. A path
+    /// from the root, which a local Bot API server in `--local` mode returns, is the file on that server's disk: it
+    /// is read from there, so the client must run where it can see that disk.
     pub(crate) async fn fetch(&self, file_path: &str) -> Result<FileBody> {
+        if Path::new(file_path).has_root() {
+            let file = tokio::fs::File::open(file_path).await.map_err(Error::Io)?;
+            return Ok(FileBody { source: Source::Disk(file), timeout: self.0.timeout });
+        }
         let request = self.0.http.get(self.file_url(file_path)).send();
         let response = tokio::time::timeout(self.0.timeout, request).await.map_err(|_| Error::Timeout)?;
         let response = response.map_err(network)?;
@@ -132,18 +140,21 @@ impl BotApi {
         if !status.is_success() {
             return Err(Error::Io(std::io::Error::other(format!("the Bot API file server answered {status}"))));
         }
-        Ok(FileBody { response, timeout: self.0.timeout })
+        Ok(FileBody { source: Source::Http(response), timeout: self.0.timeout })
     }
 
     /// The URL to download a file from, given the `file_path` that `getFile` returned. It holds the bot's token, so
-    /// it must not be shown to anyone.
+    /// it must not be shown to anyone. A local Bot API server in `--local` mode serves no files: its `file_path` is
+    /// the file's path on its disk, to read from there, and this URL leads nowhere.
     pub fn file_url(&self, file_path: &str) -> String {
         format!("{}/{file_path}", self.0.files)
     }
 }
 
 impl BotApiBuilder {
-    /// The Bot API server, `https://api.telegram.org` unless set; a local Bot API server's URL goes here.
+    /// The Bot API server, `https://api.telegram.org` unless set; a local Bot API server's URL goes here. A server
+    /// in `--local` mode hands files over as paths on its disk, which downloads read, so the client must see that
+    /// disk.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = url.into();
         self
@@ -177,17 +188,32 @@ impl BotApiBuilder {
     }
 }
 
-/// A file being downloaded from the Bot API's file server.
+/// A file being downloaded from the Bot API's file server, or read from the disk of a local one.
 pub(crate) struct FileBody {
-    response: reqwest::Response,
+    source: Source,
     // The longest wait for the next piece.
     timeout: Duration,
 }
 
+enum Source {
+    Http(reqwest::Response),
+    Disk(tokio::fs::File),
+}
+
+/// The most read from disk at a time.
+const DISK_PIECE: usize = 64 * 1024;
+
 impl FileBody {
     /// Appends the next piece of the file to `buf`; `false`, with nothing appended, once the file has ended.
     pub(crate) async fn read_into(&mut self, buf: &mut Vec<u8>) -> Result<bool> {
-        let piece = tokio::time::timeout(self.timeout, self.response.chunk()).await.map_err(|_| Error::Timeout)?;
+        let response = match &mut self.source {
+            Source::Http(response) => response,
+            Source::Disk(file) => {
+                buf.reserve(DISK_PIECE);
+                return Ok(file.read_buf(buf).await.map_err(Error::Io)? > 0);
+            }
+        };
+        let piece = tokio::time::timeout(self.timeout, response.chunk()).await.map_err(|_| Error::Timeout)?;
         match piece.map_err(network)? {
             Some(piece) => {
                 buf.extend_from_slice(&piece);
@@ -491,6 +517,21 @@ mod tests {
         let mut file = api(&url, Duration::from_millis(150)).fetch("f").await.unwrap();
         let error = file.read_into(&mut Vec::new()).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_local_server_s_file_is_read_from_its_disk() {
+        // `--local` mode answers getFile with the file's absolute path; the server has no file endpoint to ask.
+        let path = std::env::temp_dir().join(format!("vaegram-local-file-{}", std::process::id()));
+        let data: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let api = api("http://127.0.0.1:9", Duration::from_secs(1));
+        let mut file = api.fetch(path.to_str().unwrap()).await.unwrap();
+        let mut got = Vec::new();
+        while file.read_into(&mut got).await.unwrap() {}
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got, data);
     }
 
     /// A server that takes one request whole and hands it on, then answers `true`, or with `answer` off keeps the
