@@ -269,6 +269,22 @@ async fn a_reply_in_a_topic_keeps_both_the_reply_and_the_thread() {
 }
 
 #[tokio::test]
+async fn a_reply_in_a_comment_thread_keeps_the_thread() {
+    // A discussion group's comment thread is no forum topic: the Bot API sends the thread id without the flag.
+    let mut m = sent(74, supergroup(CHANNEL), user(7, "Ann"), "agreed");
+    m["message_thread_id"] = json!(400);
+    m["reply_to_message"] = sent(401, supergroup(CHANNEL), user(8, "Bo"), "a comment");
+    let stub = Stub::start(vec![update(13, "message", m)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let m = one(&mut seen).await;
+    assert_eq!((m.reply_to_message_id, m.message_thread_id, m.is_topic_message), (Some(401), Some(400), false));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn a_message_sent_through_a_bot_names_it() {
     let mut m = sent(72, private(7), user(7, "Ann"), "via");
     m["via_bot"] = json!({ "id": 55, "is_bot": true, "first_name": "Inline", "username": "inline_bot" });

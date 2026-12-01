@@ -1276,28 +1276,29 @@ fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageRepl
         return Some(base::MessageReplyHeader::MessageReplyStoryHeader(Box::new(header)));
     }
     let replied = m.reply_to_message.as_ref().map(|r| int(r.message_id));
-    let topic = m.message_thread_id.map(int).filter(|_| m.is_topic_message.unwrap_or(false));
+    // A comment thread or any reply thread of a supergroup has its id too, without being a forum topic.
+    let thread = m.message_thread_id.map(int);
     let external = m.external_reply.as_deref();
-    if replied.is_none() && topic.is_none() && external.is_none() {
+    if replied.is_none() && thread.is_none() && external.is_none() {
         return None;
     }
     if let Some(from) = m.reply_to_message.as_ref().and_then(|r| r.from.as_ref()) {
         peers.user(from);
     }
-    // In a topic, a message that replies to nothing replies to the topic's first message, as in MTProto.
-    let reply_to_msg_id = replied.or_else(|| external.and_then(|e| e.message_id).map(int)).or(topic);
+    // In a thread, a message that replies to nothing replies to the thread's first message, as in MTProto.
+    let reply_to_msg_id = replied.or_else(|| external.and_then(|e| e.message_id).map(int)).or(thread);
     let reply_to_peer_id = external.and_then(|e| e.chat.as_ref()).map(|chat| {
         peers.chat(chat);
         get_peer(chat.id)
     });
     let quote = m.quote.as_ref();
     let header = types::MessageReplyHeader {
-        forum_topic: topic.is_some(),
+        forum_topic: thread.is_some() && m.is_topic_message.unwrap_or(false),
         quote: quote.is_some_and(|q| q.is_manual.unwrap_or(false)),
         reply_to_msg_id,
         reply_to_peer_id,
         reply_from: external.map(|e| fwd_header(&e.origin, peers)),
-        reply_to_top_id: topic.filter(|&top| reply_to_msg_id != Some(top)),
+        reply_to_top_id: thread.filter(|&top| reply_to_msg_id != Some(top)),
         quote_text: quote.map(|q| q.text.clone()),
         quote_entities: quote.and_then(|q| q.entities.as_ref()).map(|list| entities(list, peers)),
         quote_offset: quote.map(|q| int(q.position)),
