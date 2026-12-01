@@ -1078,6 +1078,29 @@ async fn a_panicking_listener_does_not_escape_the_packet_check() {
 }
 
 #[tokio::test]
+async fn short_frames_do_not_keep_a_silent_connection_alive() {
+    let (mut r, mut frames, _updates) = runner().await;
+    let _rx = request(&mut r, ping(1));
+    r.flush().await.unwrap();
+    let _ = recv(&mut frames, &r).await;
+    tokio::time::pause();
+    let (step, mut silent, mut probed) = (PROBE_AFTER / 2, Duration::ZERO, false);
+    loop {
+        tokio::time::advance(step).await;
+        silent += step;
+        // An injected empty frame (a 1-byte abridged one) between every two ticks.
+        r.handle_packet(Vec::new()).await.unwrap();
+        match r.tick().await {
+            Ok(()) => probed |= r.probed,
+            Err(Error::Disconnected) => break,
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(silent <= PROBE_DEAD_AFTER, "the short frames kept a silent connection alive");
+    }
+    assert!(probed, "the silence was never probed");
+}
+
+#[tokio::test]
 async fn a_key_no_exchange_gives_is_refused_before_dialing() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dc = Dc { id: 2, addr: listener.local_addr().unwrap(), test: false, media: false };
@@ -1093,6 +1116,17 @@ async fn a_key_no_exchange_gives_is_refused_before_dialing() {
     let dialed = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
     assert!(dialed.is_err(), "it dialed with a key everyone knows");
 }
+
+#[tokio::test]
+async fn a_frame_too_short_to_be_encrypted_is_dropped_without_closing() {
+    let (mut r, _frames, _updates) = runner().await;
+    let events = r.events.record();
+    // A 4-byte frame that isn't a negative error code reaches the session as a packet.
+    r.handle_packet(0i32.to_le_bytes().to_vec()).await.unwrap();
+    let short = "shorter than an encrypted message's header";
+    assert!(matches!(events.try_recv(), Ok(ClientEvent::PacketDropped { reason }) if reason == short));
+}
+
 // One frame from a raw server socket: the u32 length the transport puts in front, then the sealed packet.
 async fn read_frame(server: &mut TcpStream) -> Vec<u8> {
     let len = server.read_u32_le().await.unwrap();
@@ -1143,10 +1177,9 @@ async fn a_packet_that_fails_decryption_reconnects_and_the_pending_request_compl
     .await
     .expect("the request never went out");
 
-    // A frame the client can't decrypt. The first four bytes stay non-negative, or the transport would take the
-    // frame for the server refusing the connection: it drops the packet and closes the connection.
-    server.write_u32_le(8).await.unwrap();
-    server.write_all(&[0; 8]).await.unwrap();
+    // A frame the client can't decrypt, long enough to carry a header: it drops the packet and closes the connection.
+    server.write_u32_le(64).await.unwrap();
+    server.write_all(&[0; 64]).await.unwrap();
 
     // The client re-dials, asks what the server got of the pending request, and resends it when told nothing.
     let (mut again, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())

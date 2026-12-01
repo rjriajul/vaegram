@@ -1049,10 +1049,7 @@ impl Runner {
                     None => break Error::Disconnected,
                 },
                 packet = self.reader.recv() => match packet {
-                    Ok(p) => {
-                        self.heard();
-                        self.handle_packet(p).await
-                    }
+                    Ok(p) => self.handle_packet(p).await,
                     Err(e) => Err(e),
                 },
                 () = self.writer.control_ready() => self.writer.flush_control().await,
@@ -1370,12 +1367,24 @@ impl Runner {
     async fn handle_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
         // A packet that fails decryption or the MTProto checks is discarded as the security guidelines say, and the
         // connection is closed: nothing on it can be trusted. `run` reconnects with backoff, resends the pending
-        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`).
-        let Ok((msg_id, seq_no, at)) = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id)
-        else {
-            self.bad_closes.record(tokio::time::Instant::now());
-            self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
-            return Err(Error::Disconnected);
+        // requests and asks for the difference (`Runner::reconnect` -> `request_difference`). A frame too short to
+        // hold an auth_key_id and msg_key (a stray non-error 4-byte frame) had no key tried on it: it is only dropped.
+        // Only a packet that opens shows the link is alive: a dropped frame doesn't put off the probe or the close.
+        let opened = mtproto::open(&mut packet, &self.auth_key, &self.auth_key_id, &self.session_id);
+        let (msg_id, seq_no, at) = match opened {
+            Ok(opened) => {
+                self.heard();
+                opened
+            }
+            Err(mtproto::Error::TooShort) => {
+                self.events.emit(ClientEvent::PacketDropped { reason: "shorter than an encrypted message's header" });
+                return Ok(());
+            }
+            Err(_) => {
+                self.bad_closes.record(tokio::time::Instant::now());
+                self.events.emit(ClientEvent::PacketDropped { reason: "failed decryption or the MTProto checks" });
+                return Err(Error::Disconnected);
+            }
         };
         let body = &packet[at];
         const REPLAYED: &str = "msg_id seen before, even or outside the time window";
