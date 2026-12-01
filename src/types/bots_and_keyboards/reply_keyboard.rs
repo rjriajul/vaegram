@@ -1,17 +1,32 @@
+use super::inline_keyboard::{append_buttons, start_row};
 use crate::raw::{base, types};
 use crate::types::{
     ButtonStyle, KeyboardButtonPollType, KeyboardButtonRequestChat, KeyboardButtonRequestUsers, WebAppInfo,
 };
 
 /// A custom keyboard that replaces the user's regular keyboard.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// Build it row by row, as [`InlineKeyboardMarkup`](crate::types::InlineKeyboardMarkup) is built:
+///
+/// ```
+/// use vaegram::types::{KeyboardButton, ReplyKeyboardMarkup};
+///
+/// let keyboard = ReplyKeyboardMarkup::default()
+///     .text("Yes")
+///     .text("No")
+///     .row()
+///     .button(KeyboardButton::new("Share my number").request_contact(true))
+///     .one_time(true);
+/// assert_eq!(keyboard.rows.len(), 2);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ReplyKeyboardMarkup {
     /// Buttons, one inner `Vec` per row.
     pub rows: Vec<Vec<KeyboardButton>>,
     /// Fits the keyboard to its buttons instead of the default height.
-    /// [`new`](ReplyKeyboardMarkup::new) turns it on.
+    /// [`new`](ReplyKeyboardMarkup::new) and `default` turn it on.
     pub resize: bool,
     /// Hides the keyboard after one button press.
     pub one_time: bool,
@@ -25,10 +40,55 @@ pub struct ReplyKeyboardMarkup {
     pub placeholder: Option<String>,
 }
 
+impl Default for ReplyKeyboardMarkup {
+    /// An empty keyboard with `resize` on, the same as [`new`](Self::new) with no rows. A keyboard with no buttons
+    /// is still sent as an empty keyboard; to take one away, send [`ReplyKeyboardRemove`].
+    fn default() -> Self {
+        ReplyKeyboardMarkup {
+            rows: Vec::new(),
+            resize: true,
+            one_time: false,
+            persistent: false,
+            selective: false,
+            force_reply: false,
+            placeholder: None,
+        }
+    }
+}
+
 impl ReplyKeyboardMarkup {
     /// Creates a keyboard from rows of buttons, with `resize` on.
     pub fn new(rows: impl IntoIterator<Item = Vec<KeyboardButton>>) -> Self {
-        ReplyKeyboardMarkup { rows: rows.into_iter().collect(), resize: true, ..Default::default() }
+        ReplyKeyboardMarkup { rows: rows.into_iter().collect(), ..Default::default() }
+    }
+
+    /// Adds `button` to the last row, starting the first row if there is none. After
+    /// [`new`](Self::new), that is the last row passed in.
+    #[must_use]
+    pub fn button(mut self, button: KeyboardButton) -> Self {
+        append_buttons(&mut self.rows, [button]);
+        self
+    }
+
+    /// Adds each of `buttons` to the last row, as [`button`](Self::button) does.
+    #[must_use]
+    pub fn buttons(mut self, buttons: impl IntoIterator<Item = KeyboardButton>) -> Self {
+        append_buttons(&mut self.rows, buttons);
+        self
+    }
+
+    /// Adds a plain text button, as [`KeyboardButton::new`].
+    #[must_use]
+    pub fn text(self, text: impl Into<String>) -> Self {
+        self.button(KeyboardButton::new(text))
+    }
+
+    /// Starts a new row for the next buttons. Does nothing while the last row is empty, so the keyboard never
+    /// sends an empty row; until a button lands in it, the new row still counts in `rows`.
+    #[must_use]
+    pub fn row(mut self) -> Self {
+        start_row(&mut self.rows);
+        self
     }
 
     /// Sets whether the keyboard hides after one button press; `true` hides it.
@@ -89,6 +149,7 @@ impl ReplyKeyboardMarkup {
         let rows = self
             .rows
             .iter()
+            .filter(|row| !row.is_empty())
             .map(|row| {
                 let buttons = row.iter().map(KeyboardButton::write).collect();
                 base::KeyboardButtonRow::KeyboardButtonRow(Box::new(types::KeyboardButtonRow { buttons }))
@@ -410,6 +471,19 @@ mod tests {
         assert!(plain.resize && !plain.persistent && !plain.selective && !plain.single_use);
         let set = keyboard(markup.resize(false).persistent(true).selective(true).write());
         assert!(!set.resize && set.persistent && set.selective && !set.single_use);
+    }
+
+    #[test]
+    fn builder_matches_new_and_skips_empty_rows() {
+        assert_eq!(ReplyKeyboardMarkup::default(), ReplyKeyboardMarkup::new([]));
+        let built = ReplyKeyboardMarkup::default().text("a").text("b").row().buttons([KeyboardButton::new("c")]).row();
+        let expected = ReplyKeyboardMarkup::new([
+            vec![KeyboardButton::new("a"), KeyboardButton::new("b")],
+            vec![KeyboardButton::new("c")],
+        ]);
+        assert_eq!(built.rows.len(), 3);
+        assert_eq!(keyboard(built.write()), keyboard(expected.write()));
+        assert!(keyboard(built.write()).resize);
     }
 
     #[test]
