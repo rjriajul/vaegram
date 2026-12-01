@@ -1663,6 +1663,14 @@ mod tests {
         assert!(after.iter().all(|ids| !ids.contains(&INVOKE_WITHOUT_UPDATES)), "{after:?}");
     }
 
+    // A client that never logged in still exports a string a reader takes, so the session it saves opens later.
+    #[test]
+    fn a_client_that_never_logged_in_still_exports_a_readable_session() {
+        let exported = Client::offline().export_session_string();
+        let session = crate::storage::session_string::parse(&exported).unwrap();
+        assert_ne!(session.auth_key, [0; 256]);
+    }
+
     #[test]
     fn the_link_listener_does_not_keep_the_client_alive() {
         let client = Client::offline();
