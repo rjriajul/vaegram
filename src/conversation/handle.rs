@@ -147,7 +147,8 @@ impl Conversation {
     }
 
     /// Waits for the first update `wanted` takes. Every other update the listeners took goes to `otherwise`
-    /// when it is of a wanted kind and `otherwise` is set, else on to the handlers.
+    /// when it is of a wanted kind and `otherwise` is set, else on to the handlers. The deadline bounds `otherwise`
+    /// too: meanwhile the conversation takes every update of its key.
     pub(crate) async fn next(
         &mut self,
         wanted: Wanted,
@@ -164,15 +165,10 @@ impl Conversation {
         let shared = Arc::clone(&self.shared);
         let _armed = shared.arm(&wanted, otherwise.is_some());
         loop {
-            let next = self.inbox.0.recv();
-            let answer = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, next).await.map_err(|_| Error::ListenerTimeout)?,
-                None => next.await,
-            };
-            let answer = answer.ok_or(Error::ListenerStopped)?;
+            let answer = within(deadline, self.inbox.0.recv()).await?.ok_or(Error::ListenerStopped)?;
             match (passes(&wanted, &answer), otherwise.as_mut()) {
                 (Some(true), _) => return Ok(self.prepare(answer).await),
-                (Some(false), Some(otherwise)) => otherwise(answer).await?,
+                (Some(false), Some(otherwise)) => within(deadline, otherwise(answer)).await??,
                 _ => self.skip_answer(answer),
             }
         }
@@ -193,6 +189,14 @@ impl Conversation {
             self.client.prefetch(std::slice::from_mut(message)).await;
         }
         held.take()
+    }
+}
+
+/// `future`'s output if it comes by `deadline`, else `Error::ListenerTimeout`; no deadline waits for it.
+async fn within<F: Future>(deadline: Option<Instant>, future: F) -> Result<F::Output> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.map_err(|_| Error::ListenerTimeout),
+        None => Ok(future.await),
     }
 }
 

@@ -503,6 +503,37 @@ async fn no_timeout_waits_past_the_clients_listener_timeout() {
     texts(&recorder, 42, &["Take your time.", "Finally: done."]).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_timeout_also_bounds_a_slow_otherwise() {
+    let (client, recorder) = Client::recording();
+    let errors = errors(&client);
+    client
+        .conversation("slow", |mut conv: Conversation, msg: Message| async move {
+            msg.reply("Send /yes.").await?;
+            // `otherwise` replies, and the reply is stuck in a long FLOOD_WAIT.
+            conv.wait_for_command("yes")
+                .otherwise(|_m: Message| async move {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    Ok(())
+                })
+                .await?;
+            msg.reply("Thanks.").await?;
+            Ok(())
+        })
+        .timeout(Duration::from_secs(10));
+    go(&client);
+    echo(&client);
+
+    soon(recorder.feed(TestMessage::private(42, "/go slow"))).await;
+    texts(&recorder, 42, &["Send /yes."]).await;
+    soon(recorder.feed(TestMessage::private(42, "maybe"))).await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    // The wait timed out inside `otherwise` and ended the conversation quietly: the next text is the echo's.
+    soon(recorder.feed(TestMessage::private(42, "later"))).await;
+    texts(&recorder, 42, &["Send /yes.", "echo"]).await;
+    assert!(errors.lock().unwrap().is_empty(), "{errors:?}");
+}
+
 #[tokio::test]
 async fn wait_either_returns_what_came_first() {
     let (client, recorder) = Client::recording();
