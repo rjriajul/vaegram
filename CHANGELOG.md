@@ -133,8 +133,12 @@ and says how to update code written for 0.3.0.
   security guidelines recommend; the reconnect resends the pending requests, which then complete.
 - A session string, or a session file record, whose auth key is all zero is refused when it is read, instead of
   reaching the data center and failing there with `Transport(404)`. A session with no connection (offline, Bot API
-  mode, the test kit) carries a placeholder key, so the sessions it saves still open. A zero-key session saved by an
-  earlier nightly is refused once: log in again to replace it.
+  mode, the test kit) has no auth key: the string it exports is refused when read back, so a later client can't sign
+  in with a key everyone knows. A zero-key session saved by an earlier nightly is refused once: log in again to
+  replace it.
+- A session string exported by an offline, Bot API or test-kit client is refused when read, and a stored session
+  holding such a client's key, in any storage engine, is refused when a client would connect with it, both with
+  `Error::InvalidSession("session string has no real auth key; log in again")`.
 
 ### Removed
 
