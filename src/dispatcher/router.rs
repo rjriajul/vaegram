@@ -1907,7 +1907,9 @@ mod tests {
             let waiter = spawn_listen::<CallbackQuery>(&client, |l| l);
             until_waiting(&client.0.handlers.listeners.callbacks).await;
             dispatch_on(&client, update);
-            assert!(waiter.await.unwrap().is_ok(), "origin {i}");
+            let query = waiter.await.unwrap().unwrap();
+            // Only the inline origin carries the id of the message the bot sent instead of a chat and message id.
+            assert_eq!(query.inline_message_id().is_some(), i == 1, "origin {i}");
         }
         settle().await;
         assert!(log.lock().unwrap().is_empty());

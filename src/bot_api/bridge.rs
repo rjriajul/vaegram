@@ -335,12 +335,15 @@ impl Transport {
             has_topic_sidebar: bool,
             #[serde(default)]
             can_manage_bots: bool,
+            #[serde(default)]
+            needs_inline_query_location: bool,
         }
         let me = Me::deserialize(&self.call("getMe", json!({})).await?).map_err(invalid)?;
         self.me.store(me.id, Ordering::Relaxed);
         let mut user = types::User::new(me.id);
         user.is_self = true;
         user.bot = me.is_bot;
+        user.bot_inline_geo = me.needs_inline_query_location;
         // `bot` and `bot_info_version` share flag 14: a bot without a version would be read back 4 bytes short.
         user.bot_info_version = me.is_bot.then_some(1);
         user.access_hash = Some(0);
