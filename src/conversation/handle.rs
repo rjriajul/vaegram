@@ -38,9 +38,12 @@ use crate::types::{CallbackQuery, Message};
 /// leaves conversations alone; [`Client::exit_conversation`] ends one.
 ///
 /// The conversation ends when the function returns, fails or panics, when a wait times out, when
-/// [`Client::exit_conversation`] ends it, or when the client stops. Updates it took and never read then go on to
-/// the handlers, never to another conversation. It lives in memory only: a restart ends it. For a flow that must
-/// outlive restarts, keep its state in a [`DialogueRouter`](crate::dialogue::DialogueRouter) storage instead.
+/// [`Client::exit_conversation`] ends it, or when the client's `run` ends, by [`Client::stop`] or by being dropped.
+/// Updates it took and never read then go on to the handlers, never to another conversation. Until it ends, its task
+/// holds the client, as a running handler does: one entered while no `run` takes updates waits for its timeout,
+/// for ever with `no_timeout`, and keeps the client alive meanwhile, even once every other clone is dropped. It
+/// lives in memory only: a restart ends it. For a flow that must outlive restarts, keep its state in a
+/// [`DialogueRouter`](crate::dialogue::DialogueRouter) storage instead.
 pub struct Conversation {
     client: Client,
     name: Arc<str>,
