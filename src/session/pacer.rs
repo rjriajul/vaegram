@@ -139,8 +139,9 @@ impl TransferSettings {
         !bot && !premium && !matches!(home, 2 | 4) && self.upload.connections.is_none()
     }
 
-    /// The shape a download from a CDN gets, whatever the account: nothing is measured there. Without the builder's
-    /// download connections, the 4 connections it had before, 8 with Premium.
+    /// The shape a download from a CDN gets, whatever the account: nothing is measured there. A user account's own
+    /// shape, a bot's too: without the builder's download connections, the 4 connections it had before, 8 with
+    /// Premium.
     pub(crate) fn cdn_shape(&self, premium: bool) -> Shape {
         self.shape(Direction::Download, false, premium)
     }
