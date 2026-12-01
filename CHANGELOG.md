@@ -54,8 +54,8 @@ and says how to update code written for 0.3.0.
   `get_messages_reactions`, `report_reaction`, `get_fact_check`, `toggle_peer_translations`,
   `set_default_history_ttl`, `toggle_sponsored_messages`, `get_notify_exceptions`, `edit_close_friends`,
   `get_emoji_groups` and `get_premium_gift_code_options`.
-- `check_search_posts_flood`, `check_sticker_set_name`, `transcribe_audio`, `get_app_config` and `get_config`,
-  `cached_message`, `Client::invoke_for_chat`, and `Client::business` (`unstable-raw`).
+- `check_search_posts_flood`, `check_sticker_set_name`, `get_config`, `cached_message`, `Client::invoke_for_chat`,
+  and `Client::business` (`unstable-raw`).
 - `escape_html` and `escape_markdown` at the crate root, for text that must not be read as formatting.
 - New `Error` helpers for `PEER_FLOOD`, `AUTH_KEY_DUPLICATED`, `FROZEN_METHOD_INVALID`,
   `PRIVACY_PREMIUM_REQUIRED`, `QUOTE_TEXT_INVALID`, `EFFECT_ID_INVALID` and `EFFECT_CHAT_INVALID`, and
@@ -110,11 +110,25 @@ and says how to update code written for 0.3.0.
   instead of one `RichText`, so the quote can hold pictures and widget blocks like Bot API 10.5 does. To match,
   `RichBlockKind::ExpandableBlockQuote` holds `blocks: Vec<RichBlock>` in place of `text`; a plain text quote reads
   as one paragraph block.
-- **Breaking:** `Message::reply_sticker`, `Message::answer_sticker` and `SendSticker` take a `StickerSource`; a
-  `FileSource` still converts into it.
+- **Breaking:** `Message::reply_sticker`, `Message::answer_sticker`, `Story::reply_sticker` and `SendSticker` take a
+  `StickerSource`; a `FileSource` still converts into it.
 - **Breaking:** `InputSticker::existing` takes an `impl ExistingSticker` instead of an `impl Into<FileLocation>`.
   Every argument 0.3.0 took still works, and a `Sticker` or `Document` now names its own format. Code that passes on
   its own `impl Into<FileLocation>` converts it first: `let file: FileLocation = file.into();`.
+- **Breaking:** `Client::get_app_config` returns an `AppConfig` instead of the `Json`: it keeps the last
+  configuration and only asks Telegram whether it changed. `AppConfig::get` reads one value, and
+  `config.json().clone()` gives back the 0.3.0 `Json`.
+- **Breaking:** `Client::transcribe_audio` returns a `Transcription` instead of a `TranscribedAudio`. It reads as the
+  `TranscribedAudio` through `Deref`, and its `wait` waits for a pending transcription's final text; `(*t).clone()`
+  gives back the 0.3.0 value.
+- **Breaking:** `Client::delete_messages` returns a `DeleteMessages` request instead of a future, with `revoke(false)`
+  to delete only for this account. `.await` works as before; code that keeps the future to await later calls
+  `IntoFuture::into_future` on the request first.
+- **Breaking:** `Client::get_sticker_set` takes an `impl Into<StickerSetRef>` instead of a `&str`, so it also takes
+  `Sticker::set_ref` and `StickerSet::set_ref`. A `&str`, `String` or `&String` converts; dereference anything else
+  to a `&str` first.
+- **Breaking:** `ChatAction` is no longer `Copy`: the new `EmojiInteraction` and `EmojiInteractionSeen` actions carry
+  text. `.clone()` an action that is used more than once.
 - **Breaking:** `ClientEvent` gains variants, among them `HandlerPanicked`, `UpdatesDropped` and `UpdatesSkipped`, so
   exhaustive `match`es over it need the new arms. A panicking handler is reported through `ClientEvent` instead of
   ending update delivery.
