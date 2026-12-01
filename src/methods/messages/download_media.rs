@@ -153,6 +153,9 @@ impl<'a> DownloadMedia<'a> {
         // The file is written next to its destination, so the final rename stays on one filesystem.
         let (temp, file) = TempFile::create(path)?;
         let sink = Sink::File(Arc::new(file));
+        // If this is cancelled or a chunk fails, writes already handed to blocking threads finish on their own handle
+        // after `temp` deletes the file: Unix unlinks it at once, and Windows deletes it once the last handle closes.
+        // The destination is never touched.
         self.download(&sink).await?;
         // A file that is still open can't be renamed over on Windows; every write was awaited, so this closes it.
         drop(sink);
@@ -664,6 +667,18 @@ fn write_whole_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::i
         }
     }
     Ok(())
+}
+
+// No positional write here, so a cursor takes one chunk at a time. The lock is one for the process, not one per file:
+// these targets are rare enough that a second sink type isn't worth it, so downloads to different files queue too.
+#[cfg(not(any(unix, windows)))]
+fn write_whole_at(mut file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    static CURSOR: Mutex<()> = Mutex::new(());
+    // The lock guards no data, so a panic elsewhere while holding it leaves nothing to distrust.
+    let _one_at_a_time = CURSOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(bytes)
 }
 
 #[cfg(test)]
