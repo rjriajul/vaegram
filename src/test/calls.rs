@@ -1,3 +1,4 @@
+use crate::enums::MediaKind;
 use crate::raw::{Deserializable, Identifiable, base, functions};
 use crate::utils::{get_channel_id, input_peer_id};
 
@@ -57,6 +58,8 @@ pub enum CallKind {
         caption: String,
         /// The message it replies to, in the same chat or another one.
         reply_to_message_id: Option<i32>,
+        /// The media's kind; `None` for empty media.
+        media: Option<MediaKind>,
     },
     /// A message edited (`messages.editMessage`).
     #[non_exhaustive]
@@ -188,13 +191,16 @@ fn read(id: u32, mut buf: &[u8], me: i64) -> Option<CallKind> {
             let flags: u32 = next(buf)?;
             let peer: base::InputPeer = next(buf)?;
             let reply_to = if flags & 1 != 0 { Some(next::<base::InputReplyTo>(buf)?) } else { None };
-            if id == SEND_MEDIA {
-                next::<base::InputMedia>(buf)?;
-            }
+            let media = if id == SEND_MEDIA { Some(next::<base::InputMedia>(buf)?) } else { None };
             let text: String = next(buf)?;
             let (chat_id, reply_to_message_id) = (chat(&peer)?, reply(reply_to));
             if id == SEND_MEDIA {
-                CallKind::SendMedia { chat_id, caption: text, reply_to_message_id }
+                CallKind::SendMedia {
+                    chat_id,
+                    caption: text,
+                    reply_to_message_id,
+                    media: media.as_ref().and_then(media_kind),
+                }
             } else {
                 CallKind::SendMessage { chat_id, text, reply_to_message_id }
             }
@@ -233,6 +239,32 @@ fn read(id: u32, mut buf: &[u8], me: i64) -> Option<CallKind> {
     })
 }
 
+/// The kind of the media a `messages.sendMedia` request sends; `None` for empty media.
+fn media_kind(media: &base::InputMedia) -> Option<MediaKind> {
+    use base::InputMedia as M;
+    Some(match media {
+        M::InputMediaEmpty => return None,
+        M::InputMediaUploadedPhoto(p) if p.live_photo => MediaKind::LivePhoto,
+        M::InputMediaUploadedPhoto(_) => MediaKind::Photo,
+        M::InputMediaPhoto(p) if p.live_photo => MediaKind::LivePhoto,
+        M::InputMediaPhoto(_) | M::InputMediaPhotoExternal(_) => MediaKind::Photo,
+        M::InputMediaUploadedDocument(d) => MediaKind::of_attributes(&d.attributes, false),
+        M::InputMediaDocument(_) | M::InputMediaDocumentExternal(_) => MediaKind::Document,
+        M::InputMediaGeoPoint(_) | M::InputMediaGeoLive(_) => MediaKind::Location,
+        M::InputMediaContact(_) => MediaKind::Contact,
+        M::InputMediaVenue(_) => MediaKind::Venue,
+        M::InputMediaGame(_) => MediaKind::Game,
+        M::InputMediaInvoice(_) => MediaKind::Invoice,
+        M::InputMediaPoll(_) => MediaKind::Poll,
+        M::InputMediaDice(_) | M::InputMediaStakeDice(_) => MediaKind::Dice,
+        M::InputMediaStory(_) => MediaKind::Story,
+        M::InputMediaWebPage(_) => MediaKind::WebPage,
+        M::InputMediaPaidMedia(_) => MediaKind::PaidMedia,
+        M::InputMediaTodo(_) => MediaKind::Checklist,
+        M::InputMediaWidget(_) | M::InputMediaWidgetId(_) => MediaKind::Widget,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +287,41 @@ mod tests {
         let call = RecordedCall::new(functions::messages::SendMessage::NAME, None, request.to_bytes(), 1);
         let kind = CallKind::SendMessage { chat_id: 42, text: "hi".into(), reply_to_message_id: Some(3) };
         assert_eq!((call.method, call.kind), ("messages.sendMessage", kind));
+    }
+
+    #[test]
+    fn a_sent_media_carries_its_kind() {
+        let video = base::DocumentAttribute::DocumentAttributeVideo(Box::new(types::DocumentAttributeVideo {
+            round_message: false,
+            supports_streaming: false,
+            nosound: false,
+            duration: 1.0,
+            w: 640,
+            h: 480,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }));
+        let file = types::InputFile { id: 1, parts: 1, name: "a.mp4".into(), md5_checksum: String::new() };
+        let document = types::InputMediaUploadedDocument::new(
+            base::InputFile::InputFile(Box::new(file)),
+            "video/mp4".to_owned(),
+            vec![video],
+        );
+        let media = base::InputMedia::InputMediaUploadedDocument(Box::new(document));
+        let request = functions::messages::SendMedia::new(user(42), media, String::new(), 1);
+        let call = RecordedCall::new(functions::messages::SendMedia::NAME, None, request.to_bytes(), 1);
+        let kind = CallKind::SendMedia {
+            chat_id: 42,
+            caption: String::new(),
+            reply_to_message_id: None,
+            media: Some(MediaKind::Video),
+        };
+        assert_eq!(call.kind, kind);
+
+        let empty = functions::messages::SendMedia::new(user(42), base::InputMedia::InputMediaEmpty, "hi".into(), 1);
+        let call = RecordedCall::new(functions::messages::SendMedia::NAME, None, empty.to_bytes(), 1);
+        assert!(matches!(call.kind, CallKind::SendMedia { media: None, .. }), "{:?}", call.kind);
     }
 
     #[test]

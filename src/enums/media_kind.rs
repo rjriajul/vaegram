@@ -93,11 +93,17 @@ impl MediaKind {
 
     /// `video` is the message's own video flag. A document outside a message has none.
     pub(crate) fn of_document(document: Option<&base::Document>, video: bool) -> MediaKind {
-        use base::DocumentAttribute as A;
         let attributes = match document {
             Some(base::Document::Document(doc)) => &doc.attributes[..],
             _ => &[],
         };
+        MediaKind::of_attributes(attributes, video)
+    }
+
+    /// The kind of a document with `attributes`, as a document outside a message has them. `video` is the message's
+    /// own video flag, which a document outside a message has none of.
+    pub(crate) fn of_attributes(attributes: &[base::DocumentAttribute], video: bool) -> MediaKind {
+        use base::DocumentAttribute as A;
         let has = |f: fn(&A) -> bool| attributes.iter().any(f);
         if has(|a| matches!(a, A::DocumentAttributeSticker(_))) {
             MediaKind::Sticker
