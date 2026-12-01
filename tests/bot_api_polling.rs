@@ -272,15 +272,37 @@ async fn a_retry_after_delays_the_next_poll() {
 }
 
 #[tokio::test]
-async fn a_conflicting_poller_ends_run_with_the_error() {
+async fn a_webhook_ends_run_with_the_error() {
+    let webhook = json!({
+        "ok": false,
+        "error_code": 409,
+        "description": "Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first"
+    });
+    let stub = Stub::start(vec![], vec![webhook]).await;
+    let (client, _texts) = client(&stub.url, true).await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), client.run()).await.expect("run didn't end");
+    let error = ended.unwrap_err();
+    assert_eq!(error.rpc().map(|e| e.code), Some(409), "{error}");
+}
+
+#[tokio::test]
+async fn another_poller_taking_over_is_waited_out() {
     let conflict = json!({
         "ok": false,
         "error_code": 409,
         "description": "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"
     });
-    let stub = Stub::start(vec![], vec![conflict]).await;
-    let (client, _texts) = client(&stub.url, true).await;
-    let ended = tokio::time::timeout(Duration::from_secs(10), client.run()).await.expect("run didn't end");
-    let error = ended.unwrap_err();
-    assert_eq!(error.rpc().map(|e| e.code), Some(409), "{error}");
+    let mut stub = Stub::start(vec![], vec![conflict]).await;
+    let (client, mut texts) = client(&stub.url, true).await;
+    let runner = client.clone();
+    let run = tokio::spawn(async move { runner.run().await });
+
+    let (_, refused) = stub.next_poll().await;
+    let (_, next) = stub.next_poll().await;
+    assert!(next - refused >= Duration::from_millis(900), "polled again after {:?}", next - refused);
+    stub.push(message(1, "still here"));
+    assert_eq!(next_text(&mut texts).await, "still here");
+
+    client.stop();
+    tokio::time::timeout(Duration::from_secs(10), run).await.expect("run didn't stop").unwrap().unwrap();
 }

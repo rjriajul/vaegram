@@ -27,8 +27,8 @@ impl Client {
     /// Takes updates and runs the handlers until `stop`, then returns `Ok(())`; it returns `Error::Disconnected`
     /// when the connection ends. Fails at once with `Error::InvalidArgument` while this client is already running,
     /// here or in [`compose`](Client::compose). A client in Bot API mode (feature `bot-api`) whose `getUpdates`
-    /// Telegram refuses for good, for a wrong or revoked token (401, 404) or a webhook or another poller in the way
-    /// (409), stops as after `stop` and returns that error.
+    /// Telegram refuses for good, for a wrong or revoked token (401, 404) or a webhook set for the bot (409), stops
+    /// as after `stop` and returns that error. A 409 because another poller took over is retried with backoff.
     ///
     /// Telegram sends updates to every connected session of an account, bots included, so several clients logged
     /// in as the same bot or user, in one process or several, each get every update and each run their handlers:
