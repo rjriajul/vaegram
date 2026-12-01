@@ -11,7 +11,7 @@ use super::raw::types as bot;
 use crate::errors::{Error, Result};
 use crate::file_id::{FileId, ThumbnailSource};
 use crate::raw::{base, types};
-use crate::types::{ButtonStyle, InlineMessageId};
+use crate::types::{ButtonStyle, ChatPermissions, ChatPrivileges, InlineMessageId};
 use crate::utils::{CHANNEL_OFFSET, channel_id_of, get_chat_id, get_peer, input_sticker_set};
 
 /// A Bot API integer as a TL `int`, clamped rather than wrapped.
@@ -157,8 +157,32 @@ pub(crate) fn message(m: bot::Message, peers: &mut Peers) -> types::Message {
 /// The update a new or edited message comes in, with a pts of 0: the Bot API numbers nothing, and the dispatcher
 /// hands unnumbered updates straight on.
 pub(crate) fn message_update(raw: types::Message, edit: bool) -> base::Update {
-    let channel = matches!(raw.peer_id, base::Peer::PeerChannel(_));
-    let message = base::Message::Message(Box::new(raw));
+    numbered(base::Message::Message(Box::new(raw)), edit)
+}
+
+/// The update a message of any kind comes in: an ephemeral one, a service one, or a plain one.
+fn message_any(m: bot::Message, peers: &mut Peers, edit: bool) -> base::Update {
+    if m.ephemeral_message_id.is_some() {
+        let message = base::EphemeralMessage::EphemeralMessage(Box::new(ephemeral_message(&m, peers)));
+        return if edit {
+            base::Update::UpdateEditEphemeralMessage(Box::new(types::UpdateEditEphemeralMessage { message }))
+        } else {
+            base::Update::UpdateNewEphemeralMessage(Box::new(types::UpdateNewEphemeralMessage { message }))
+        };
+    }
+    match service_message(&m, peers) {
+        Some(service) => numbered(base::Message::MessageService(Box::new(service)), edit),
+        None => message_update(message(m, peers), edit),
+    }
+}
+
+/// The update a TL message comes in: a channel message or a chat one, new or edited.
+fn numbered(message: base::Message, edit: bool) -> base::Update {
+    let channel = match &message {
+        base::Message::Message(m) => matches!(m.peer_id, base::Peer::PeerChannel(_)),
+        base::Message::MessageService(m) => matches!(m.peer_id, base::Peer::PeerChannel(_)),
+        base::Message::MessageEmpty(_) => false,
+    };
     match (channel, edit) {
         (false, false) => {
             base::Update::UpdateNewMessage(Box::new(types::UpdateNewMessage { message, pts: 0, pts_count: 0 }))
@@ -179,21 +203,81 @@ pub(crate) fn message_update(raw: types::Message, edit: bool) -> base::Update {
     }
 }
 
-/// The TL of one `getUpdates` update, for the kinds the client handles: messages and channel posts, new or edited,
-/// callback queries, inline queries, business connections and business messages, new or edited. `None` for the other
-/// kinds.
+/// The TL of one `getUpdates` update, for every kind the Bot API names. `None` for a kind whose payload can't be
+/// read (an unparsable query id, say) or that this layer has no TL for.
 pub(crate) fn update(u: bot::Update, peers: &mut Peers) -> Option<base::Update> {
     if let Some(m) = u.message.or(u.channel_post) {
-        return Some(message_update(message(*m, peers), false));
+        return Some(message_any(*m, peers, false));
     }
     if let Some(m) = u.edited_message.or(u.edited_channel_post) {
-        return Some(message_update(message(*m, peers), true));
+        return Some(message_any(*m, peers, true));
     }
     if let Some(query) = u.callback_query {
         return callback_query(query, peers);
     }
     if let Some(query) = u.inline_query {
         return inline_query(query, peers);
+    }
+    if let Some(m) = u.guest_message {
+        return guest_message(*m, peers);
+    }
+    if let Some(r) = u.message_reaction {
+        return message_reaction(r, peers);
+    }
+    if let Some(r) = u.message_reaction_count {
+        return Some(message_reaction_count(r, peers));
+    }
+    if let Some(r) = u.chosen_inline_result {
+        return chosen_inline_result(r, peers);
+    }
+    if let Some(q) = u.widget_query {
+        return widget_query(*q, peers);
+    }
+    if let Some(q) = u.shared_widget_query {
+        return shared_widget_query(q, peers);
+    }
+    if let Some(q) = u.shipping_query {
+        return shipping_query(q, peers);
+    }
+    if let Some(q) = u.pre_checkout_query {
+        return pre_checkout_query(q, peers);
+    }
+    if let Some(p) = u.purchased_paid_media {
+        return Some(purchased_paid_media(p, peers));
+    }
+    if let Some(p) = u.poll {
+        return Some(poll(p, peers));
+    }
+    if let Some(a) = u.poll_answer {
+        return Some(poll_answer(a, peers));
+    }
+    if let Some(c) = u.chat_member.or(u.my_chat_member) {
+        return chat_member_change(*c, peers);
+    }
+    if let Some(r) = u.chat_join_request {
+        return Some(chat_join_request(*r, peers));
+    }
+    if let Some(b) = u.chat_boost {
+        return chat_boost(
+            &b.chat,
+            &b.boost.boost_id,
+            b.boost.add_date,
+            b.boost.expiration_date,
+            &b.boost.source,
+            peers,
+        );
+    }
+    if let Some(b) = u.removed_chat_boost {
+        return chat_boost(&b.chat, &b.boost_id, b.remove_date, 0, &b.source, peers);
+    }
+    if let Some(m) = u.managed_bot {
+        return Some(managed_bot(m, peers));
+    }
+    if let Some(s) = u.subscription {
+        return subscription(s, peers);
+    }
+    if let Some(s) = u.stopped_message_generation {
+        return Some(message_generation_stopped(s, peers));
     }
     if let Some(connection) = u.business_connection {
         return Some(business_connection(connection, peers));
@@ -204,7 +288,850 @@ pub(crate) fn update(u: bot::Update, peers: &mut Peers) -> Option<base::Update> 
     if let Some(m) = u.edited_business_message {
         return business_message(*m, peers, true);
     }
+    if let Some(d) = u.deleted_business_messages {
+        return Some(deleted_business_messages(d, peers));
+    }
     None
+}
+
+/// A service message `m` reports: members added or removed, a pin, or a group's migration. `None` for a message
+/// that reports nothing, which is every other message.
+fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::MessageService> {
+    use base::MessageAction as A;
+    let pinned = match &m.pinned_message {
+        Some(bot::MaybeInaccessibleMessage::Message(p)) => Some(p.message_id),
+        Some(bot::MaybeInaccessibleMessage::InaccessibleMessage(p)) => Some(p.message_id),
+        Some(bot::MaybeInaccessibleMessage::Unknown(_)) | None => None,
+    };
+    let action = if let Some(members) = &m.new_chat_members {
+        for user in members {
+            peers.user(user);
+        }
+        A::MessageActionChatAddUser(Box::new(types::MessageActionChatAddUser {
+            users: members.iter().map(|user| user.id).collect(),
+        }))
+    } else if let Some(user) = &m.left_chat_member {
+        peers.user(user);
+        A::MessageActionChatDeleteUser(types::MessageActionChatDeleteUser { user_id: user.id })
+    } else if pinned.is_some() {
+        A::MessageActionPinMessage
+    } else if let Some(to) = m.migrate_to_chat_id {
+        A::MessageActionChatMigrateTo(types::MessageActionChatMigrateTo { channel_id: channel_id_of(to) })
+    } else {
+        let from = m.migrate_from_chat_id?;
+        A::MessageActionChannelMigrateFrom(Box::new(types::MessageActionChannelMigrateFrom {
+            title: m.chat.title.clone().unwrap_or_default(),
+            chat_id: from.checked_neg().unwrap_or(from),
+        }))
+    };
+    if let Some(user) = &m.from {
+        peers.user(user);
+    }
+    peers.chat(&m.chat);
+    if let Some(chat) = &m.sender_chat {
+        peers.chat(chat);
+    }
+    let mut service = types::MessageService::new(int(m.message_id), get_peer(m.chat.id), int(m.date), action);
+    service.out = m.from.as_ref().is_some_and(|user| user.id == peers.me);
+    service.post = m.chat.r#type == "channel";
+    service.from_id = message_sender(m);
+    if let Some(id) = pinned {
+        let header = types::MessageReplyHeader { reply_to_msg_id: Some(int(id)), ..Default::default() };
+        service.reply_to = Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(header)));
+    }
+    Some(service)
+}
+
+/// The peer a message came from: none for a channel post, the chat for a message sent on its behalf, else the user.
+fn message_sender(m: &bot::Message) -> Option<base::Peer> {
+    if m.chat.r#type == "channel" {
+        None
+    } else if let Some(chat) = &m.sender_chat {
+        Some(get_peer(chat.id))
+    } else {
+        m.from.as_ref().map(|user| get_peer(user.id))
+    }
+}
+
+/// A message only its receiver sees. `receiver_user` is the bot when the Bot API leaves it out, as an update a bot
+/// gets is its own copy.
+fn ephemeral_message(m: &bot::Message, peers: &mut Peers) -> types::EphemeralMessage {
+    if let Some(user) = &m.from {
+        peers.user(user);
+    }
+    peers.chat(&m.chat);
+    if let Some(chat) = &m.sender_chat {
+        peers.chat(chat);
+    }
+    if let Some(user) = &m.receiver_user {
+        peers.user(user);
+    }
+    let media = media(m).or_else(|| content::media(m, peers));
+    let (text, entities) = match &m.text {
+        Some(text) => (text.clone(), m.entities.clone()),
+        None => (m.caption.clone().unwrap_or_default(), m.caption_entities.clone()),
+    };
+    let from_id = message_sender(m).or_else(|| m.from.as_ref().map(|user| get_peer(user.id)));
+    types::EphemeralMessage {
+        out: m.from.as_ref().is_some_and(|user| user.id == peers.me),
+        welcome_template: false,
+        invert_media: m.show_caption_above_media.unwrap_or(false),
+        noforwards: m.has_protected_content.unwrap_or(false),
+        id: int(m.ephemeral_message_id.unwrap_or(m.message_id)),
+        from_id: from_id.unwrap_or_else(|| get_peer(m.chat.id)),
+        peer_id: Some(get_peer(m.chat.id)),
+        receiver_id: m.receiver_user.as_ref().map_or(peers.me, |user| user.id),
+        top_msg_id: m.message_thread_id.map(int),
+        date: int(m.date),
+        message: text,
+        entities: entities.map(|list| self::entities(&list, peers)).filter(|list| !list.is_empty()),
+        media,
+        reply_markup: m.reply_markup.clone().map(inline_markup),
+        reply_to: reply_header(m, peers),
+        rich_message: None,
+        chat_instance: None,
+        anchor_msg_id: None,
+    }
+}
+
+/// A guest bot's message in a chat it isn't in. `None` without the guest query id that answering needs.
+fn guest_message(mut m: bot::Message, peers: &mut Peers) -> Option<base::Update> {
+    let query_id = m.guest_query_id.take()?.parse().ok()?;
+    if let Some(user) = &m.guest_bot_caller_user {
+        peers.user(user);
+    }
+    if let Some(chat) = &m.guest_bot_caller_chat {
+        peers.chat(chat);
+    }
+    let caller = m
+        .guest_bot_caller_user
+        .as_ref()
+        .map(|user| get_peer(user.id))
+        .or_else(|| m.guest_bot_caller_chat.as_ref().map(|chat| get_peer(chat.id)));
+    let reference = m.reply_to_message.take().map(|reply| base::Message::Message(Box::new(message(*reply, peers))));
+    let mut raw = message(m, peers);
+    raw.guestchat_via_from = caller;
+    let update = types::UpdateBotGuestChatQuery {
+        query_id,
+        message: base::Message::Message(Box::new(raw)),
+        reference_messages: reference.map(|reply| vec![reply]),
+        qts: 0,
+    };
+    Some(base::Update::UpdateBotGuestChatQuery(Box::new(update)))
+}
+
+/// An inline result a user picked. An inline message id this layer can't decode is left out, as it can't be edited
+/// anyway.
+fn chosen_inline_result(r: bot::ChosenInlineResult, peers: &mut Peers) -> Option<base::Update> {
+    peers.user(&r.from);
+    let geo = r.location.map(|l| {
+        let point = types::GeoPoint { long: l.longitude, lat: l.latitude, access_hash: 0, accuracy_radius: None };
+        base::GeoPoint::GeoPoint(Box::new(point))
+    });
+    let msg_id = r.inline_message_id.as_deref().and_then(|id| id.parse::<InlineMessageId>().ok()).map(|id| id.0);
+    let update = types::UpdateBotInlineSend { user_id: r.from.id, query: r.query, geo, id: r.result_id, msg_id };
+    Some(base::Update::UpdateBotInlineSend(Box::new(update)))
+}
+
+/// A query from a widget in a message, or in an inline message when the Bot API names one.
+fn widget_query(q: bot::WidgetQuery, peers: &mut Peers) -> Option<base::Update> {
+    let query_id = q.id.parse().ok()?;
+    peers.user(&q.from);
+    let (query_type, wallet_card) = widget_query_type(&q.r#type)?;
+    let data = q.data.into_bytes();
+    if let Some(id) = q.inline_message_id {
+        let inline_message_id = id.parse::<InlineMessageId>().ok()?.0;
+        let update = types::UpdateInlineBotWidgetQuery {
+            query_id,
+            query_type,
+            user_id: q.from.id,
+            inline_message_id,
+            chat_instance: q.chat_instance.parse().unwrap_or(0),
+            chat_type: q.chat_type.unwrap_or_default(),
+            data,
+            widget_id: q.widget_id.and_then(|id| id.parse().ok()),
+            wallet_card,
+        };
+        return Some(base::Update::UpdateInlineBotWidgetQuery(Box::new(update)));
+    }
+    peers.chat(q.chat.as_ref()?);
+    let update = types::UpdateBotWidgetQuery {
+        query_id,
+        query_type,
+        user_id: q.from.id,
+        peer: get_peer(q.chat.as_ref()?.id),
+        msg_id: int(q.message_id?),
+        chat_instance: q.chat_instance.parse().unwrap_or(0),
+        chat_type: q.chat_type.unwrap_or_default(),
+        data,
+        widget_id: q.widget_id.and_then(|id| id.parse().ok()),
+        wallet_card,
+    };
+    Some(base::Update::UpdateBotWidgetQuery(Box::new(update)))
+}
+
+/// A query from a forwarded copy of a shared widget.
+fn shared_widget_query(q: bot::SharedWidgetQuery, peers: &mut Peers) -> Option<base::Update> {
+    let query_id = q.id.parse().ok()?;
+    peers.user(&q.from);
+    let (query_type, wallet_card) = widget_query_type(&q.r#type)?;
+    let update = types::UpdateBotWidgetCopyQuery {
+        query_id,
+        query_type,
+        user_id: q.from.id,
+        data: q.data.into_bytes(),
+        widget_id: q.widget_id.parse().ok()?,
+        wallet_card,
+    };
+    Some(base::Update::UpdateBotWidgetCopyQuery(Box::new(update)))
+}
+
+/// The TL query type and wallet card of a widget query. `None` for a kind added to the Bot API after this layer.
+fn widget_query_type(kind: &bot::WidgetQueryType) -> Option<(base::WidgetQueryType, Option<base::wallet::Card>)> {
+    Some(match kind {
+        bot::WidgetQueryType::Data(d) => (
+            base::WidgetQueryType::WidgetQueryTypeData(types::WidgetQueryTypeData {
+                with_wallet: d.wallet_card.is_some(),
+            }),
+            d.wallet_card.as_ref().map(wallet_card),
+        ),
+        bot::WidgetQueryType::SignData(s) => {
+            let sign_data = base::DataJSON::DataJSON(Box::new(types::DataJSON { data: s.sign_data.clone() }));
+            let query = types::WidgetQueryTypeSignData { wallet: user_wallet(&s.wallet), sign_data };
+            (base::WidgetQueryType::WidgetQueryTypeSignData(Box::new(query)), None)
+        }
+        bot::WidgetQueryType::SentTransaction(s) => {
+            let query =
+                types::WidgetQueryTypeSentTransaction { wallet: user_wallet(&s.wallet), msg_hash: s.msg_hash.clone() };
+            (base::WidgetQueryType::WidgetQueryTypeSentTransaction(Box::new(query)), None)
+        }
+        bot::WidgetQueryType::Unknown => return None,
+    })
+}
+
+/// A wallet a widget query names. The two key fields travel together in TL, so a half wallet is dropped.
+fn user_wallet(w: &bot::WidgetQueryWallet) -> base::UserWallet {
+    let key = w.public_key.as_deref().and_then(hex_bytes);
+    let state = w.state_init.as_deref().and_then(crate::utils::base64_decode);
+    let (public_key, state_init) = match (key, state) {
+        (Some(key), Some(state)) => (Some(key), Some(state)),
+        _ => (None, None),
+    };
+    let wallet = types::UserWallet {
+        address: w.address.clone(),
+        balance: w.amount.parse().unwrap_or(0),
+        public_key,
+        state_init,
+    };
+    base::UserWallet::UserWallet(Box::new(wallet))
+}
+
+/// The wallet card of a widget query, without the stickers this layer would need an NFT to draw.
+fn wallet_card(card: &bot::TonWalletCard) -> base::wallet::Card {
+    let card = types::wallet::Card {
+        stickers: None,
+        bg_nft_item: None,
+        address: card.address.clone(),
+        balance: card.amount.parse().unwrap_or(0),
+    };
+    base::wallet::Card::Card(Box::new(card))
+}
+
+/// Hex-encoded bytes, as the Bot API writes a wallet's public key; `None` for anything else.
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let digits = s.as_bytes();
+    if digits.len() % 2 != 0 {
+        return None;
+    }
+    digits
+        .chunks_exact(2)
+        .map(|pair| {
+            let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            Some((digit(pair[0])? << 4) | digit(pair[1])?)
+        })
+        .collect()
+}
+
+/// A buyer's shipping address, which the bot answers with shipping options.
+fn shipping_query(q: bot::ShippingQuery, peers: &mut Peers) -> Option<base::Update> {
+    let query_id = q.id.parse().ok()?;
+    peers.user(&q.from);
+    let update = types::UpdateBotShippingQuery {
+        query_id,
+        user_id: q.from.id,
+        payload: q.invoice_payload.into_bytes(),
+        shipping_address: post_address(&q.shipping_address),
+    };
+    Some(base::Update::UpdateBotShippingQuery(Box::new(update)))
+}
+
+fn post_address(a: &bot::ShippingAddress) -> base::PostAddress {
+    let address = types::PostAddress {
+        street_line1: a.street_line1.clone(),
+        street_line2: a.street_line2.clone(),
+        city: a.city.clone(),
+        state: a.state.clone(),
+        country_iso2: a.country_code.clone(),
+        post_code: a.post_code.clone(),
+    };
+    base::PostAddress::PostAddress(Box::new(address))
+}
+
+/// A buyer's confirmation before a payment.
+fn pre_checkout_query(q: bot::PreCheckoutQuery, peers: &mut Peers) -> Option<base::Update> {
+    let query_id = q.id.parse().ok()?;
+    peers.user(&q.from);
+    let update = types::UpdateBotPrecheckoutQuery {
+        query_id,
+        user_id: q.from.id,
+        payload: q.invoice_payload.into_bytes(),
+        info: q.order_info.as_ref().map(order_info),
+        shipping_option_id: q.shipping_option_id,
+        currency: q.currency,
+        total_amount: q.total_amount,
+    };
+    Some(base::Update::UpdateBotPrecheckoutQuery(Box::new(update)))
+}
+
+fn order_info(o: &bot::OrderInfo) -> base::PaymentRequestedInfo {
+    let info = types::PaymentRequestedInfo {
+        name: o.name.clone(),
+        phone: o.phone_number.clone(),
+        email: o.email.clone(),
+        shipping_address: o.shipping_address.as_ref().map(post_address),
+    };
+    base::PaymentRequestedInfo::PaymentRequestedInfo(Box::new(info))
+}
+
+fn purchased_paid_media(p: bot::PaidMediaPurchased, peers: &mut Peers) -> base::Update {
+    peers.user(&p.from);
+    let update = types::UpdateBotPurchasedPaidMedia { user_id: p.from.id, payload: p.paid_media_payload, qts: 0 };
+    base::Update::UpdateBotPurchasedPaidMedia(Box::new(update))
+}
+
+/// A poll's new state, with the options and votes it carries.
+fn poll(p: bot::Poll, peers: &mut Peers) -> base::Update {
+    let poll_id = p.id.parse().unwrap_or(0);
+    let answers = p
+        .options
+        .iter()
+        .map(|option| {
+            let entities = option.text_entities.as_deref().map(|list| self::entities(list, peers)).unwrap_or_default();
+            let text = base::TextWithEntities::TextWithEntities(Box::new(types::TextWithEntities {
+                text: option.text.clone(),
+                entities,
+            }));
+            let answer = types::PollAnswer {
+                text,
+                option: option.persistent_id.clone().into_bytes(),
+                media: None,
+                added_by: None,
+                date: option.addition_date.map(int),
+            };
+            base::PollAnswer::PollAnswer(Box::new(answer))
+        })
+        .collect();
+    let voters = p
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let correct = p.correct_option_ids.as_ref().is_some_and(|ids| ids.contains(&(index as i64)));
+            let voters = types::PollAnswerVoters {
+                chosen: false,
+                correct,
+                option: option.persistent_id.clone().into_bytes(),
+                voters: Some(int(option.voter_count)),
+                recent_voters: None,
+            };
+            base::PollAnswerVoters::PollAnswerVoters(Box::new(voters))
+        })
+        .collect();
+    let results = types::PollResults {
+        min: false,
+        has_unread_votes: false,
+        can_view_stats: false,
+        results: Some(voters),
+        total_voters: Some(int(p.total_voter_count)),
+        recent_voters: None,
+        solution: p.explanation,
+        solution_entities: p.explanation_entities.as_deref().map(|list| self::entities(list, peers)),
+        solution_media: None,
+    };
+    let question_entities = p.question_entities.as_deref().map(|list| self::entities(list, peers)).unwrap_or_default();
+    let question = base::TextWithEntities::TextWithEntities(Box::new(types::TextWithEntities {
+        text: p.question,
+        entities: question_entities,
+    }));
+    let raw = types::Poll {
+        id: poll_id,
+        closed: p.is_closed,
+        public_voters: !p.is_anonymous,
+        multiple_choice: p.allows_multiple_answers,
+        quiz: p.r#type == "quiz",
+        open_answers: false,
+        revoting_disabled: !p.allows_revoting,
+        shuffle_answers: false,
+        hide_results_until_close: false,
+        creator: false,
+        subscribers_only: p.members_only,
+        question,
+        answers,
+        close_period: p.open_period.map(int),
+        close_date: p.close_date.map(int),
+        countries_iso2: p.country_codes,
+        hash: 0,
+    };
+    let update = types::UpdateMessagePoll {
+        peer: None,
+        msg_id: None,
+        top_msg_id: None,
+        poll_id,
+        poll: Some(base::Poll::Poll(Box::new(raw))),
+        results: base::PollResults::PollResults(Box::new(results)),
+    };
+    base::Update::UpdateMessagePoll(Box::new(update))
+}
+
+/// A vote in a poll. A vote the Bot API names no voter for can't be placed, so its peer is the id 0.
+fn poll_answer(a: bot::PollAnswer, peers: &mut Peers) -> base::Update {
+    let poll_id = a.poll_id.parse().unwrap_or(0);
+    let peer = if let Some(user) = &a.user {
+        peers.user(user);
+        get_peer(user.id)
+    } else if let Some(chat) = &a.voter_chat {
+        peers.chat(chat);
+        get_peer(chat.id)
+    } else {
+        get_peer(0)
+    };
+    let update = types::UpdateMessagePollVote {
+        poll_id,
+        peer,
+        options: a.option_persistent_ids.iter().map(|id| id.clone().into_bytes()).collect(),
+        positions: a.option_ids.iter().map(|&id| int(id)).collect(),
+        qts: 0,
+    };
+    base::Update::UpdateMessagePollVote(Box::new(update))
+}
+
+/// A user's or chat's reactions on a message, before and after.
+fn message_reaction(r: bot::MessageReactionUpdated, peers: &mut Peers) -> Option<base::Update> {
+    peers.chat(&r.chat);
+    let actor = if let Some(user) = &r.user {
+        peers.user(user);
+        get_peer(user.id)
+    } else if let Some(chat) = &r.actor_chat {
+        peers.chat(chat);
+        get_peer(chat.id)
+    } else {
+        return None;
+    };
+    let update = types::UpdateBotMessageReaction {
+        peer: get_peer(r.chat.id),
+        msg_id: int(r.message_id),
+        date: int(r.date),
+        actor,
+        old_reactions: r.old_reaction.iter().filter_map(reaction).collect(),
+        new_reactions: r.new_reaction.iter().filter_map(reaction).collect(),
+        qts: 0,
+    };
+    Some(base::Update::UpdateBotMessageReaction(Box::new(update)))
+}
+
+/// The anonymous reaction counts of a message.
+fn message_reaction_count(r: bot::MessageReactionCountUpdated, peers: &mut Peers) -> base::Update {
+    peers.chat(&r.chat);
+    let reactions = r
+        .reactions
+        .iter()
+        .filter_map(|entry| {
+            let reaction = reaction(&entry.r#type)?;
+            let count = types::ReactionCount { chosen_order: None, reaction, count: int(entry.total_count) };
+            Some(base::ReactionCount::ReactionCount(Box::new(count)))
+        })
+        .collect();
+    let update = types::UpdateBotMessageReactions {
+        peer: get_peer(r.chat.id),
+        msg_id: int(r.message_id),
+        date: int(r.date),
+        reactions,
+        qts: 0,
+    };
+    base::Update::UpdateBotMessageReactions(Box::new(update))
+}
+
+/// A reaction this layer has a TL for.
+fn reaction(kind: &bot::ReactionType) -> Option<base::Reaction> {
+    Some(match kind {
+        bot::ReactionType::Emoji(e) => {
+            base::Reaction::ReactionEmoji(Box::new(types::ReactionEmoji { emoticon: e.emoji.clone() }))
+        }
+        bot::ReactionType::CustomEmoji(c) => base::Reaction::ReactionCustomEmoji(types::ReactionCustomEmoji {
+            document_id: c.custom_emoji_id.parse().ok()?,
+        }),
+        bot::ReactionType::Paid(_) => base::Reaction::ReactionPaid,
+        bot::ReactionType::Unknown => return None,
+    })
+}
+
+/// A member's status change, as a channel's participant update or a basic group's. `None` for a status this layer
+/// has no TL participant for.
+fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<base::Update> {
+    peers.user(&c.from);
+    peers.chat(&c.chat);
+    for member in [&c.old_chat_member, &c.new_chat_member] {
+        if let Some(user) = chat_member_user(member) {
+            peers.user(user);
+        }
+    }
+    let user_id = chat_member_user(&c.new_chat_member).or_else(|| chat_member_user(&c.old_chat_member))?.id;
+    let invite = exported_invite(c.invite_link.as_ref());
+    if c.chat.id > -CHANNEL_OFFSET {
+        let update = types::UpdateChatParticipant {
+            chat_id: c.chat.id.checked_neg()?,
+            date: int(c.date),
+            actor_id: c.from.id,
+            user_id,
+            prev_participant: chat_participant(&c.old_chat_member, int(c.date)),
+            new_participant: chat_participant(&c.new_chat_member, int(c.date)),
+            invite: Some(invite),
+            qts: 0,
+        };
+        return Some(base::Update::UpdateChatParticipant(Box::new(update)));
+    }
+    let update = types::UpdateChannelParticipant {
+        via_chatlist: c.via_chat_folder_invite_link.unwrap_or(false),
+        channel_id: channel_id_of(c.chat.id),
+        date: int(c.date),
+        actor_id: c.from.id,
+        user_id,
+        prev_participant: channel_participant(&c.old_chat_member),
+        new_participant: channel_participant(&c.new_chat_member),
+        invite: Some(invite),
+        qts: 0,
+    };
+    Some(base::Update::UpdateChannelParticipant(Box::new(update)))
+}
+
+fn chat_member_user(member: &bot::ChatMember) -> Option<&bot::User> {
+    Some(match member {
+        bot::ChatMember::Owner(m) => &m.user,
+        bot::ChatMember::Administrator(m) => &m.user,
+        bot::ChatMember::Member(m) => &m.user,
+        bot::ChatMember::Restricted(m) => &m.user,
+        bot::ChatMember::Left(m) => &m.user,
+        bot::ChatMember::Banned(m) => &m.user,
+        bot::ChatMember::Unknown => return None,
+    })
+}
+
+/// A member of a basic group. A status a basic group can't show as a participant (left, banned) is left out, as a
+/// basic group never sends those as a participant change.
+fn chat_participant(member: &bot::ChatMember, date: i32) -> Option<base::ChatParticipant> {
+    use base::ChatParticipant as P;
+    Some(match member {
+        bot::ChatMember::Owner(m) => P::ChatParticipantCreator(Box::new(types::ChatParticipantCreator {
+            user_id: m.user.id,
+            rank: m.custom_title.clone(),
+        })),
+        bot::ChatMember::Administrator(m) => P::ChatParticipantAdmin(Box::new(types::ChatParticipantAdmin {
+            user_id: m.user.id,
+            inviter_id: 0,
+            date,
+            rank: m.custom_title.clone(),
+        })),
+        bot::ChatMember::Member(m) => P::ChatParticipant(Box::new(types::ChatParticipant {
+            user_id: m.user.id,
+            inviter_id: 0,
+            date,
+            rank: m.tag.clone(),
+        })),
+        bot::ChatMember::Restricted(m) if m.is_member => P::ChatParticipant(Box::new(types::ChatParticipant {
+            user_id: m.user.id,
+            inviter_id: 0,
+            date,
+            rank: m.tag.clone(),
+        })),
+        bot::ChatMember::Restricted(_)
+        | bot::ChatMember::Left(_)
+        | bot::ChatMember::Banned(_)
+        | bot::ChatMember::Unknown => return None,
+    })
+}
+
+/// A member of a supergroup or channel.
+fn channel_participant(member: &bot::ChatMember) -> Option<base::ChannelParticipant> {
+    use base::ChannelParticipant as P;
+    Some(match member {
+        bot::ChatMember::Owner(m) => {
+            let creator = types::ChannelParticipantCreator {
+                user_id: m.user.id,
+                admin_rights: all_privileges().write(),
+                rank: m.custom_title.clone(),
+            };
+            P::ChannelParticipantCreator(Box::new(creator))
+        }
+        bot::ChatMember::Administrator(m) => {
+            let admin = types::ChannelParticipantAdmin {
+                can_edit: m.can_be_edited,
+                is_self: false,
+                user_id: m.user.id,
+                inviter_id: None,
+                promoted_by: 0,
+                date: 0,
+                admin_rights: privileges_of(m).write(),
+                rank: m.custom_title.clone(),
+            };
+            P::ChannelParticipantAdmin(Box::new(admin))
+        }
+        bot::ChatMember::Member(m) => {
+            let member = types::ChannelParticipant {
+                user_id: m.user.id,
+                date: 0,
+                subscription_until_date: m.until_date.map(int).filter(|&date| date != 0),
+                rank: m.tag.clone(),
+            };
+            P::ChannelParticipant(Box::new(member))
+        }
+        bot::ChatMember::Restricted(m) => {
+            let rights = permissions_of(m).write(int(m.until_date));
+            let mut banned = types::ChannelParticipantBanned::new(
+                get_peer(m.user.id),
+                0,
+                0,
+                base::ChatBannedRights::ChatBannedRights(Box::new(rights)),
+            );
+            banned.left = !m.is_member;
+            banned.rank = m.tag.clone();
+            P::ChannelParticipantBanned(Box::new(banned))
+        }
+        bot::ChatMember::Banned(m) => {
+            let mut rights = types::ChatBannedRights::new(int(m.until_date));
+            rights.view_messages = true;
+            let mut banned = types::ChannelParticipantBanned::new(
+                get_peer(m.user.id),
+                0,
+                0,
+                base::ChatBannedRights::ChatBannedRights(Box::new(rights)),
+            );
+            banned.left = true;
+            P::ChannelParticipantBanned(Box::new(banned))
+        }
+        bot::ChatMember::Left(m) => {
+            P::ChannelParticipantLeft(Box::new(types::ChannelParticipantLeft { peer: get_peer(m.user.id) }))
+        }
+        bot::ChatMember::Unknown => return None,
+    })
+}
+
+fn all_privileges() -> ChatPrivileges {
+    ChatPrivileges {
+        is_anonymous: true,
+        can_manage_chat: true,
+        can_delete_messages: true,
+        can_manage_video_chats: true,
+        can_restrict_members: true,
+        can_promote_members: true,
+        can_change_info: true,
+        can_invite_users: true,
+        can_post_stories: true,
+        can_edit_stories: true,
+        can_delete_stories: true,
+        can_post_messages: true,
+        can_edit_messages: true,
+        can_pin_messages: true,
+        can_manage_topics: true,
+        can_manage_direct_messages: true,
+        can_manage_tags: true,
+        can_send_welcome_messages: true,
+    }
+}
+
+fn privileges_of(m: &bot::ChatMemberAdministrator) -> ChatPrivileges {
+    ChatPrivileges {
+        is_anonymous: m.is_anonymous,
+        can_manage_chat: m.can_manage_chat,
+        can_delete_messages: m.can_delete_messages,
+        can_manage_video_chats: m.can_manage_video_chats,
+        can_restrict_members: m.can_restrict_members,
+        can_promote_members: m.can_promote_members,
+        can_change_info: m.can_change_info,
+        can_invite_users: m.can_invite_users,
+        can_post_stories: m.can_post_stories,
+        can_edit_stories: m.can_edit_stories,
+        can_delete_stories: m.can_delete_stories,
+        can_post_messages: m.can_post_messages.unwrap_or(false),
+        can_edit_messages: m.can_edit_messages.unwrap_or(false),
+        can_pin_messages: m.can_pin_messages.unwrap_or(false),
+        can_manage_topics: m.can_manage_topics.unwrap_or(false),
+        can_manage_direct_messages: m.can_manage_direct_messages.unwrap_or(false),
+        can_manage_tags: m.can_manage_tags.unwrap_or(false),
+        can_send_welcome_messages: m.can_send_welcome_messages,
+    }
+}
+
+fn permissions_of(m: &bot::ChatMemberRestricted) -> ChatPermissions {
+    ChatPermissions {
+        can_send_messages: m.can_send_messages,
+        can_send_audios: m.can_send_audios,
+        can_send_documents: m.can_send_documents,
+        can_send_photos: m.can_send_photos,
+        can_send_videos: m.can_send_videos,
+        can_send_video_notes: m.can_send_video_notes,
+        can_send_voice_notes: m.can_send_voice_notes,
+        can_send_polls: m.can_send_polls,
+        can_send_other_messages: m.can_send_other_messages,
+        can_add_web_page_previews: m.can_add_web_page_previews,
+        can_react_to_messages: m.can_react_to_messages,
+        can_edit_tag: m.can_edit_tag,
+        can_change_info: m.can_change_info,
+        can_invite_users: m.can_invite_users,
+        can_pin_messages: m.can_pin_messages,
+        can_manage_topics: m.can_manage_topics,
+    }
+}
+
+/// The invite link of a member change or a join request; a public join-request chat has no link.
+fn exported_invite(link: Option<&bot::ChatInviteLink>) -> base::ExportedChatInvite {
+    let Some(link) = link else { return base::ExportedChatInvite::ChatInvitePublicJoinRequests };
+    let invite = types::ChatInviteExported {
+        revoked: link.is_revoked,
+        permanent: false,
+        request_needed: link.creates_join_request,
+        link: link.invite_link.clone(),
+        admin_id: link.creator.id,
+        date: 0,
+        start_date: None,
+        expire_date: None,
+        usage_limit: None,
+        usage: None,
+        requested: None,
+        subscription_expired: None,
+        title: None,
+        subscription_pricing: None,
+    };
+    base::ExportedChatInvite::ChatInviteExported(Box::new(invite))
+}
+
+fn chat_join_request(r: bot::ChatJoinRequest, peers: &mut Peers) -> base::Update {
+    peers.user(&r.from);
+    peers.chat(&r.chat);
+    if let Some(link) = &r.invite_link {
+        peers.user(&link.creator);
+    }
+    let update = types::UpdateBotChatInviteRequester {
+        peer: get_peer(r.chat.id),
+        date: int(r.date),
+        user_id: r.from.id,
+        about: r.bio.unwrap_or_default(),
+        invite: exported_invite(r.invite_link.as_ref()),
+        qts: 0,
+        query_id: r.query_id.and_then(|id| id.parse().ok()),
+    };
+    base::Update::UpdateBotChatInviteRequester(Box::new(update))
+}
+
+/// A boost added, changed, or removed (with `expires` 0, as the friendly layer reads removal from that).
+fn chat_boost(
+    chat: &bot::Chat,
+    boost_id: &str,
+    date: i64,
+    expires: i64,
+    source: &bot::ChatBoostSource,
+    peers: &mut Peers,
+) -> Option<base::Update> {
+    peers.chat(chat);
+    let (gift, giveaway, unclaimed, user, giveaway_msg_id, stars) = match source {
+        bot::ChatBoostSource::Premium(s) => {
+            peers.user(&s.user);
+            (false, false, false, Some(&s.user), None, None)
+        }
+        bot::ChatBoostSource::GiftCode(s) => {
+            peers.user(&s.user);
+            (true, false, false, Some(&s.user), None, None)
+        }
+        bot::ChatBoostSource::Giveaway(s) => {
+            if let Some(user) = &s.user {
+                peers.user(user);
+            }
+            (
+                false,
+                true,
+                s.is_unclaimed.unwrap_or(false),
+                s.user.as_ref(),
+                Some(s.giveaway_message_id),
+                s.prize_star_count,
+            )
+        }
+        bot::ChatBoostSource::Unknown => return None,
+    };
+    let boost = types::Boost {
+        gift,
+        giveaway,
+        unclaimed,
+        id: boost_id.to_owned(),
+        user_id: user.map(|user| user.id),
+        giveaway_msg_id: giveaway_msg_id.map(int),
+        date: int(date),
+        expires: int(expires),
+        used_gift_slug: None,
+        multiplier: None,
+        stars,
+    };
+    let update =
+        types::UpdateBotChatBoost { peer: get_peer(chat.id), boost: base::Boost::Boost(Box::new(boost)), qts: 0 };
+    Some(base::Update::UpdateBotChatBoost(Box::new(update)))
+}
+
+fn managed_bot(m: bot::ManagedBotUpdated, peers: &mut Peers) -> base::Update {
+    peers.user(&m.user);
+    peers.user(&m.bot);
+    let update = types::UpdateManagedBot { user_id: m.user.id, bot_id: m.bot.id, qts: 0 };
+    base::Update::UpdateManagedBot(Box::new(update))
+}
+
+/// A Star subscription's change. `None` for a state this layer has no TL flag for.
+fn subscription(s: bot::BotSubscriptionUpdated, peers: &mut Peers) -> Option<base::Update> {
+    let (canceled, payment_failed, restored) = match s.state.as_str() {
+        "canceled" => (true, false, false),
+        "failed" => (false, true, false),
+        "active" => (false, false, true),
+        _ => return None,
+    };
+    peers.user(&s.user);
+    let update = types::UpdateBotStarsSubscription {
+        canceled,
+        payment_failed,
+        restored,
+        user_id: s.user.id,
+        payload: s.invoice_payload.into_bytes(),
+        qts: 0,
+    };
+    Some(base::Update::UpdateBotStarsSubscription(Box::new(update)))
+}
+
+/// A stopped streamed draft, which travels as the stop-draft typing action in the private chat.
+fn message_generation_stopped(g: bot::MessageGenerationStopped, peers: &mut Peers) -> base::Update {
+    peers.chat(&g.chat);
+    let action = types::SendMessageStopDraftAction { random_id: g.draft_id };
+    let update = types::UpdateUserTyping {
+        user_id: g.chat.id,
+        top_msg_id: g.message_thread_id.map(int),
+        action: base::SendMessageAction::SendMessageStopDraftAction(action),
+    };
+    base::Update::UpdateUserTyping(Box::new(update))
+}
+
+fn deleted_business_messages(d: bot::BusinessMessagesDeleted, peers: &mut Peers) -> base::Update {
+    peers.chat(&d.chat);
+    let update = types::UpdateBotDeleteBusinessMessage {
+        connection_id: d.business_connection_id,
+        peer: get_peer(d.chat.id),
+        messages: d.message_ids.into_iter().map(int).collect(),
+        qts: 0,
+    };
+    base::Update::UpdateBotDeleteBusinessMessage(Box::new(update))
 }
 
 /// A connection as Telegram tells of it. Its data center is the client's own (0 in Bot API mode), so the requests
@@ -260,7 +1187,15 @@ pub(crate) fn callback_query(q: bot::CallbackQuery, peers: &mut Peers) -> Option
     peers.user(&q.from);
     let data = q.data.map(String::into_bytes);
     if let Some(id) = q.inline_message_id {
-        let msg_id = id.parse::<InlineMessageId>().ok()?.0;
+        // An id this layer can't decode is zeroed rather than dropping the press: answering it still works, and
+        // the edit helpers refuse it.
+        let msg_id = id.parse::<InlineMessageId>().map_or_else(
+            |_| {
+                let placeholder = types::InputBotInlineMessageID { dc_id: 0, id: 0, access_hash: 0 };
+                base::InputBotInlineMessageID::InputBotInlineMessageID(Box::new(placeholder))
+            },
+            |id| id.0,
+        );
         let mut update = types::UpdateInlineBotCallbackQuery::new(query_id, q.from.id, msg_id, chat_instance);
         (update.data, update.game_short_name) = (data, q.game_short_name);
         return Some(base::Update::UpdateInlineBotCallbackQuery(Box::new(update)));
@@ -761,6 +1696,9 @@ pub(crate) fn markup_json(markup: &base::ReplyMarkup, me: i64) -> Result<Value> 
             out.insert("one_time_keyboard".into(), m.single_use.into());
             out.insert("is_persistent".into(), m.persistent.into());
             out.insert("selective".into(), m.selective.into());
+            if m.force_reply {
+                out.insert("force_reply".into(), true.into());
+            }
             if let Some(placeholder) = &m.placeholder {
                 out.insert("input_field_placeholder".into(), placeholder.clone().into());
             }
@@ -880,9 +1818,116 @@ fn keyboard_button_json(button: &base::KeyboardButton) -> Result<Value> {
         T::ButtonTypeSimpleWebView(w) => {
             out.insert("web_app".into(), json!({ "url": w.url }));
         }
-        _ => return Err(unsupported("keyboard buttons that ask for users or chats")),
+        T::ButtonTypeRequestPeer(t) => {
+            let (key, request) = request_peer_json(t.button_id, &t.peer_type, t.max_quantity, (false, false, false));
+            out.insert(key.into(), request);
+        }
+        T::InputButtonTypeRequestPeer(t) => {
+            let shared = (t.name_requested, t.username_requested, t.photo_requested);
+            let (key, request) = request_peer_json(t.button_id, &t.peer_type, t.max_quantity, shared);
+            out.insert(key.into(), request);
+        }
     }
     Ok(Value::Object(out))
+}
+
+/// A button that asks the user to pick users, a chat or a new bot, as the Bot API's `request_users`, `request_chat`
+/// or `request_managed_bot`; `shared` says whether the names, usernames and photos go along too.
+fn request_peer_json(
+    button_id: i32,
+    peer_type: &base::RequestPeerType,
+    max_quantity: i32,
+    (name, username, photo): (bool, bool, bool),
+) -> (&'static str, Value) {
+    use base::RequestPeerType as P;
+    let mut request = Map::new();
+    request.insert("request_id".into(), button_id.into());
+    let mut flag = |key: &str, on: Option<bool>| {
+        if let Some(on) = on {
+            request.insert(key.into(), on.into());
+        }
+    };
+    let key = match peer_type {
+        P::RequestPeerTypeUser(t) => {
+            flag("user_is_bot", t.bot);
+            flag("user_is_premium", t.premium);
+            flag("request_name", name.then_some(true));
+            flag("request_username", username.then_some(true));
+            flag("request_photo", photo.then_some(true));
+            request.insert("max_quantity".into(), max_quantity.into());
+            "request_users"
+        }
+        P::RequestPeerTypeChat(t) => {
+            flag("chat_is_channel", Some(false));
+            flag("chat_is_forum", t.forum);
+            flag("chat_has_username", t.has_username);
+            flag("chat_is_created", t.creator.then_some(true));
+            flag("bot_is_member", t.bot_participant.then_some(true));
+            flag("request_title", name.then_some(true));
+            flag("request_username", username.then_some(true));
+            flag("request_photo", photo.then_some(true));
+            chat_rights(&mut request, t.user_admin_rights.as_ref(), t.bot_admin_rights.as_ref());
+            "request_chat"
+        }
+        P::RequestPeerTypeBroadcast(t) => {
+            flag("chat_is_channel", Some(true));
+            flag("chat_has_username", t.has_username);
+            flag("chat_is_created", t.creator.then_some(true));
+            flag("request_title", name.then_some(true));
+            flag("request_username", username.then_some(true));
+            flag("request_photo", photo.then_some(true));
+            chat_rights(&mut request, t.user_admin_rights.as_ref(), t.bot_admin_rights.as_ref());
+            "request_chat"
+        }
+        P::RequestPeerTypeCreateBot(t) => {
+            if let Some(name) = &t.suggested_name {
+                request.insert("suggested_name".into(), name.clone().into());
+            }
+            if let Some(username) = &t.suggested_username {
+                request.insert("suggested_username".into(), username.clone().into());
+            }
+            "request_managed_bot"
+        }
+    };
+    (key, Value::Object(request))
+}
+
+fn chat_rights(
+    out: &mut Map<String, Value>,
+    user: Option<&base::ChatAdminRights>,
+    bot: Option<&base::ChatAdminRights>,
+) {
+    if let Some(rights) = user {
+        out.insert("user_administrator_rights".into(), admin_rights_json(rights));
+    }
+    if let Some(rights) = bot {
+        out.insert("bot_administrator_rights".into(), admin_rights_json(rights));
+    }
+}
+
+/// The Bot API's `ChatAdministratorRights` of TL admin rights.
+pub(crate) fn admin_rights_json(rights: &base::ChatAdminRights) -> Value {
+    let base::ChatAdminRights::ChatAdminRights(r) = rights;
+    json!({
+        "is_anonymous": r.anonymous,
+        "can_manage_chat": r.other,
+        "can_delete_messages": r.delete_messages,
+        "can_manage_video_chats": r.manage_call,
+        "can_restrict_members": r.ban_users,
+        "can_promote_members": r.add_admins,
+        "can_change_info": r.change_info,
+        "can_invite_users": r.invite_users,
+        "can_post_stories": r.post_stories,
+        "can_edit_stories": r.edit_stories,
+        "can_delete_stories": r.delete_stories,
+        "can_post_messages": r.post_messages,
+        "can_edit_messages": r.edit_messages,
+        "can_pin_messages": r.pin_messages,
+        "can_manage_topics": r.manage_topics,
+        "can_manage_direct_messages": r.manage_direct_messages,
+        "can_manage_tags": r.manage_ranks,
+        "can_send_welcome_messages": r.manage_welcome_messages,
+    })
 }
 
 /// The Bot API form of an inline query result sent by link or as text. Results by file (`inputBotInlineResultPhoto`,

@@ -184,8 +184,8 @@ impl Text {
 
     /// Splits the text into parts of at most `max` UTF-16 units, keeping entities across cuts.
     ///
-    /// Each cut falls after a line break, else after a space, in the part's second half. No cut lands inside a
-    /// custom emoji or date.
+    /// Each cut falls after a line break, else after a space, in the part's second half. A custom emoji or date is
+    /// kept whole unless it is longer than `max`.
     pub fn split(&self, max: usize) -> Vec<Text> {
         let max = max.clamp(1, i32::MAX as usize) as i32;
         let (mut parts, mut from) = (Vec::new(), (0, 0));

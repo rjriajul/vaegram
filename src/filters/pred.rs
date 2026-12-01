@@ -176,7 +176,7 @@ impl<T> Pred<T> {
             Pred::DataPrefix(d) => f.data.starts_with(d),
             &Pred::Thread(t) => f.thread_id == t,
             #[cfg(feature = "regex")]
-            Pred::Regex(re) => super::regex::seen(f).is_some_and(|text| re.is_match(text)),
+            Pred::Regex(re) => super::regex::seen(f).is_some_and(|text| re.is_match(&text)),
             Pred::Custom(c) => return item.map(|i| c(i)),
             Pred::And(_) | Pred::Or(_) | Pred::Not(_) => return None,
         })

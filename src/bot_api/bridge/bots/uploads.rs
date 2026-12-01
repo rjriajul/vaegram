@@ -12,7 +12,7 @@ use crate::bot_api::convert::{self, Peers, int};
 use crate::bot_api::input_file::{Attachment, marker};
 use crate::bot_api::raw::types as bot;
 use crate::dispatcher::Entities;
-use crate::enums::{FileType, MaskPointType, StickerType};
+use crate::enums::{FileType, MaskPointType, StickerFormat, StickerType};
 use crate::errors::{Error, Result};
 use crate::file_id::FileId;
 use crate::raw::{base, types};
@@ -375,6 +375,15 @@ fn sticker_format(mime_type: &str) -> &'static str {
     }
 }
 
+/// The Bot API's name for a sticker's format.
+fn format_name(format: StickerFormat) -> &'static str {
+    match format {
+        StickerFormat::Static => "static",
+        StickerFormat::Animated => "animated",
+        StickerFormat::Video => "video",
+    }
+}
+
 /// The fields `postStory` and `editStory` share.
 async fn story_body(
     files: &mut Vec<Attachment>,
@@ -461,12 +470,12 @@ fn area_json(area: &StoryArea) -> Result<Value> {
     Ok(json!({ "position": position, "type": kind }))
 }
 
-/// A sticker for a set as the Bot API's `InputSticker`. A file already on Telegram goes by file id, and as a static
-/// sticker: its location doesn't say what format it has.
+/// A sticker for a set as the Bot API's `InputSticker`. A file already on Telegram goes by file id, with the format
+/// its sticker carries.
 async fn input_sticker_json(files: &mut Vec<Attachment>, sticker: InputSticker<'_>) -> Result<Value> {
     let (file, format) = match sticker.file {
         StickerFile::Upload(upload) => (attach(files, upload).await?, sticker_format(upload.mime_type())),
-        StickerFile::Stored(location) => (stored_file_id(&location)?.into(), "static"),
+        StickerFile::Stored(location, format) => (stored_file_id(&location)?.into(), format_name(format)),
     };
     let mut out = Map::new();
     out.insert("sticker".into(), file);

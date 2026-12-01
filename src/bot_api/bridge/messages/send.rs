@@ -1,7 +1,7 @@
 //! Sends that carry no file: places, contacts, dice, polls, checklists, games and widgets (`messages.sendMedia`),
 //! drafts, rich messages and copies of several messages at once.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::json::{checklist, flag, live, place, put_text, rich_message, text, venue};
 use super::updates_of;
@@ -9,12 +9,14 @@ use crate::Client;
 use crate::bot_api::bridge::{Transport, options, reply_parameters, unsupported};
 use crate::bot_api::client::invalid;
 use crate::bot_api::convert::{self, Peers, int};
+use crate::bot_api::media::Files;
 use crate::bot_api::raw::types as bot;
+use crate::enums::{MediaKind, ParseMode};
 use crate::errors::{Error, Result};
 use crate::methods::SendOptions;
 use crate::raw::{Serializable, base, functions as f, types};
 use crate::session::internals::now;
-use crate::types::{Message, PeerRef, ReplyMarkup, RichMessage};
+use crate::types::{FileSource, InputMedia, Message, PeerRef, ReplyMarkup, RichMessage, Text};
 use crate::utils::get_peer;
 
 /// Why a checklist without a business connection fails before any request.
@@ -23,8 +25,9 @@ pub(super) const CHECKLISTS: &str =
 
 impl Transport {
     /// `messages.sendMedia` with media that holds no file: `sendLocation`, `sendVenue`, `sendContact`, `sendDice`,
-    /// `sendPoll`, `sendChecklist`, `sendGame`, `sendWidget` and `sendSharedWidget`. `None` for other media, which
-    /// another group or a friendly method's own branch sends.
+    /// `sendPoll`, `sendChecklist`, `sendGame`, `sendWidget` and `sendSharedWidget`; a chosen link preview goes as a
+    /// `sendMessage` with its `link_preview_options`. `None` for other media, which another group or a friendly
+    /// method's own branch sends.
     ///
     /// Not carried: a poll's files (a place or a link is), a game named by id, and the options the Bot API lacks
     /// (see [`media_send_fields`](Self::media_send_fields)).
@@ -68,6 +71,15 @@ impl Transport {
             M::InputMediaPoll(m) => {
                 poll(&mut body, m, me)?;
                 "sendPoll"
+            }
+            // A chosen link preview is a web page media over MTProto; the Bot API sends it as a text message that
+            // names the preview in `link_preview_options`, as an edit does.
+            M::InputMediaWebPage(page) => {
+                if let Some(preview) = link_preview_json(Some(&**page), false, r.invert_media) {
+                    body.insert("link_preview_options".into(), preview);
+                }
+                put_text(&mut body, ("text", "entities"), &r.message, r.entities.as_deref(), me);
+                "sendMessage"
             }
             M::InputMediaTodo(m) => {
                 if business.is_none() {
@@ -299,6 +311,179 @@ impl Transport {
         }
         Ok(r.id.iter().filter_map(|id| copies.get(ids.binary_search(id).ok()?).copied()).collect())
     }
+
+    /// `ephemeral.sendMessage`: `sendMessage` with `ephemeral_message_parameters`. Without a chat, the message is
+    /// in the private chat with its receiver. Its answer is read back as the ephemeral message it sent.
+    pub(super) async fn send_ephemeral(&self, r: f::ephemeral::SendMessage, business: Option<&str>) -> Result<Vec<u8>> {
+        if r.welcome {
+            return Err(unsupported("welcome messages"));
+        }
+        if r.media.is_some() {
+            return Err(unsupported("ephemeral messages with media"));
+        }
+        let me = self.me();
+        let receiver = convert::input_user_id(&r.receiver_id, me).ok_or(Error::InvalidArgument("no such user"))?;
+        let chat_id = match &r.peer {
+            Some(peer) => self.chat_id(peer)?,
+            None => receiver,
+        };
+        let mut body = Map::new();
+        body.insert("chat_id".into(), chat_id.into());
+        if let Some(connection) = business {
+            body.insert("business_connection_id".into(), connection.into());
+        }
+        put_text(&mut body, ("text", "entities"), &r.message, r.entities.as_deref(), me);
+        if let Some(rich) = &r.rich_message {
+            body.insert("rich_message".into(), rich_message(rich)?);
+        }
+        flag(&mut body, "protect_content", r.noforwards);
+        if let Some(markup) = &r.reply_markup {
+            body.insert("reply_markup".into(), convert::markup_json(markup, me)?);
+        }
+        match &r.reply_to {
+            Some(reply @ base::InputReplyTo::InputReplyToMessage(_)) => reply_parameters(&mut body, reply, me)?,
+            Some(base::InputReplyTo::InputReplyToEphemeralMessage(reply)) => {
+                body.insert("reply_parameters".into(), json!({ "ephemeral_message_id": reply.id }));
+            }
+            Some(_) => return Err(unsupported("replies to stories or in direct messages topics")),
+            None => {}
+        }
+        let mut parameters = Map::new();
+        parameters.insert("receiver_user_id".into(), receiver.into());
+        if let Some(query_id) = r.query_id {
+            parameters.insert("callback_query_id".into(), query_id.to_string().into());
+        }
+        if r.anchor {
+            parameters.insert("replace_callback_query_message".into(), true.into());
+        }
+        body.insert("ephemeral_message_parameters".into(), Value::Object(parameters));
+        let sent = self.call("sendMessage", Value::Object(body)).await?;
+        let mut peers = Peers::new(me);
+        let raw = self.sent_message(sent, &mut peers)?;
+        let message = types::EphemeralMessage {
+            out: true,
+            welcome_template: false,
+            invert_media: r.invert_media,
+            noforwards: r.noforwards,
+            id: raw.id,
+            from_id: get_peer(me),
+            peer_id: Some(get_peer(chat_id)),
+            receiver_id: receiver,
+            top_msg_id: None,
+            date: raw.date,
+            message: raw.message,
+            entities: raw.entities,
+            media: raw.media,
+            reply_markup: raw.reply_markup,
+            reply_to: raw.reply_to,
+            rich_message: None,
+            chat_instance: None,
+            anchor_msg_id: None,
+        };
+        let message = base::EphemeralMessage::EphemeralMessage(Box::new(message));
+        let update = base::Update::UpdateNewEphemeralMessage(Box::new(types::UpdateNewEphemeralMessage { message }));
+        Ok(updates_of(vec![update], peers).to_bytes())
+    }
+
+    /// `send_paid_media`: `sendPaidMedia`, with one shared caption and the payload. Only photos, videos and live
+    /// photos, 1 to 10 of them, which the friendly method checks before coming here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_paid_media(
+        &self,
+        client: &Client,
+        chat: &PeerRef,
+        star_count: i64,
+        media: Vec<InputMedia<'_>>,
+        payload: Option<String>,
+        caption: Text,
+        parse_mode: Option<ParseMode>,
+        options: SendOptions,
+    ) -> Result<Message> {
+        let chat_id = match chat {
+            PeerRef::Id(id) => *id,
+            other => client.resolve(other).await?.0,
+        };
+        let me = self.me();
+        let mut body = self.friendly_send_fields(client, chat_id, &options).await?;
+        body.insert("star_count".into(), star_count.into());
+        if let Some(payload) = payload.filter(|payload| !payload.is_empty()) {
+            body.insert("payload".into(), payload.into());
+        }
+        let (text, entities) = client.write_text(caption, parse_mode).await?;
+        if !text.is_empty() {
+            put_text(&mut body, ("caption", "caption_entities"), &text, Some(entities.as_slice()), me);
+        }
+        flag(&mut body, "show_caption_above_media", options.invert_media);
+        let mut files = Files::default();
+        let mut items = Vec::with_capacity(media.len());
+        for item in media {
+            items.push(paid_item(&mut files, item).await?);
+        }
+        body.insert("media".into(), Value::Array(items));
+        let sent: Value = self.api.call_with_files("sendPaidMedia", Value::Object(body), files.0).await?;
+        let updates = base::Updates::Updates(Box::new(self.updates(vec![sent], false)?));
+        Message::from_updates(client, updates, Message::request(chat_id, String::new(), None))
+    }
+}
+
+/// A chosen link preview, a disabled one or both, as the Bot API's `link_preview_options`; `None` when neither is
+/// set, which leaves the first link in the text previewed as usual.
+pub(super) fn link_preview_json(
+    page: Option<&types::InputMediaWebPage>,
+    no_webpage: bool,
+    show_above_text: bool,
+) -> Option<Value> {
+    let mut preview = Map::new();
+    if no_webpage {
+        preview.insert("is_disabled".into(), true.into());
+    }
+    if let Some(page) = page {
+        preview.insert("url".into(), page.url.clone().into());
+        preview.insert("prefer_large_media".into(), page.force_large_media.into());
+        preview.insert("prefer_small_media".into(), page.force_small_media.into());
+    }
+    if show_above_text {
+        preview.insert("show_above_text".into(), true.into());
+    }
+    (!preview.is_empty()).then(|| Value::Object(preview))
+}
+
+/// One item of paid media as the Bot API's `InputPaidMedia`: the still of a live photo under `photo` and its video
+/// under `media`, the other kinds under `media`.
+async fn paid_item(files: &mut Files, media: InputMedia<'_>) -> Result<Value> {
+    let mut out = Map::new();
+    let kind = match media.kind {
+        MediaKind::Photo => "photo",
+        MediaKind::Video => "video",
+        MediaKind::LivePhoto => "live_photo",
+        _ => return Err(Error::InvalidArgument("paid media takes only photos, videos and live photos")),
+    };
+    out.insert("type".into(), kind.into());
+    if media.kind == MediaKind::LivePhoto {
+        out.insert("photo".into(), files.add(&media.file, media.file_name.as_deref()).await?);
+        let video = media.video.as_ref().ok_or(Error::InvalidArgument("a live photo needs its video"))?;
+        out.insert("media".into(), files.add(video, None).await?);
+    } else {
+        out.insert("media".into(), files.add(&media.file, media.file_name.as_deref()).await?);
+    }
+    if media.kind == MediaKind::Video {
+        if let Some(thumb) = media.thumb {
+            out.insert("thumbnail".into(), files.add(&FileSource::from(thumb), None).await?);
+        }
+        if let Some(cover) = &media.cover {
+            out.insert("cover".into(), files.add(cover, None).await?);
+        }
+        if let Some(start) = media.start_timestamp {
+            out.insert("start_timestamp".into(), start.into());
+        }
+        for (key, value) in [("width", media.width), ("height", media.height), ("duration", media.duration)] {
+            if value > 0 {
+                out.insert(key.into(), value.into());
+            }
+        }
+        flag(&mut out, "supports_streaming", media.supports_streaming);
+    }
+    Ok(Value::Object(out))
 }
 
 /// A widget's caption, from the text of the request, and whether it shows above the widget.
@@ -371,8 +556,8 @@ fn poll_option(answer: &base::PollAnswer, me: i64) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// Media of a poll's description, explanation or option: a place. A file would have to be uploaded over MTProto
-/// first, which a client in Bot API mode can't do, and the Bot API's `InputPollMedia` has no link.
+/// Media of a poll's description, explanation or option: a place, or a link for an option. A file would have to be
+/// uploaded over MTProto first, which a client in Bot API mode can't do.
 fn poll_media(media: &base::InputMedia) -> Result<Value> {
     let mut out = Map::new();
     match media {
@@ -384,7 +569,10 @@ fn poll_media(media: &base::InputMedia) -> Result<Value> {
             out.insert("type".into(), "venue".into());
             venue(&mut out, m)?;
         }
-        base::InputMedia::InputMediaWebPage(_) => return Err(unsupported("links as poll media")),
+        base::InputMedia::InputMediaWebPage(page) => {
+            out.insert("type".into(), "link".into());
+            out.insert("url".into(), page.url.clone().into());
+        }
         _ => return Err(unsupported("files in polls")),
     }
     Ok(Value::Object(out))
@@ -451,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_media_takes_places_only() {
+    fn poll_media_takes_places_and_a_link() {
         let page = types::InputMediaWebPage {
             force_large_media: false,
             force_small_media: false,
@@ -459,11 +647,11 @@ mod tests {
             url: "https://example.com".into(),
         };
         let link = base::InputMedia::InputMediaWebPage(Box::new(page));
+        assert_eq!(poll_media(&link).unwrap(), json!({ "type": "link", "url": "https://example.com" }));
+        let dice = base::InputMedia::InputMediaDice(Box::new(types::InputMediaDice { emoticon: "🎲".into() }));
         let what = |media: &base::InputMedia| {
             poll_media(media).unwrap_err().downcast_ref::<Unsupported>().map(Unsupported::what)
         };
-        assert_eq!(what(&link), Some("links as poll media"));
-        let dice = base::InputMedia::InputMediaDice(Box::new(types::InputMediaDice { emoticon: "🎲".into() }));
         assert_eq!(what(&dice), Some("files in polls"));
     }
 }

@@ -319,17 +319,37 @@ async fn webhook_methods_send_what_telegram_expects() {
     assert_eq!(body["url"], "https://bot.example.com/telegram");
     assert_eq!(body["max_connections"], 10);
     assert_eq!(body["drop_pending_updates"], true);
-    // Sent every time, so a list set earlier never lingers.
+    // Sent every time, so a list set earlier never lingers: every update kind.
     let kinds = [
         "message",
         "edited_message",
         "channel_post",
         "edited_channel_post",
-        "callback_query",
-        "inline_query",
         "business_connection",
         "business_message",
         "edited_business_message",
+        "deleted_business_messages",
+        "guest_message",
+        "message_reaction",
+        "message_reaction_count",
+        "inline_query",
+        "chosen_inline_result",
+        "callback_query",
+        "widget_query",
+        "shared_widget_query",
+        "shipping_query",
+        "pre_checkout_query",
+        "purchased_paid_media",
+        "poll",
+        "poll_answer",
+        "my_chat_member",
+        "chat_member",
+        "chat_join_request",
+        "chat_boost",
+        "removed_chat_boost",
+        "managed_bot",
+        "subscription",
+        "stopped_message_generation",
     ];
     assert_eq!(body["allowed_updates"], json!(kinds));
     assert!(body.get("secret_token").is_none());

@@ -69,6 +69,15 @@ impl SendPaidMedia<'_> {
             return Err(Error::InvalidArgument("paid media takes 1 to 10 photos, videos and live photos"));
         }
         let client = self.client;
+        // Over the Bot API the files go in the request of `sendPaidMedia`: nothing is stored or uploaded first.
+        #[cfg(feature = "bot-api")]
+        if let Some(bot) = client.0.bot_api.as_deref() {
+            let (star_count, media, payload) = (self.star_count, self.media, self.payload);
+            let (caption, parse_mode, options) = (self.caption, self.parse_mode, self.options);
+            return bot
+                .send_paid_media(client, &self.chat_id, star_count, media, payload, caption, parse_mode, options)
+                .await;
+        }
         let peer = client.resolve(&self.chat_id).await?.1;
         // Paid media only takes stored files, like albums, so each is stored first; they upload side by side.
         let business = self.options.business_connection_id.as_deref();

@@ -301,8 +301,8 @@ impl Transport {
         Ok(users.to_bytes())
     }
 
-    /// The bot's own user. `getMe` answers more than its documented `User` in some Bot API versions, so only the
-    /// fields used here are read.
+    /// The bot's own user. `getMe` answers a `BotFullInfo` in 10.5, whose capability flags the friendly `User`
+    /// exposes for bots; every one is read so none is lost.
     async fn get_me(&self) -> Result<base::User> {
         #[derive(Deserialize)]
         struct Me {
@@ -313,6 +313,28 @@ impl Transport {
             first_name: String,
             last_name: Option<String>,
             username: Option<String>,
+            #[serde(default)]
+            can_join_groups: bool,
+            #[serde(default)]
+            can_read_all_group_messages: bool,
+            #[serde(default)]
+            supports_guest_queries: bool,
+            #[serde(default)]
+            supports_join_request_queries: bool,
+            #[serde(default)]
+            supports_inline_queries: bool,
+            #[serde(default)]
+            can_connect_to_business: bool,
+            #[serde(default)]
+            has_main_web_app: bool,
+            #[serde(default)]
+            has_topics_enabled: bool,
+            #[serde(default)]
+            allows_users_to_create_topics: bool,
+            #[serde(default)]
+            has_topic_sidebar: bool,
+            #[serde(default)]
+            can_manage_bots: bool,
         }
         let me = Me::deserialize(&self.call("getMe", json!({})).await?).map_err(invalid)?;
         self.me.store(me.id, Ordering::Relaxed);
@@ -325,6 +347,18 @@ impl Transport {
         user.first_name = Some(me.first_name);
         user.last_name = me.last_name;
         user.username = me.username;
+        // The friendly `User` reads every capability from TL's bot flags, so the Bot API's names are mapped onto them.
+        user.bot_nochats = me.is_bot && !me.can_join_groups;
+        user.bot_chat_history = me.can_read_all_group_messages;
+        user.bot_guestchat = me.supports_guest_queries;
+        user.bot_guard = me.supports_join_request_queries;
+        user.bot_inline_placeholder = me.supports_inline_queries.then(String::new);
+        user.bot_business = me.can_connect_to_business;
+        user.bot_has_main_app = me.has_main_web_app;
+        user.bot_can_manage_bots = me.can_manage_bots;
+        user.bot_forum_view = me.has_topics_enabled;
+        user.bot_forum_can_manage_topics = me.allows_users_to_create_topics;
+        user.bot_forum_sidebar = me.has_topic_sidebar;
         Ok(base::User::User(Box::new(user)))
     }
 
@@ -518,6 +552,13 @@ impl Transport {
             self.call("deleteMessages", json!({ "chat_id": chat_id, "message_ids": message_ids })).await?;
         }
         Ok(types::messages::AffectedMessages { pts: 0, pts_count: 0 }.to_bytes())
+    }
+
+    /// `delete_messages` for a chat the caller named: one `deleteMessages`. A client in Bot API mode has no MTProto
+    /// ids to read the chat from, and the caller's chat is the only one the ids can belong to.
+    pub(crate) async fn delete_in_chat(&self, chat_id: i64, message_ids: &[i32]) -> Result<()> {
+        self.call("deleteMessages", json!({ "chat_id": chat_id, "message_ids": message_ids })).await?;
+        Ok(())
     }
 
     /// One `forwardMessage` per message, or `copyMessage` when the author is dropped. A copy comes back as its id
@@ -806,40 +847,46 @@ pub(super) fn options(body: &mut Map<String, Value>, silent: bool, protect: bool
 /// topic, and goes out as `reply_parameters.message_id` = the topic id: the reply lands in the topic, as it does over
 /// MTProto. Only a reply to another message in the topic names the topic as `message_thread_id`.
 pub(super) fn reply_parameters(body: &mut Map<String, Value>, reply: &base::InputReplyTo, me: i64) -> Result<()> {
-    let base::InputReplyTo::InputReplyToMessage(r) = reply else {
-        return Err(unsupported("replies to stories or in direct messages topics"));
-    };
-    if r.monoforum_peer_id.is_some() {
-        return Err(unsupported("sends in direct messages topics"));
-    }
-    if r.quote_rich.is_some() {
-        return Err(unsupported("rich quotes in replies"));
-    }
     let mut parameters = Map::new();
-    parameters.insert("message_id".into(), r.reply_to_msg_id.into());
-    if let Some(chat_id) = r.reply_to_peer_id.as_ref().and_then(|peer| input_peer_id(peer, me)) {
-        parameters.insert("chat_id".into(), chat_id.into());
-    }
-    if let Some(quote) = &r.quote_text {
-        parameters.insert("quote".into(), quote.clone().into());
-    }
-    if let Some(list) = &r.quote_entities {
-        parameters.insert("quote_entities".into(), convert::entities_json(list, me));
-    }
-    if let Some(offset) = r.quote_offset {
-        parameters.insert("quote_position".into(), offset.into());
-    }
-    if let Some(task) = r.todo_item_id {
-        parameters.insert("checklist_task_id".into(), task.into());
-    }
-    // A poll option's TL bytes are the Bot API's persistent option id.
-    if let Some(option) = &r.poll_option {
-        let not_utf8 = Error::InvalidArgument("a poll option id isn't UTF-8");
-        parameters.insert("poll_option_id".into(), std::str::from_utf8(option).map_err(|_| not_utf8)?.into());
+    match reply {
+        base::InputReplyTo::InputReplyToMessage(r) => {
+            if r.monoforum_peer_id.is_some() {
+                return Err(unsupported("sends in direct messages topics"));
+            }
+            if r.quote_rich.is_some() {
+                return Err(unsupported("rich quotes in replies"));
+            }
+            parameters.insert("message_id".into(), r.reply_to_msg_id.into());
+            if let Some(chat_id) = r.reply_to_peer_id.as_ref().and_then(|peer| input_peer_id(peer, me)) {
+                parameters.insert("chat_id".into(), chat_id.into());
+            }
+            if let Some(quote) = &r.quote_text {
+                parameters.insert("quote".into(), quote.clone().into());
+            }
+            if let Some(list) = &r.quote_entities {
+                parameters.insert("quote_entities".into(), convert::entities_json(list, me));
+            }
+            if let Some(offset) = r.quote_offset {
+                parameters.insert("quote_position".into(), offset.into());
+            }
+            if let Some(task) = r.todo_item_id {
+                parameters.insert("checklist_task_id".into(), task.into());
+            }
+            // A poll option's TL bytes are the Bot API's persistent option id.
+            if let Some(option) = &r.poll_option {
+                let not_utf8 = Error::InvalidArgument("a poll option id isn't UTF-8");
+                parameters.insert("poll_option_id".into(), std::str::from_utf8(option).map_err(|_| not_utf8)?.into());
+            }
+            if let Some(top) = r.top_msg_id {
+                body.insert("message_thread_id".into(), top.into());
+            }
+        }
+        // A reply to an ephemeral message names the ephemeral id instead, and must itself be ephemeral.
+        base::InputReplyTo::InputReplyToEphemeralMessage(r) => {
+            parameters.insert("ephemeral_message_id".into(), r.id.into());
+        }
+        _ => return Err(unsupported("replies to stories or in direct messages topics")),
     }
     body.insert("reply_parameters".into(), Value::Object(parameters));
-    if let Some(top) = r.top_msg_id {
-        body.insert("message_thread_id".into(), top.into());
-    }
     Ok(())
 }
