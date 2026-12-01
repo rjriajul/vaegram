@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 use super::{
     Affected, Answer, Arc, Call, ClientEvent, Connection, DEAD_AFTER, Identifiable, Incoming, MAX_CONTAINER_MSGS,
@@ -887,7 +887,8 @@ async fn unknown_constructors_are_reported_and_skipped() {
     r.handle_message(3, 1, &[UPDATE_SHORT.to_le_bytes(), unknown, [0; 4]].concat());
     r.handle_message(5, 1, &UPDATE_SHORT.to_le_bytes());
     r.handle_message(7, 1, &gzip_packed::ID.to_le_bytes());
-    assert!(r.handle_packet(vec![0; 64]).await.is_ok());
+    // A packet that fails its checks is dropped, and the connection with it.
+    assert!(matches!(r.handle_packet(vec![0; 64]).await, Err(Error::Disconnected)));
     let got: Vec<ClientEvent> = events.try_iter().collect();
     let expected = matches!(
         got[..],
@@ -1016,13 +1017,125 @@ fn restart_after_close_is_refused() {
 }
 
 #[tokio::test]
-async fn panicking_listener_keeps_the_connection() {
+async fn a_panicking_listener_does_not_escape_the_packet_check() {
     let (mut r, mut frames, _updates) = runner().await;
     r.events.listen(Arc::new(|_| panic!("listener bug")));
-    assert!(r.handle_packet(vec![0; 64]).await.is_ok());
+    // The listener's panic was caught inside the emit, so the packet check returned normally; the packet still
+    // failed its checks, so the connection is closed.
+    assert!(matches!(r.handle_packet(vec![0; 64]).await, Err(Error::Disconnected)));
     let _rx = request(&mut r, ping(1));
     r.flush().await.unwrap();
     assert_eq!(recv(&mut frames, &r).await.2, ping(1));
+}
+
+// One frame from a raw server socket: the u32 length the transport puts in front, then the sealed packet.
+async fn read_frame(server: &mut TcpStream) -> Vec<u8> {
+    let len = server.read_u32_le().await.unwrap();
+    let mut frame = vec![0; len as usize];
+    server.read_exact(&mut frame).await.unwrap();
+    frame
+}
+
+// The messages in the next frame from `server`, each with its msg_id; a container is flattened.
+async fn next_messages(server: &mut TcpStream, keys: &([u8; 256], [u8; 8], [u8; 8])) -> Vec<(i64, Vec<u8>)> {
+    let m = mtproto::unpack(&read_frame(server).await, &keys.0, &keys.1, &keys.2, false).unwrap();
+    match constructor_id(&m.body) {
+        Some(msg_container::ID) => {
+            msg_container::parse(&m.body).unwrap().iter().map(|c| (c.msg_id, c.body.to_vec())).collect()
+        }
+        _ => vec![(m.msg_id, m.body)],
+    }
+}
+
+#[tokio::test]
+async fn a_packet_that_fails_decryption_reconnects_and_the_pending_request_completes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let options = Options::new().transport(crate::connection::Transport::Intermediate);
+    let dc = Dc { id: 2, addr, test: false, media: false };
+    let conn = Connection::connect(&dc, &options).await.unwrap();
+    let (mut server, _) = listener.accept().await.unwrap();
+    server.read_exact(&mut [0; 4]).await.unwrap();
+    let events = Arc::new(super::Events::default());
+    let recorded = events.record();
+    let (tx, rx) = mpsc::channel(Options::default().updates_capacity);
+    let r = Runner::new(dc, Arc::new(options), conn, ([7; 256], Salt::default(), true), Arc::clone(&events), Some(tx));
+    let _updates = rx;
+    let keys = (r.auth_key, r.auth_key_id, r.session_id);
+    let (requests, rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(r.run(rx));
+
+    // One request goes out and stays pending: the server never answers it.
+    let (answer, waiting) = oneshot::channel();
+    requests.send(Request { name: "ping", body: ping(1), tag: None, answer }).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if next_messages(&mut server, &keys).await.iter().any(|(_, body)| body == &ping(1)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the request never went out");
+
+    // A frame the client can't decrypt. The first four bytes stay non-negative, or the transport would take the
+    // frame for the server refusing the connection: it drops the packet and closes the connection.
+    server.write_u32_le(8).await.unwrap();
+    server.write_all(&[0; 8]).await.unwrap();
+
+    // The client re-dials, asks what the server got of the pending request, and resends it when told nothing.
+    let (mut again, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the connection wasn't closed and re-dialed")
+        .unwrap();
+    again.read_exact(&mut [0; 4]).await.unwrap();
+    let state_req = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let msgs = next_messages(&mut again, &keys).await;
+            let req = <types::MsgsStateReq as Identifiable>::CONSTRUCTOR_ID;
+            if let Some(id) = msgs.iter().find(|(_, body)| constructor_id(body) == Some(req)).map(|(id, _)| *id) {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("the resent request's state was never asked");
+    let info = types::MsgsStateInfo { req_msg_id: state_req, info: vec![1] }.to_bytes();
+    let packet = super::replay::seal(&keys.0, &keys.1, &keys.2, (internals::now() << 32) | 1, 0, &info);
+    again.write_u32_le(packet.len() as u32).await.unwrap();
+    again.write_all(&packet).await.unwrap();
+    let resent_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let msgs = next_messages(&mut again, &keys).await;
+            if let Some(id) = msgs.iter().find(|(_, body)| body == &ping(1)).map(|(id, _)| *id) {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("the pending request was never resent");
+
+    // Answer the resent request; its answer completes the call that waited through the reconnect.
+    let result = rpc_result(resent_id, b"pong");
+    let packet = super::replay::seal(&keys.0, &keys.1, &keys.2, (internals::now() << 32) | 3, 0, &result);
+    again.write_u32_le(packet.len() as u32).await.unwrap();
+    again.write_all(&packet).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the request never completed");
+    assert_eq!(answer.unwrap().unwrap(), b"pong".to_vec());
+
+    let got: Vec<ClientEvent> = recorded.try_iter().collect();
+    let reconnected = got.iter().filter(|e| matches!(e, ClientEvent::Reconnected { attempt: 1, .. })).count();
+    assert_eq!(reconnected, 1, "{got:?}");
+    let dropped = got
+        .iter()
+        .filter(|e| matches!(e, ClientEvent::PacketDropped { reason } if *reason == "failed decryption or the MTProto checks"))
+        .count();
+    assert_eq!(dropped, 1, "{got:?}");
+    // One reconnect, not a loop: nothing else dials in.
+    let third = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+    assert!(third.is_err(), "a third connection was made");
+    task.abort();
+    let _ = task.await;
 }
 
 #[tokio::test]
