@@ -28,6 +28,7 @@ impl Client {
 
 impl GetChatAdministrators<'_> {
     /// Keeps bot administrators in the result. The current account is always kept.
+    /// Off unless called, so by default every other bot administrator is left out.
     pub fn return_bots(mut self) -> Self {
         self.return_bots = true;
         self

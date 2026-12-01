@@ -26,6 +26,7 @@ impl Client {
 
 impl DeleteTonWallet<'_> {
     /// Confirms the change with the account's cloud password.
+    /// Without it no password check is sent.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self

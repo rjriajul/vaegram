@@ -38,25 +38,29 @@ impl Client {
 }
 
 impl SendVenue<'_> {
-    /// Foursquare id of the venue. Wins over a Google Places id if both are set.
+    /// Foursquare id of the venue; it wins over a Google Places id if both are set.
+    /// Without it no Foursquare id is sent.
     pub fn foursquare_id(mut self, id: impl Into<String>) -> Self {
         self.venue.foursquare_id = Some(id.into());
         self
     }
 
-    /// Foursquare type of the venue. Only sent with a Foursquare id.
+    /// Foursquare type of the venue, sent only with a Foursquare id.
+    /// Without it the field is left out of the request.
     pub fn foursquare_type(mut self, venue_type: impl Into<String>) -> Self {
         self.venue.foursquare_type = Some(venue_type.into());
         self
     }
 
-    /// Google Places id of the venue. Ignored if a Foursquare id is set.
+    /// Google Places id of the venue; it is ignored if a Foursquare id is set.
+    /// Without it no Google Places id is sent.
     pub fn google_place_id(mut self, id: impl Into<String>) -> Self {
         self.venue.google_place_id = Some(id.into());
         self
     }
 
-    /// Google Places type of the venue. Only sent when the Google Places id is sent.
+    /// Google Places type of the venue, sent only when the Google Places id is sent.
+    /// Without it the field is left out of the request.
     pub fn google_place_type(mut self, place_type: impl Into<String>) -> Self {
         self.venue.google_place_type = Some(place_type.into());
         self

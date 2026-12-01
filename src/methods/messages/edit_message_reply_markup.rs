@@ -42,6 +42,7 @@ impl Client {
 
 impl EditMessageReplyMarkup<'_> {
     /// Edits on behalf of this business connection.
+    /// Without it the edit is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

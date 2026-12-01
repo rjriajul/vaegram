@@ -32,6 +32,7 @@ impl Client {
 
 impl SetChatWallpaper<'_> {
     /// Applies the wallpaper for the other user in the chat too.
+    /// Off unless called, so the wallpaper is set only for the current account.
     pub fn for_both(mut self) -> Self {
         self.for_both = true;
         self

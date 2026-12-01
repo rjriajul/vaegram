@@ -14,7 +14,7 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
-    /// let _upload = client.upload_stream(&b"data"[..], 4, "note.txt");
+    /// let file = client.upload_stream(&b"data"[..], 4, "note.txt").await?;
     /// # Ok(()) }
     /// ```
     pub fn upload_stream<'a>(&'a self, stream: impl AsyncRead + Send + 'a, size: u64, name: &'a str) -> UploadFile<'a> {

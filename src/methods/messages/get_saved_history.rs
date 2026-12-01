@@ -59,19 +59,22 @@ impl<'a> GetSavedHistory<'a> {
         self
     }
 
-    /// Stops after this many messages. Without it the walk runs to the last message.
+    /// Stops after this many messages.
+    /// Without it the walk runs to the last message.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// Starts below this message id, so the walk skips it and anything newer.
+    /// Without it the walk starts at the newest message.
     pub fn offset_id(mut self, message_id: i32) -> Self {
         self.pages.offset_id = message_id;
         self
     }
 
     /// Starts at messages older than this Unix time.
+    /// Without it the walk starts at the newest message.
     pub fn offset_date(mut self, date: i32) -> Self {
         self.offset_date = date;
         self

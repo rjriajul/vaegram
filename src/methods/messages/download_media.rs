@@ -115,7 +115,8 @@ impl<'a> DownloadMedia<'a> {
         DownloadMedia { client, location, source, progress: None, offset: 0, limit: None }
     }
 
-    /// Calls `progress(done, total)` with byte counts after each chunk. `total` is 0 when Telegram gave no size.
+    /// Calls `progress(done, total)` with byte counts after each chunk.
+    /// No callback is called unless this is set; `total` is 0 when Telegram gave no size.
     pub fn progress(mut self, progress: impl FnMut(u64, u64) + Send + 'a) -> Self {
         self.progress = Some(Box::new(progress));
         self
@@ -164,6 +165,7 @@ impl<'a> DownloadMedia<'a> {
     }
 
     /// Yields the file in order while later chunks download; it only downloads while `next()` is awaited.
+    /// This replaces awaiting the request: the bytes are read through the returned [`MediaStream`].
     pub fn stream(self) -> MediaStream<'a> {
         let (tx, chunks) = mpsc::channel(1);
         let download = async move {

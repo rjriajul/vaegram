@@ -47,16 +47,22 @@ pub enum EditCallbackMessageText<'a> {
 
 impl EditCallbackMessageText<'_> {
     /// Parses the text as HTML.
+    ///
+    /// Without it the client's default parse mode applies; the last of `html`, `markdown` and `parse_mode` wins.
     pub fn html(self) -> Self {
         self.parse_mode(ParseMode::Html)
     }
 
     /// Parses the text as Markdown.
+    ///
+    /// Without it the client's default parse mode applies; the last of `html`, `markdown` and `parse_mode` wins.
     pub fn markdown(self) -> Self {
         self.parse_mode(ParseMode::Markdown)
     }
 
     /// Parses the text with `mode`.
+    ///
+    /// Without it the client's default parse mode applies; the last of `html`, `markdown` and `parse_mode` wins.
     pub fn parse_mode(self, mode: ParseMode) -> Self {
         match self {
             Self::Message(edit) => Self::Message(edit.parse_mode(mode)),
@@ -76,6 +82,8 @@ impl EditCallbackMessageText<'_> {
     }
 
     /// Replaces the message's keyboard.
+    ///
+    /// Without it the message keeps the keyboard it has.
     pub fn reply_markup(self, markup: impl Into<ReplyMarkup>) -> Self {
         match self {
             Self::Message(edit) => Self::Message(edit.reply_markup(markup)),
@@ -109,6 +117,8 @@ pub enum EditCallbackMessageMedia<'a> {
 
 impl EditCallbackMessageMedia<'_> {
     /// Replaces the message's keyboard.
+    ///
+    /// Without it the message keeps the keyboard it has.
     pub fn reply_markup(self, markup: impl Into<ReplyMarkup>) -> Self {
         match self {
             Self::Message(edit) => Self::Message(edit.reply_markup(markup)),

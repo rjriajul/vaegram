@@ -28,12 +28,16 @@ impl Client {
 
 impl GetBotCommands<'_> {
     /// Returns the list set for these chats or users.
+    ///
+    /// Without it the default scope is used.
     pub fn scope(mut self, scope: BotCommandScope) -> Self {
         self.scope = scope;
         self
     }
 
     /// Returns the list set for users with this two-letter language code.
+    ///
+    /// Empty by default, which returns the default list.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

@@ -56,6 +56,8 @@ fn raw_wallet(wallet: WidgetQueryWallet, half_wallet: &mut bool) -> base::UserWa
 
 impl RequestWidgetQueryAnswer<'_> {
     /// Attaches the user's TON wallet card to the query, which the bot gets as `wallet_card`.
+    ///
+    /// Off unless called.
     pub fn with_wallet(mut self) -> Self {
         self.query_type = base::WidgetQueryType::WidgetQueryTypeData(types::WidgetQueryTypeData { with_wallet: true });
         self.half_wallet = false;

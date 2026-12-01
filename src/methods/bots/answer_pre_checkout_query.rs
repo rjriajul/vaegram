@@ -25,7 +25,9 @@ impl Client {
 }
 
 impl AnswerPreCheckoutQuery<'_> {
-    /// Rejects the checkout and shows `message` to the user. Without it the checkout is approved.
+    /// Rejects the checkout and shows `message` to the user.
+    ///
+    /// Without it the checkout is approved.
     pub fn error(mut self, message: impl Into<String>) -> Self {
         self.error = Some(message.into());
         self

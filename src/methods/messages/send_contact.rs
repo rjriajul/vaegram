@@ -40,13 +40,15 @@ impl Client {
 }
 
 impl SendContact<'_> {
-    /// Last name shown on the contact card. Empty by default.
+    /// Last name shown on the contact card.
+    /// Empty by default.
     pub fn last_name(mut self, last_name: impl Into<String>) -> Self {
         self.media.last_name = last_name.into();
         self
     }
 
-    /// Attaches vCard data to the contact. Empty by default.
+    /// Attaches vCard data to the contact, 0-2048 bytes.
+    /// Empty by default.
     pub fn vcard(mut self, vcard: impl Into<String>) -> Self {
         self.media.vcard = vcard.into();
         self

@@ -38,7 +38,8 @@ impl Client {
 }
 
 impl SendPaidReaction<'_> {
-    /// Chooses who the reaction is shown as. Without it the account's own setting applies.
+    /// Chooses who the reaction is shown as.
+    /// Without it the account's own setting applies.
     pub fn privacy(mut self, privacy: PaidReactionPrivacy) -> Self {
         self.privacy = Some(privacy);
         self

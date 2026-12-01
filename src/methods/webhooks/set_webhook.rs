@@ -63,6 +63,7 @@ impl SetWebhook<'_> {
     }
 
     /// Drops the updates waiting to be delivered.
+    /// Off unless called.
     pub fn drop_pending_updates(mut self) -> Self {
         self.request.drop_pending_updates = Some(true);
         self
@@ -82,7 +83,8 @@ impl SetWebhook<'_> {
         self
     }
 
-    /// The IP address to send the requests to, instead of the one the URL's host resolves to.
+    /// The IP address to send the requests to, instead of the one the URL's host resolves to. Without it the host's
+    /// address is used.
     pub fn ip_address(mut self, ip: impl Into<String>) -> Self {
         self.request.ip_address = Some(ip.into());
         self

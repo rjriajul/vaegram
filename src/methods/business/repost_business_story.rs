@@ -50,12 +50,14 @@ impl Client {
 
 impl RepostBusinessStory<'_> {
     /// Keeps the story on the account's profile after it expires.
+    /// Off unless called.
     pub fn post_to_chat_page(mut self) -> Self {
         self.post_to_chat_page = true;
         self
     }
 
     /// Stops viewers from forwarding or saving the story.
+    /// Off unless called.
     pub fn protect_content(mut self) -> Self {
         self.protect_content = true;
         self

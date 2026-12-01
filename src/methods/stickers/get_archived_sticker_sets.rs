@@ -39,12 +39,14 @@ impl Client {
 
 impl GetArchivedStickerSets<'_> {
     /// Starts after the set with this id instead of at the first set.
+    /// Without it the pager starts at the first set.
     pub fn offset_id(mut self, set_id: i64) -> Self {
         self.pages.sets.set_offset(set_id);
         self
     }
 
-    /// Stops after this many sets in total. The default reads them all.
+    /// Stops after this many sets in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.sets.remaining = limit;
         self

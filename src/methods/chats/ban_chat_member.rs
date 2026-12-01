@@ -38,6 +38,7 @@ impl Client {
 
 impl BanChatMember<'_> {
     /// Ends the ban at this Unix time. 0, or a time less than 30 seconds or more than 366 days away, bans forever.
+    /// Without it the ban never ends.
     pub fn until_date(mut self, until_date: i32) -> Self {
         self.until_date = until_date;
         self

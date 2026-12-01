@@ -35,12 +35,14 @@ impl Client {
 
 impl GetPollVotes<'_> {
     /// Only the votes for this option, given as the option's `data` bytes.
+    /// Every option is walked unless this is called.
     pub fn option(mut self, option: impl Into<Vec<u8>>) -> Self {
         self.option = Some(option.into());
         self
     }
 
-    /// Stops after this many votes. Without it the walk runs to the last vote.
+    /// Stops after this many votes.
+    /// Without it the walk runs to the last vote.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

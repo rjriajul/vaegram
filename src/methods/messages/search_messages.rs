@@ -46,24 +46,28 @@ impl Client {
 
 impl SearchMessages<'_> {
     /// Only messages containing this text.
+    /// Without it every message matches.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = query.into();
         self
     }
 
     /// Only messages sent by this user.
+    /// Without it messages from anyone match.
     pub fn from_user(mut self, user_id: impl Into<PeerRef>) -> Self {
         self.from_user = Some(user_id.into());
         self
     }
 
     /// Only messages of this kind.
+    /// Without it every kind matches.
     pub fn filter(mut self, filter: MessagesFilter) -> Self {
         self.filter = filter;
         self
     }
 
-    /// Stops after this many messages. Without it the search runs to the oldest match.
+    /// Stops after this many messages.
+    /// Without it the search runs to the oldest match.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

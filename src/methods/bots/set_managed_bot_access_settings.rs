@@ -39,6 +39,8 @@ impl Client {
 
 impl SetManagedBotAccessSettings<'_> {
     /// Lets everyone use the bot.
+    ///
+    /// Awaiting without it and the other two access setters fails with `Error::InvalidArgument`.
     pub fn allow_everyone(mut self) -> Self {
         self.access = Some(Access::Everyone);
         self
@@ -53,6 +55,8 @@ impl SetManagedBotAccessSettings<'_> {
     }
 
     /// Restricts the bot to its owner alone, removing every other user from its access list.
+    ///
+    /// Awaiting without it and the other two access setters fails with `Error::InvalidArgument`.
     pub fn restrict_to_owner(mut self) -> Self {
         self.access = Some(Access::Only(Vec::new()));
         self

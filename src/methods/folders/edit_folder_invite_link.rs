@@ -35,12 +35,14 @@ impl Client {
 
 impl EditFolderInviteLink<'_> {
     /// Renames the link.
+    /// Without it the title is left unchanged.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// Replaces the chats the link shares.
+    /// Without it the shared chats are left unchanged.
     pub fn chat_ids(mut self, chat_ids: impl IntoIterator<Item = impl Into<PeerRef>>) -> Self {
         self.chat_ids = Some(chat_ids.into_iter().map(Into::into).collect());
         self

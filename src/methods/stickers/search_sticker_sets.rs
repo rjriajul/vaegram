@@ -29,12 +29,14 @@ impl Client {
 
 impl SearchStickerSets<'_> {
     /// Searches custom emoji sets instead of sticker sets.
+    /// Off unless called.
     pub fn custom_emoji(mut self) -> Self {
         self.custom_emoji = true;
         self
     }
 
     /// Leaves out featured sets.
+    /// Off unless called.
     pub fn exclude_featured(mut self) -> Self {
         self.exclude_featured = true;
         self

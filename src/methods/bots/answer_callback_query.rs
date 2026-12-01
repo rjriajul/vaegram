@@ -29,25 +29,33 @@ impl Client {
 }
 
 impl AnswerCallbackQuery<'_> {
-    /// Text the client shows to the user, as a toast or as an alert.
+    /// Text the client shows to the user, as a toast or as an alert, 0-200 characters.
+    ///
+    /// Without it nothing is shown to the user.
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(text.into());
         self
     }
 
     /// Shows the text as a modal alert instead of a toast.
+    ///
+    /// Off unless called.
     pub fn alert(mut self) -> Self {
         self.alert = true;
         self
     }
 
     /// Makes the client open this URL.
+    ///
+    /// Without it no URL is opened.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
     }
 
-    /// How long, in seconds, the client may cache this answer for the same button. Defaults to 0.
+    /// How long, in seconds, the client may cache this answer for the same button.
+    ///
+    /// Defaults to 0.
     pub fn cache_time(mut self, seconds: i32) -> Self {
         self.cache_time = seconds;
         self

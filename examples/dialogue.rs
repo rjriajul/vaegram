@@ -22,7 +22,7 @@ async fn main() -> Result<()> {
 
     let mut signup = DialogueRouter::new("signup", MemoryStorage::new()).timeout(Duration::from_secs(600));
 
-    // No state and any state: `/cancel` is the same step whatever part of the form the user is in.
+    // While the form is under way: `/cancel` clears it from any step. Before it starts there is nothing to clear.
     signup.on_message(filters::any_state(), filters::command("cancel"), |msg, dlg: Dialogue<Signup>| async move {
         dlg.clear().await?;
         msg.reply("Cancelled.").await?;

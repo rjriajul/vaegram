@@ -40,12 +40,14 @@ impl Client {
 
 impl Takeout<'_> {
     /// Includes the contact list in the export.
+    /// Off unless called.
     pub fn contacts(mut self) -> Self {
         self.request.contacts = true;
         self
     }
 
     /// Includes messages from private chats.
+    /// Off unless called.
     pub fn private_chats(mut self) -> Self {
         self.request.message_users = true;
         self
@@ -60,18 +62,21 @@ impl Takeout<'_> {
     }
 
     /// Includes messages from supergroups.
+    /// Off unless called.
     pub fn supergroups(mut self) -> Self {
         self.request.message_megagroups = true;
         self
     }
 
     /// Includes messages from channels.
+    /// Off unless called.
     pub fn channels(mut self) -> Self {
         self.request.message_channels = true;
         self
     }
 
     /// Includes files up to `max_size` bytes.
+    /// Off unless called; without a size the file limit is left out of the request.
     pub fn files(mut self, max_size: u64) -> Self {
         self.request.files = true;
         self.request.file_max_size = Some(i64::try_from(max_size).unwrap_or(i64::MAX));

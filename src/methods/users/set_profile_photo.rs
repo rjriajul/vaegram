@@ -49,12 +49,14 @@ impl<'a> SetProfilePhoto<'a> {
     }
 
     /// Uploads the file as a profile video instead of a photo.
+    /// Off unless called.
     pub fn video(mut self) -> Self {
         self.video = true;
         self
     }
 
-    /// Second of the video to use as the static preview. Implies [`video`](SetProfilePhoto::video).
+    /// Second of the video to use as the static preview. Implies [`video`](SetProfilePhoto::video); without it no
+    /// preview time is set.
     pub fn video_start_ts(mut self, seconds: f64) -> Self {
         self.video = true;
         self.video_start_ts = Some(seconds);
@@ -62,6 +64,7 @@ impl<'a> SetProfilePhoto<'a> {
     }
 
     /// Sets the public photo shown to users the account hides its main photo from.
+    /// Off unless called.
     pub fn public(mut self) -> Self {
         self.public = true;
         self

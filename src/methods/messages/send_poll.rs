@@ -72,26 +72,30 @@ impl Client {
 }
 
 impl<'a> SendPoll<'a> {
-    /// Shows who voted. Polls are anonymous by default.
+    /// Shows who voted.
+    /// Polls are anonymous by default.
     pub fn public_voters(mut self) -> Self {
         self.poll.public_voters = true;
         self
     }
 
     /// Lets voters pick more than one option.
+    /// Off unless called; each voter picks one answer otherwise.
     pub fn allows_multiple_answers(mut self) -> Self {
         self.poll.multiple_choice = true;
         self
     }
 
     /// Makes the poll a quiz with `correct_option_ids` as the correct answers.
+    /// Off unless called; the poll is regular otherwise.
     pub fn quiz(mut self, correct_option_ids: impl IntoIterator<Item = i32>) -> Self {
         self.poll.quiz = true;
         self.correct_answers = Some(correct_option_ids.into_iter().collect());
         self
     }
 
-    /// Text shown after a wrong answer in a quiz.
+    /// Text shown after a wrong answer in a quiz, 0-200 characters with at most 2 line feeds.
+    /// Without it no explanation is sent.
     pub fn explanation(mut self, text: impl Into<Text>) -> Self {
         self.explanation = Some(text.into());
         self
@@ -104,31 +108,38 @@ impl<'a> SendPoll<'a> {
         self
     }
 
-    /// Parse mode for the explanation. Without it the client's default parse mode applies.
+    /// Parse mode for the explanation.
+    /// Without it the client's default parse mode applies.
     pub fn explanation_parse_mode(mut self, mode: ParseMode) -> Self {
         self.explanation_parse_mode = Some(mode);
         self
     }
 
-    /// Closes the poll this many seconds after it is sent.
+    /// Closes the poll this many seconds after it is sent, 5-2628000. Can't be combined with
+    /// [`close_date`](Self::close_date).
+    /// Without it the poll stays open until it is closed.
     pub fn open_period(mut self, seconds: i32) -> Self {
         self.poll.close_period = Some(seconds);
         self
     }
 
-    /// Closes the poll at this Unix timestamp.
+    /// Closes the poll at this Unix timestamp, at least 5 and at most 2628000 seconds in the future. Can't be
+    /// combined with [`open_period`](Self::open_period).
+    /// Without it the poll stays open until it is closed.
     pub fn close_date(mut self, unix_time: i32) -> Self {
         self.poll.close_date = Some(unix_time);
         self
     }
 
     /// Sends the poll already closed.
+    /// Off unless called.
     pub fn is_closed(mut self) -> Self {
         self.poll.closed = true;
         self
     }
 
     /// Lets only subscribers vote.
+    /// Off unless called.
     pub fn members_only(mut self) -> Self {
         self.poll.subscribers_only = true;
         self
@@ -151,6 +162,7 @@ impl<'a> SendPoll<'a> {
     }
 
     /// Shows the options to each voter in a random order (the poll's `shuffle_answers` flag).
+    /// Off unless called.
     pub fn shuffle_options(mut self) -> Self {
         self.poll.shuffle_answers = true;
         self
@@ -164,19 +176,22 @@ impl<'a> SendPoll<'a> {
         self
     }
 
-    /// Limits the poll to users from these countries, given as two-letter ISO codes.
+    /// Limits the poll to users from these countries, given as 0-12 two-letter ISO codes.
+    /// Without it the field is left out of the request.
     pub fn country_codes(mut self, codes: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.poll.countries_iso2 = Some(codes.into_iter().map(Into::into).collect());
         self
     }
 
     /// Attaches media to the poll description.
+    /// Without it the description has no media.
     pub fn description_media(mut self, media: impl Into<InputPollMedia<'a>>) -> Self {
         self.poll_media.description = Some(media.into());
         self
     }
 
     /// Attaches media to the quiz explanation.
+    /// Without it the explanation has no media.
     pub fn explanation_media(mut self, media: impl Into<InputPollMedia<'a>>) -> Self {
         self.poll_media.explanation = Some(media.into());
         self

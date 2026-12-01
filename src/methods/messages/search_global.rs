@@ -51,42 +51,49 @@ impl Client {
 
 impl SearchGlobal<'_> {
     /// Only messages of this kind.
+    /// Without it every kind matches.
     pub fn filter(mut self, filter: MessagesFilter) -> Self {
         self.filter = filter;
         self
     }
 
-    /// Stops after this many messages. Without it the search runs to the oldest match.
+    /// Stops after this many messages.
+    /// Without it the search runs to the oldest match.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// Only messages from channels.
+    /// Off unless called.
     pub fn broadcasts_only(mut self) -> Self {
         self.broadcasts_only = true;
         self
     }
 
     /// Only messages from groups and supergroups.
+    /// Off unless called.
     pub fn groups_only(mut self) -> Self {
         self.groups_only = true;
         self
     }
 
     /// Only messages from private chats.
+    /// Off unless called.
     pub fn users_only(mut self) -> Self {
         self.users_only = true;
         self
     }
 
     /// Lower bound on the send date, as a Unix time.
+    /// Without it 0 is sent, which Telegram treats as no lower bound.
     pub fn min_date(mut self, date: i32) -> Self {
         self.min_date = date;
         self
     }
 
     /// Upper bound on the send date, as a Unix time.
+    /// Without it 0 is sent, which Telegram treats as no upper bound.
     pub fn max_date(mut self, date: i32) -> Self {
         self.max_date = date;
         self

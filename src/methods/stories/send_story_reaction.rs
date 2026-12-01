@@ -28,7 +28,8 @@ impl Client {
 }
 
 impl SendStoryReaction<'_> {
-    /// Reacts with this reaction. A story takes one, so a later call replaces it.
+    /// Reacts with this reaction, replacing any existing one.
+    /// Without it the reaction is removed.
     pub fn reaction(mut self, reaction: impl Into<ReactionType>) -> Self {
         self.reaction = Some(reaction.into());
         self

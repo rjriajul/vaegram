@@ -37,12 +37,14 @@ impl Client {
 
 impl StopPoll<'_> {
     /// Replaces the inline keyboard of the message.
+    /// Without it the keyboard is left unchanged.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self
     }
 
     /// Closes a poll sent on behalf of the business account behind this connection id.
+    /// Without it the poll is closed as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

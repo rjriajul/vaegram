@@ -39,7 +39,8 @@ impl Client {
 }
 
 impl GetMessagePublicForwards<'_> {
-    /// Stops after this many reposts in total. The default reads them all.
+    /// Stops after this many reposts in total.
+    /// Without it every repost is read, one request per 100.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

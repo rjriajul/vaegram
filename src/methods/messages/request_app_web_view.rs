@@ -44,6 +44,7 @@ impl Client {
 
 impl RequestAppWebView<'_> {
     /// Grants the bot permission to send you messages.
+    /// Off unless called.
     pub fn write_allowed(mut self) -> Self {
         self.write_allowed = true;
         self

@@ -32,7 +32,8 @@ impl Client {
 }
 
 impl GetDialogs<'_> {
-    /// Stops after this many dialogs in total. The default reads the whole list.
+    /// Stops after this many dialogs in total.
+    /// Without it the whole list is read.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

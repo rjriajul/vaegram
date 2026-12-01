@@ -51,19 +51,22 @@ impl Client {
 }
 
 impl SendPaidMedia<'_> {
-    /// Payload string sent with the paid media.
+    /// Payload string sent with the paid media, 0-128 bytes.
+    /// Without it the field is left out of the request.
     pub fn payload(mut self, payload: impl Into<String>) -> Self {
         self.payload = Some(payload.into());
         self
     }
 
-    /// Caption shared by all items.
+    /// Caption shared by all items, 0-1024 characters after entities parsing.
+    /// Empty by default.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = caption.into();
         self
     }
 
     /// Shows the caption above the media instead of below it.
+    /// Off unless called.
     pub fn show_caption_above_media(mut self) -> Self {
         self.options.invert_media = true;
         self

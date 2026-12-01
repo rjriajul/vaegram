@@ -29,6 +29,7 @@ impl Client {
 
 impl UnpinChatMessage<'_> {
     /// Unpins in a chat of the business account behind this connection id.
+    /// Without it the message is unpinned as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

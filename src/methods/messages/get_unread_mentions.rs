@@ -30,13 +30,15 @@ impl Client {
 }
 
 impl GetUnreadMentions<'_> {
-    /// Stops after this many messages. Without it the walk runs to the last message.
+    /// Stops after this many messages.
+    /// Without it the walk runs to the last message.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// Only the mentions in this forum topic.
+    /// Mentions from every topic are listed unless this is called.
     pub fn message_thread_id(mut self, message_thread_id: i32) -> Self {
         self.top_msg_id = Some(message_thread_id);
         self

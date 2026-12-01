@@ -64,24 +64,28 @@ impl Client {
 
 impl PostBusinessStory<'_> {
     /// Adds a caption under the story, parsed with the request's parse mode.
+    /// Without it the story is posted without a caption; Telegram allows 0-2048 characters after entities parsing.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = caption.into();
         self
     }
 
     /// Places interactive areas on the story.
+    /// Without it the story has no interactive areas.
     pub fn areas(mut self, areas: impl IntoIterator<Item = StoryArea>) -> Self {
         self.areas = areas.into_iter().collect();
         self
     }
 
     /// Keeps the story on the account's profile after it expires.
+    /// Off unless called.
     pub fn post_to_chat_page(mut self) -> Self {
         self.post_to_chat_page = true;
         self
     }
 
     /// Stops viewers from forwarding or saving the story.
+    /// Off unless called.
     pub fn protect_content(mut self) -> Self {
         self.protect_content = true;
         self

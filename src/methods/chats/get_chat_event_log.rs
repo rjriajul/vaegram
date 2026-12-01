@@ -52,30 +52,35 @@ impl Client {
 
 impl GetChatEventLog<'_> {
     /// Only returns events that match this search text.
+    /// Without it it is empty, so every event matches.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = query.into();
         self
     }
 
     /// Only returns the kinds of events the filter selects.
+    /// Without it the default filter selects every kind.
     pub fn filter(mut self, filter: ChatEventFilter) -> Self {
         self.filter = filter;
         self
     }
 
     /// Only returns events caused by these administrators.
+    /// Without it the administrator list is left out of the request, so events from every administrator match.
     pub fn user_ids(mut self, user_ids: impl IntoIterator<Item = impl Into<PeerRef>>) -> Self {
         self.user_ids = user_ids.into_iter().map(Into::into).collect();
         self
     }
 
     /// Starts after this event id and returns only older events.
+    /// Without it the log starts at the newest event.
     pub fn offset_id(mut self, event_id: i64) -> Self {
         self.max_id = event_id;
         self
     }
 
-    /// Stops after this many events in total. The default reads the whole log.
+    /// Stops after this many events in total.
+    /// Without it the whole log is read.
     pub fn limit(mut self, limit: usize) -> Self {
         self.remaining = limit;
         self

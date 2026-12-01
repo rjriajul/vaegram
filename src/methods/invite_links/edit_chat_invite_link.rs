@@ -47,25 +47,29 @@ impl Client {
 }
 
 impl EditChatInviteLink<'_> {
-    /// New title of the link.
+    /// New title of the link, up to 32 characters.
+    /// Without it the field is left out of the request.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// Unix time after which the link stops working, 0 for never.
+    /// Without it the field is left out of the request.
     pub fn expire_date(mut self, date: i32) -> Self {
         self.expire_date = Some(date);
         self
     }
 
-    /// Caps how many users can join through the link. 0 removes the limit.
+    /// Caps how many users can join through the link, from 1 to 99999; 0 removes the limit.
+    /// Without it the field is left out of the request.
     pub fn member_limit(mut self, limit: usize) -> Self {
         self.member_limit = Some(wire_limit(limit));
         self
     }
 
     /// Makes joins through the link wait for admin approval; `false` lets users in directly.
+    /// Without it the field is left out of the request.
     pub fn creates_join_request(mut self, creates_join_request: bool) -> Self {
         self.creates_join_request = Some(creates_join_request);
         self

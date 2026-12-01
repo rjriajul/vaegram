@@ -43,18 +43,21 @@ impl Client {
 
 impl DeleteDirectMessagesChatTopicHistory<'_> {
     /// Deletes only messages with an id up to this one.
+    /// Defaults to 0, which places no upper id limit.
     pub fn max_id(mut self, message_id: i32) -> Self {
         self.max_id = message_id;
         self
     }
 
     /// Lower bound on the send date of the deleted messages, as a Unix time.
+    /// No lower bound applies unless this is called.
     pub fn min_date(mut self, date: i32) -> Self {
         self.min_date = Some(date);
         self
     }
 
     /// Upper bound on the send date of the deleted messages, as a Unix time.
+    /// No upper bound applies unless this is called.
     pub fn max_date(mut self, date: i32) -> Self {
         self.max_date = Some(date);
         self

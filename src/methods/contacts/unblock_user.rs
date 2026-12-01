@@ -26,7 +26,8 @@ impl Client {
 }
 
 impl UnblockUser<'_> {
-    /// Chooses the block list. Defaults to [`BlockList::Main`].
+    /// Chooses the block list.
+    /// Defaults to [`BlockList::Main`].
     pub fn block_list(mut self, list: BlockList) -> Self {
         self.list = list;
         self

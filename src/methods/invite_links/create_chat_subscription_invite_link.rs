@@ -42,7 +42,8 @@ impl Client {
 }
 
 impl CreateChatSubscriptionInviteLink<'_> {
-    /// Gives the link a title that only admins see.
+    /// Gives the link a title that only admins see, up to 32 characters.
+    /// Without it the link has no title.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self

@@ -27,6 +27,7 @@ impl Client {
 
 impl DeclineSuggestedPost<'_> {
     /// Attaches a reason for declining the post.
+    /// No comment is sent unless this is called.
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
         self

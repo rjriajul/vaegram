@@ -51,7 +51,8 @@ impl Client {
 }
 
 impl SendMessage<'_> {
-    /// Which link to preview, how, and whether to show it above the text. Replaces the client default.
+    /// Which link to preview, how, and whether to show it above the text; replaces the client default.
+    /// Without it the client's link preview setting applies.
     pub fn link_preview_options(mut self, options: LinkPreviewOptions) -> Self {
         self.link_preview_options = Some(options);
         self

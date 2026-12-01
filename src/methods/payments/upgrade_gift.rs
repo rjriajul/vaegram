@@ -36,18 +36,21 @@ impl Client {
 
 impl UpgradeGift<'_> {
     /// Keeps the original sender, text and date on the upgraded gift.
+    /// Off unless called.
     pub fn keep_original_details(mut self) -> Self {
         self.keep_original_details = true;
         self
     }
 
     /// Pays the upgrade price in Stars. Needed unless the sender prepaid the upgrade.
+    /// Off unless called.
     pub fn pay_for_upgrade(mut self) -> Self {
         self.pay_for_upgrade = true;
         self
     }
 
     /// Upgrades the gift of the business account behind this connection.
+    /// Without it the request runs as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.connection_id = Some(id.into());
         self

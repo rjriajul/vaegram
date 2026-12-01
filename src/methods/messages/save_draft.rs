@@ -32,6 +32,7 @@ impl Client {
 
 impl SaveDraft<'_> {
     /// Makes the draft a reply to this message.
+    /// Without it the draft is not a reply.
     pub fn reply_to(mut self, reply: impl Into<ReplyParameters>) -> Self {
         self.reply_to = Some(reply.into());
         self
