@@ -23,44 +23,67 @@ pub(crate) enum StickerFile<'a> {
     Stored(FileLocation, #[cfg(feature = "bot-api")] StickerFormat),
 }
 
-/// A file that's already on Telegram, as [`InputSticker::existing`] takes it. A sticker or a document knows its
-/// own format; a bare [`FileLocation`] doesn't, so it goes as a static one.
-pub(crate) trait StickerSource {
-    fn sticker_source(self) -> (FileLocation, StickerFormat);
+// A public trait in a private module: nothing outside the crate can name it, so `ExistingSticker` stays sealed and
+// `sticker_source` uncallable while `InputSticker::existing` can still use it.
+pub(crate) mod private {
+    use crate::enums::StickerFormat;
+    use crate::types::FileLocation;
+
+    pub trait Sealed {
+        fn sticker_source(self) -> (FileLocation, StickerFormat);
+    }
 }
 
-impl StickerSource for FileLocation {
+use private::Sealed;
+
+/// A file that's already on Telegram, as [`InputSticker::existing`] takes it. Sealed: the types below are the
+/// whole set.
+///
+/// A [`Sticker`] or a [`Document`], owned or borrowed, knows its own format. A [`FileLocation`] (owned or
+/// borrowed), or a borrowed [`Animation`], [`Audio`], [`LivePhoto`], [`Photo`], [`Video`], [`VideoNote`] or
+/// [`Voice`], doesn't, so it goes as a static one.
+///
+/// ```
+/// use vaegram::types::{ExistingSticker, InputSticker};
+///
+/// fn smiling(sticker: impl ExistingSticker) -> InputSticker<'static> {
+///     InputSticker::existing(sticker, "🙂")
+/// }
+/// ```
+pub trait ExistingSticker: Sealed {}
+
+impl Sealed for FileLocation {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         (self, StickerFormat::Static)
     }
 }
 
-impl StickerSource for &FileLocation {
+impl Sealed for &FileLocation {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         (FileLocation::clone(self), StickerFormat::Static)
     }
 }
 
-impl StickerSource for Sticker {
+impl Sealed for Sticker {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         let format = self.format();
         ((&self).into(), format)
     }
 }
 
-impl StickerSource for &Sticker {
+impl Sealed for &Sticker {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         (self.into(), self.format())
     }
 }
 
-impl StickerSource for Document {
+impl Sealed for Document {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         (&self).sticker_source()
     }
 }
 
-impl StickerSource for &Document {
+impl Sealed for &Document {
     fn sticker_source(self) -> (FileLocation, StickerFormat) {
         // The MIME type says which of the three formats the file is, as Telegram's clients read it.
         let format = match self.mime_type.as_str() {
@@ -72,20 +95,29 @@ impl StickerSource for &Document {
     }
 }
 
+impl ExistingSticker for FileLocation {}
+impl ExistingSticker for &FileLocation {}
+impl ExistingSticker for Sticker {}
+impl ExistingSticker for &Sticker {}
+impl ExistingSticker for Document {}
+impl ExistingSticker for &Document {}
+
 // Other files `existing` takes say nothing about a sticker's format, so they go as a static one.
-macro_rules! static_sticker_source {
+macro_rules! static_existing_sticker {
     ($($ty:ty),* $(,)?) => {
         $(
-            impl StickerSource for &$ty {
+            impl Sealed for &$ty {
                 fn sticker_source(self) -> (FileLocation, StickerFormat) {
                     (self.into(), StickerFormat::Static)
                 }
             }
+
+            impl ExistingSticker for &$ty {}
         )*
     };
 }
 
-static_sticker_source!(Animation, Audio, FileId, LivePhoto, Photo, Video, VideoNote, Voice);
+static_existing_sticker!(Animation, Audio, FileId, LivePhoto, Photo, Video, VideoNote, Voice);
 
 impl<'a> InputSticker<'a> {
     /// Creates a sticker from a new file.
@@ -95,13 +127,12 @@ impl<'a> InputSticker<'a> {
         InputSticker::with_file(StickerFile::Upload(sticker.into()), emoji.into())
     }
 
-    /// Creates a sticker that's already on Telegram, taken from a [`Sticker`], a [`Document`] or a
-    /// [`FileLocation`] instead of uploaded.
+    /// Creates a sticker that's already on Telegram, taken from a [`Sticker`], a [`Document`], a [`FileLocation`]
+    /// or another [`ExistingSticker`] instead of uploaded.
     ///
     /// The format comes from the sticker or document, which knows whether it's static, animated or a video; a bare
     /// [`FileLocation`] doesn't say, so it goes as a static one.
-    #[allow(private_bounds)]
-    pub fn existing(sticker: impl StickerSource, emoji: impl Into<String>) -> Self {
+    pub fn existing(sticker: impl ExistingSticker, emoji: impl Into<String>) -> Self {
         // Nothing reads the format over MTProto, so the field doesn't exist there.
         #[cfg(feature = "bot-api")]
         let (location, format) = sticker.sticker_source();

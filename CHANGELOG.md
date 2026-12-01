@@ -102,6 +102,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   instead of one `RichText`, so the quote can hold pictures and widget blocks like Bot API 10.5 does.
 - **Breaking:** `Message::reply_sticker`, `Message::answer_sticker` and `SendSticker` take a `StickerSource`; a
   `FileSource` still converts into it.
+- **Breaking:** `InputSticker::existing` takes an `impl ExistingSticker` instead of an `impl Into<FileLocation>`.
+  Every argument 0.3.0 took still works, and a `Sticker` or `Document` now names its own format. Code that passes on
+  its own `impl Into<FileLocation>` converts it first: `let file: FileLocation = file.into();`.
 - **Breaking:** `ClientEvent` gains variants, among them `HandlerPanicked`, `UpdatesDropped` and `UpdatesSkipped`, so
   exhaustive `match`es over it need the new arms. A panicking handler is reported through `ClientEvent` instead of
   ending update delivery.
