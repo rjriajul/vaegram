@@ -49,7 +49,8 @@ impl Client {
 }
 
 impl RestrictChatMember<'_> {
-    /// Lifts the restriction at this unix time. By default it never ends.
+    /// Lifts the restriction at this Unix time. A time more than 366 days or less than 30 seconds away never ends it.
+    /// Without it the restriction never ends.
     pub fn until_date(mut self, until_date: i32) -> Self {
         self.until_date = until_date;
         self

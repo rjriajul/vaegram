@@ -34,7 +34,8 @@ impl Client {
 }
 
 impl GetChatInviteLinkJoiners<'_> {
-    /// Stops after this many joiners in total. The default reads them all.
+    /// Stops after this many joiners in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.importers.pages.remaining = limit;
         self

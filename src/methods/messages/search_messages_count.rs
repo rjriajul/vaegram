@@ -41,18 +41,21 @@ impl Client {
 
 impl SearchMessagesCount<'_> {
     /// Only messages containing this text.
+    /// Without it every message matches.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = query.into();
         self
     }
 
     /// Only messages of this kind.
+    /// Without it every kind matches.
     pub fn filter(mut self, filter: MessagesFilter) -> Self {
         self.filter = filter;
         self
     }
 
     /// Only messages sent by this user.
+    /// Without it messages from anyone match.
     pub fn from_user(mut self, user_id: impl Into<PeerRef>) -> Self {
         self.from_user = Some(user_id.into());
         self

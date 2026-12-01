@@ -69,18 +69,21 @@ impl Client {
 
 impl SendGift<'_> {
     /// Adds a message that the recipient sees with the gift.
+    /// Up to 128 characters; without it the gift carries no message.
     pub fn text(mut self, text: impl Into<Text>) -> Self {
         self.text = Some(text.into());
         self
     }
 
     /// Prepays the upgrade to a unique gift, so the recipient can upgrade it for free.
+    /// Off unless called.
     pub fn pay_for_upgrade(mut self) -> Self {
         self.pay_for_upgrade = true;
         self
     }
 
     /// Hides the sender's name from everyone but the recipient.
+    /// Off unless called.
     pub fn private(mut self) -> Self {
         self.private = true;
         self

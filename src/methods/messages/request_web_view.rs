@@ -48,30 +48,35 @@ impl Client {
 
 impl RequestWebView<'_> {
     /// URL to open instead of the bot's default one.
+    /// Without it the bot's default URL is opened.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
     }
 
     /// Tells Telegram the app is opened from the bot's menu button.
+    /// Off unless called.
     pub fn from_bot_menu(mut self) -> Self {
         self.from_bot_menu = true;
         self
     }
 
     /// Posts the message the bot sends for you when the app closes without a notification.
+    /// Off unless called.
     pub fn disable_notification(mut self) -> Self {
         self.disable_notification = true;
         self
     }
 
     /// Makes the bot's message, sent for you when the app closes, reply to this message.
+    /// Without it the closing message is not a reply.
     pub fn reply_to(mut self, reply: impl Into<ReplyParameters>) -> Self {
         self.reply_to = Some(reply.into());
         self
     }
 
     /// Posts the closing message as this peer instead of as you.
+    /// Without it the closing message is posted as you.
     pub fn send_as(mut self, chat_id: impl Into<PeerRef>) -> Self {
         self.send_as = Some(chat_id.into());
         self

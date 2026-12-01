@@ -47,12 +47,14 @@ impl Client {
 
 impl EditMessageMedia<'_> {
     /// Attaches an inline keyboard to the message.
+    /// No keyboard is attached unless this is called.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self
     }
 
     /// Edits on behalf of this business connection.
+    /// Without it the edit is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

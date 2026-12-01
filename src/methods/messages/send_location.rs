@@ -40,7 +40,8 @@ impl Client {
 }
 
 impl SendLocation<'_> {
-    /// Accuracy radius of the location in meters.
+    /// Accuracy radius of the location in meters, 0-1500.
+    /// Without it the field is left out of the request.
     pub fn horizontal_accuracy(mut self, meters: i32) -> Self {
         self.point.accuracy_radius = Some(meters);
         self
@@ -54,13 +55,15 @@ impl SendLocation<'_> {
         self
     }
 
-    /// Direction of travel in degrees. Only used for live locations.
+    /// Direction of travel in degrees, 1-360, used only for live locations.
+    /// Without a live period it is ignored.
     pub fn heading(mut self, degrees: i32) -> Self {
         self.heading = Some(degrees);
         self
     }
 
-    /// Distance in meters at which Telegram alerts about nearby users. Only used for live locations.
+    /// Distance in meters at which Telegram alerts about nearby users, 1-100000, used only for live locations.
+    /// Without a live period it is ignored.
     pub fn proximity_alert_radius(mut self, meters: i32) -> Self {
         self.proximity_alert_radius = Some(meters);
         self

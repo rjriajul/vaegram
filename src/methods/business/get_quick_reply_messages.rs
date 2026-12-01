@@ -30,7 +30,8 @@ impl Client {
 }
 
 impl GetQuickReplyMessages<'_> {
-    /// Returns only these messages of the shortcut. Awaiting fails with `Error::InvalidArgument` if `ids` is empty.
+    /// Returns only these messages of the shortcut.
+    /// Without it every message of the shortcut is returned; an empty list fails with `Error::InvalidArgument`.
     pub fn message_ids(mut self, ids: impl IntoIterator<Item = i32>) -> Self {
         self.message_ids = Some(ids.into_iter().collect());
         self

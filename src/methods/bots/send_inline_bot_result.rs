@@ -56,6 +56,8 @@ impl Client {
 
 impl SendInlineBotResult<'_> {
     /// Hides the "via @bot" label on the sent message.
+    ///
+    /// Off unless called.
     pub fn hide_via(mut self) -> Self {
         self.hide_via = true;
         self

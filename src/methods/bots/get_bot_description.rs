@@ -26,6 +26,8 @@ impl Client {
 
 impl GetBotDescription<'_> {
     /// Returns the description set for users with this two-letter language code.
+    ///
+    /// Empty by default, which returns the default description.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

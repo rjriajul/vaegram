@@ -38,12 +38,14 @@ impl Client {
 
 impl GetMessageReactionsList<'_> {
     /// Only reactions of this type.
+    /// Every reaction type is listed unless this is called.
     pub fn reaction(mut self, reaction: impl Into<ReactionType>) -> Self {
         self.reaction = Some(reaction.into());
         self
     }
 
-    /// Stops after this many reactions. The default reads them all.
+    /// Stops after this many reactions.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

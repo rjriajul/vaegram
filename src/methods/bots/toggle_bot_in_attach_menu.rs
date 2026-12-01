@@ -28,6 +28,8 @@ impl Client {
 
 impl ToggleBotInAttachMenu<'_> {
     /// Lets the bot send messages to the user.
+    ///
+    /// Off unless called.
     pub fn write_allowed(mut self) -> Self {
         self.write_allowed = true;
         self

@@ -37,6 +37,7 @@ impl Client {
 
 impl GiftPremiumSubscription<'_> {
     /// Adds a message that the recipient sees with the gift.
+    /// Up to 128 characters; without it the gift carries no message.
     pub fn text(mut self, text: impl Into<Text>) -> Self {
         self.text = Some(text.into());
         self

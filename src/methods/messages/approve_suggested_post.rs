@@ -28,7 +28,8 @@ impl Client {
 }
 
 impl ApproveSuggestedPost<'_> {
-    /// Unix time to publish the post at; without it the post goes out right away.
+    /// Unix time to publish the post at.
+    /// Unset unless called, which publishes the post right away.
     pub fn send_date(mut self, date: i32) -> Self {
         self.send_date = Some(date);
         self

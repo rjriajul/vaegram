@@ -31,12 +31,14 @@ impl Client {
 
 impl ToggleForumTopics<'_> {
     /// Shows the topics as tabs instead of a list.
+    /// Off unless called.
     pub fn tabs(mut self) -> Self {
         self.tabs = true;
         self
     }
 
     /// Shows the topics in a sidebar.
+    /// Off unless called.
     pub fn sidebar(mut self) -> Self {
         self.sidebar = true;
         self

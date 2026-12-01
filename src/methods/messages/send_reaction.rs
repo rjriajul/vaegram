@@ -40,19 +40,22 @@ impl Client {
 }
 
 impl SendReaction<'_> {
-    /// Adds a reaction. Call it again for more.
+    /// Adds a reaction; call it again for more.
+    /// Without any reaction the existing ones are removed.
     pub fn reaction(mut self, reaction: impl Into<ReactionType>) -> Self {
         self.reactions.push(reaction.into());
         self
     }
 
     /// Plays the big reaction animation.
+    /// Off unless called.
     pub fn big(mut self) -> Self {
         self.big = true;
         self
     }
 
-    /// Whether Telegram adds the reaction to the account's recently used ones. The default is `true`.
+    /// Whether Telegram adds the reaction to the account's recently used ones.
+    /// The default is `true`.
     pub fn add_to_recent(mut self, add_to_recent: bool) -> Self {
         self.add_to_recent = add_to_recent;
         self

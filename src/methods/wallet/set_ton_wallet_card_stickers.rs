@@ -39,6 +39,7 @@ impl Client {
 
 impl SetTonWalletCardStickers<'_> {
     /// Sets the address of the NFT used as the card's background.
+    /// Without it no background address is sent.
     pub fn background_nft_address(mut self, address: impl Into<String>) -> Self {
         self.background_nft_address = Some(address.into());
         self

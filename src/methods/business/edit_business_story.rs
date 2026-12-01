@@ -53,12 +53,14 @@ impl Client {
 
 impl EditBusinessStory<'_> {
     /// Adds a caption under the story, parsed with the request's parse mode.
+    /// Without it the caption is cleared; Telegram accepts 0-2048 characters after entities parsing.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = caption.into();
         self
     }
 
     /// Places interactive areas on the story.
+    /// Without it the story has no areas.
     pub fn areas(mut self, areas: impl IntoIterator<Item = StoryArea>) -> Self {
         self.areas = areas.into_iter().collect();
         self

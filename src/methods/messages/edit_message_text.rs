@@ -53,30 +53,35 @@ impl Client {
 
 impl EditMessageText<'_> {
     /// Attaches an inline keyboard to the message.
+    /// No keyboard is attached unless this is called.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self
     }
 
     /// Edits on behalf of this business connection.
+    /// Without it the edit is sent as the account itself.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self
     }
 
     /// For captions of photos, videos and animations.
+    /// Off unless called, or unless the link preview options show above the text.
     pub fn show_caption_above_media(mut self) -> Self {
         self.show_caption_above_media = true;
         self
     }
 
     /// Edits a scheduled message and moves it to this Unix time.
+    /// Unset unless called, which edits the message in place.
     pub fn schedule_date(mut self, date: i32) -> Self {
         self.schedule_date = Some(date);
         self
     }
 
-    /// Which link to preview, how, and whether to show it above the text. Replaces the client default.
+    /// Which link to preview, how, and whether to show it above the text.
+    /// Replaces the client default, which applies unless this is called; caption edits never apply it.
     pub fn link_preview_options(mut self, options: LinkPreviewOptions) -> Self {
         self.link_preview_options = Some(options);
         self

@@ -41,6 +41,8 @@ impl Client {
 
 impl CreateBot<'_> {
     /// Marks the request as coming from a deep link.
+    ///
+    /// Off unless called.
     pub fn via_link(mut self) -> Self {
         self.via_link = true;
         self

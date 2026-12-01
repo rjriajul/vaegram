@@ -99,6 +99,7 @@ impl<'a> SendEphemeralMessage<'a> {
     }
 
     /// Answers the callback query with this id by sending the message.
+    /// Without it the message is not tied to a callback query.
     pub fn callback_query_id(mut self, query_id: i64) -> Self {
         self.callback_query_id = Some(query_id);
         self
@@ -136,6 +137,7 @@ impl<'a> SendEphemeralMessage<'a> {
     }
 
     /// Stops the receiver from forwarding or saving the message.
+    /// Off unless called.
     pub fn protect_content(mut self) -> Self {
         self.protect_content = true;
         self
@@ -171,6 +173,7 @@ impl<'a> SendEphemeralMessage<'a> {
     }
 
     /// Attaches a reply markup to the message.
+    /// Without it no keyboard is attached.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self

@@ -27,6 +27,7 @@ impl Client {
 
 impl SetUpgradedGiftColors<'_> {
     /// Colors the profile page instead of the name.
+    /// Off unless called, so the colors are applied to the name.
     pub fn for_profile(mut self) -> Self {
         self.for_profile = true;
         self

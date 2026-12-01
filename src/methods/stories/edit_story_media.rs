@@ -54,12 +54,14 @@ impl Client {
 
 impl EditStoryMedia<'_> {
     /// Replaces the story's media areas. An empty list removes them.
+    /// Without it the existing areas stay as they are.
     pub fn media_areas(mut self, areas: impl IntoIterator<Item = StoryArea>) -> Self {
         self.areas = Some(areas.into_iter().collect());
         self
     }
 
-    /// Replaces the caption. An empty one removes it.
+    /// Replaces the caption. An empty one removes it; without it the caption stays as it is.
+    /// Telegram's app config caps a story caption at 200 characters, or 2048 with Premium.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = Some(caption.into());
         self

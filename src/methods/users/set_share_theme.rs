@@ -30,19 +30,22 @@ impl Client {
 
 impl SetShareTheme<'_> {
     /// Uses the backdrop with this id, taken from [`get_share_theme_backdrops`](Client::get_share_theme_backdrops).
+    /// Without it the backdrop is left unset.
     pub fn backdrop_id(mut self, backdrop_id: i32) -> Self {
         self.backdrop_id = Some(backdrop_id);
         self
     }
 
-    /// Shows these emojis on the share card. An empty list leaves the emojis unset.
+    /// Shows these emojis on the share card.
+    /// Unset unless called, and an empty list leaves them unset too.
     pub fn emojis(mut self, emojis: impl IntoIterator<Item = ReactionType>) -> Self {
         let emojis: Vec<_> = emojis.into_iter().collect();
         self.emojis = if emojis.is_empty() { None } else { Some(emojis) };
         self
     }
 
-    /// Takes the theme from a unique gift. It can't be mixed with a backdrop or emojis.
+    /// Takes the theme from a unique gift.
+    /// Unset unless called, and it can't be mixed with a backdrop or emojis.
     pub fn gift(mut self, owned_gift_id: impl Into<String>) -> Self {
         self.gift = Some(owned_gift_id.into());
         self

@@ -44,13 +44,15 @@ impl Client {
 }
 
 impl SetBusinessAwayMessage<'_> {
-    /// Limits when the away message is active. Defaults to [`BusinessAwayMessageSchedule::Always`].
+    /// Limits when the away message is active.
+    /// Defaults to [`BusinessAwayMessageSchedule::Always`].
     pub fn schedule(mut self, schedule: BusinessAwayMessageSchedule) -> Self {
         self.schedule = schedule;
         self
     }
 
     /// Sends the away message only while the account is offline.
+    /// Off unless called.
     pub fn offline_only(mut self) -> Self {
         self.offline_only = true;
         self

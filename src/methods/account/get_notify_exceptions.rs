@@ -30,12 +30,14 @@ impl Client {
 
 impl GetNotifyExceptions<'_> {
     /// Also lists chats that differ from the defaults only in their notification sound.
+    /// Off unless called.
     pub fn compare_sound(mut self) -> Self {
         self.compare_sound = true;
         self
     }
 
     /// Also lists chats that differ from the defaults only in their story notification settings.
+    /// Off unless called.
     pub fn compare_stories(mut self) -> Self {
         self.compare_stories = true;
         self

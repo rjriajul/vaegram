@@ -29,18 +29,21 @@ impl Client {
 
 impl UpdateProfile<'_> {
     /// Changes your first name.
+    /// Without it the first name is left unchanged.
     pub fn first_name(mut self, first_name: impl Into<String>) -> Self {
         self.first_name = Some(first_name.into());
         self
     }
 
-    /// Changes your last name. An empty string removes it.
+    /// Changes your last name; an empty string removes it.
+    /// Without it the last name is left unchanged.
     pub fn last_name(mut self, last_name: impl Into<String>) -> Self {
         self.last_name = Some(last_name.into());
         self
     }
 
-    /// Changes your bio. An empty string removes it.
+    /// Changes your bio; an empty string removes it.
+    /// Without it the bio is left unchanged.
     pub fn bio(mut self, bio: impl Into<String>) -> Self {
         self.bio = Some(bio.into());
         self

@@ -28,7 +28,10 @@ impl Client {
 }
 
 impl CreateInvoiceLink<'_> {
-    /// Creates the link on behalf of the business account behind this connection.
+    /// Creates the link on behalf of the business account behind this connection, for payments in Telegram Stars
+    /// only.
+    ///
+    /// Without it the bot itself creates the link.
     pub fn business_connection_id(mut self, id: impl Into<String>) -> Self {
         self.business_connection_id = Some(id.into());
         self

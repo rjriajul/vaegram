@@ -51,6 +51,7 @@ pub(super) fn check_slug(slug: &str) -> Result<()> {
 
 impl CreateBusinessChatLink<'_> {
     /// Names the link in the account's list of links.
+    /// Without it the link is created without a title.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self

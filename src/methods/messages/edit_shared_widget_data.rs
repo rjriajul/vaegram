@@ -22,6 +22,7 @@ impl Client {
 }
 impl EditSharedWidgetData<'_> {
     /// Sets the public data cache time in seconds.
+    /// Left unset unless this is called.
     pub fn cache_time(mut self, cache_time: i32) -> Self {
         self.cache_time = Some(cache_time);
         self

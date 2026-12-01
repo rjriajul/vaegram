@@ -39,18 +39,21 @@ impl Client {
 
 impl RequestSimpleWebView<'_> {
     /// URL to open instead of the bot's default one.
+    /// Without it the bot's default URL is opened.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
     }
 
     /// Tells Telegram the app is opened from a `switch_webview` button.
+    /// Off unless called.
     pub fn from_switch_webview(mut self) -> Self {
         self.from_switch_webview = true;
         self
     }
 
     /// Tells Telegram the app is opened from the side menu.
+    /// Off unless called.
     pub fn from_side_menu(mut self) -> Self {
         self.from_side_menu = true;
         self

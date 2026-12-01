@@ -36,6 +36,7 @@ impl Client {
 
 impl ChangeCloudPassword<'_> {
     /// Hint shown to whoever has to enter the new password.
+    /// Without it the hint is sent empty.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self

@@ -51,6 +51,7 @@ impl Client {
 
 impl CopyMessages<'_> {
     /// Drops the captions of copied media.
+    /// Off unless called.
     pub fn remove_caption(mut self) -> Self {
         self.remove_caption = true;
         self

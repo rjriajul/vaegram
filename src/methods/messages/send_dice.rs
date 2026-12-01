@@ -30,7 +30,8 @@ impl Client {
 }
 
 impl SendDice<'_> {
-    /// Picks the animation by its emoji. Defaults to the die.
+    /// Picks the animation by its emoji, one of 🎲, 🎯, 🏀, ⚽, 🎳 or 🎰.
+    /// Defaults to the die.
     pub fn emoji(mut self, emoji: impl Into<String>) -> Self {
         self.media.emoticon = emoji.into();
         self

@@ -44,18 +44,21 @@ impl Client {
 
 impl PlaceGiftAuctionBid<'_> {
     /// Bids for this chat instead of the current account.
+    /// Without it the bid is placed for the current account.
     pub fn recipient(mut self, chat_id: impl Into<PeerRef>) -> Self {
         self.recipient = Some(chat_id.into());
         self
     }
 
     /// Adds a message that the recipient sees with the gift.
+    /// Without it the bid carries no message.
     pub fn text(mut self, text: impl Into<Text>) -> Self {
         self.text = Some(text.into());
         self
     }
 
     /// Hides the bidder's name.
+    /// Off unless called.
     pub fn private(mut self) -> Self {
         self.private = true;
         self

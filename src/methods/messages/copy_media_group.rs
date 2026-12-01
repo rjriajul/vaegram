@@ -52,6 +52,7 @@ impl Client {
 
 impl CopyMediaGroup<'_> {
     /// Replaces the caption of the album item at `position`; `""` removes it. Other items keep theirs.
+    /// Without it every item keeps its original caption.
     pub fn caption(mut self, position: usize, caption: impl Into<Text>) -> Self {
         self.captions.insert(position, caption.into());
         self

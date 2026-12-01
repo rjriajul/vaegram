@@ -58,30 +58,35 @@ impl Client {
 
 impl CopyStory<'_> {
     /// Replaces the original caption. An empty one removes it.
+    /// Without it the new story keeps the original caption.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = Some(caption.into());
         self
     }
 
     /// Chooses who can see the new story.
+    /// Without it everyone can see it.
     pub fn privacy(mut self, privacy: StoriesPrivacyRules) -> Self {
         self.privacy = privacy;
         self
     }
 
     /// Keeps the new story up for this many seconds.
+    /// Without it Telegram uses its default period.
     pub fn period(mut self, seconds: i32) -> Self {
         self.period = Some(seconds);
         self
     }
 
     /// Pins the new story to the chat's profile.
+    /// Off unless called.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
         self
     }
 
     /// Stops viewers from forwarding or saving the new story.
+    /// Off unless called.
     pub fn protect_content(mut self) -> Self {
         self.protect_content = true;
         self

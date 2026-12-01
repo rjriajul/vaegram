@@ -40,13 +40,15 @@ impl<'a> StoryPages<'a> {
         StoryPages { client, chat, archive, offset_id: 0, remaining: usize::MAX, buffer, done: false }
     }
 
-    /// Stops after this many stories in total. The default reads them all.
+    /// Stops after this many stories in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.remaining = limit;
         self
     }
 
     /// Starts below this story id, skipping it and anything newer.
+    /// Without it the listing starts at the newest story.
     pub fn offset_id(mut self, story_id: i32) -> Self {
         self.offset_id = story_id;
         self
