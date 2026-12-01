@@ -87,7 +87,7 @@ fn location(l: &bot::Location) -> base::MessageMedia {
     }))
 }
 
-fn text(text: &str, entities: Option<&[bot::MessageEntity]>, peers: &mut Peers) -> base::TextWithEntities {
+pub(crate) fn text(text: &str, entities: Option<&[bot::MessageEntity]>, peers: &mut Peers) -> base::TextWithEntities {
     let entities = entities.map(|list| convert::entities(list, peers)).unwrap_or_default();
     base::TextWithEntities::TextWithEntities(Box::new(types::TextWithEntities { text: text.into(), entities }))
 }

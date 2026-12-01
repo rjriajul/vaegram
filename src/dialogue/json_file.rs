@@ -1,15 +1,19 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::{DialogueKey, DialogueRecord, DialogueStorage};
 use crate::storage::StorageFuture;
+
+/// The records, `None` until read from the file, held by whoever reads or changes them.
+type Cache = OwnedMutexGuard<Option<HashMap<String, Entry>>>;
 
 /// The version of the file's layout. A file of another version is refused, never overwritten.
 const VERSION: u32 = 1;
@@ -27,7 +31,8 @@ const VERSION: u32 = 1;
 /// write.
 pub struct JsonFileStorage {
     path: PathBuf,
-    entries: Mutex<Option<HashMap<String, Entry>>>,
+    /// Shared with each write, which keeps it locked until the file is replaced.
+    entries: Arc<Mutex<Option<HashMap<String, Entry>>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,12 +57,17 @@ struct FileRef<'a> {
 impl JsonFileStorage {
     /// A storage in the file at `path`, made on the first change if it doesn't exist.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        JsonFileStorage { path: path.into(), entries: Mutex::new(None) }
+        JsonFileStorage { path: path.into(), entries: Arc::new(Mutex::new(None)) }
     }
 
     /// The file's path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The records, locked until the guard drops, which may be in a write that outlives its caller.
+    async fn lock(&self) -> Cache {
+        Arc::clone(&self.entries).lock_owned().await
     }
 }
 
@@ -82,32 +92,23 @@ impl<S: Serialize + DeserializeOwned + Send + 'static> DialogueStorage<S> for Js
         Box::pin(async move {
             let state = serde_json::to_value(&record.state).map_err(io::Error::other)?;
             let entry = Entry { state, expires_at_ms: record.expires_at.map(to_ms) };
-            let mut entries = self.entries.lock().await;
+            let mut entries = self.lock().await;
             let map = loaded(&self.path, &mut entries).await?;
             let now = to_ms(SystemTime::now());
             map.retain(|_, kept| kept.expires_at_ms.is_none_or(|at| at > now));
             map.insert(key.to_string(), entry);
-            let written = write(&self.path, map).await;
-            if written.is_err() {
-                // The file still holds the old records: read it again rather than trust what it doesn't hold.
-                *entries = None;
-            }
-            written
+            write(&self.path, entries).await
         })
     }
 
     fn remove<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, ()> {
         Box::pin(async move {
-            let mut entries = self.entries.lock().await;
+            let mut entries = self.lock().await;
             let map = loaded(&self.path, &mut entries).await?;
             if map.remove(&key.to_string()).is_none() {
                 return Ok(());
             }
-            let written = write(&self.path, map).await;
-            if written.is_err() {
-                *entries = None;
-            }
-            written
+            write(&self.path, entries).await
         })
     }
 }
@@ -138,12 +139,23 @@ async fn read(path: &Path) -> io::Result<HashMap<String, Entry>> {
     Ok(data.entries)
 }
 
-/// Replaces the file with `entries`, as the session files are written: a fresh owner-only temporary file under a
-/// random name, synced, then renamed over it, off the runtime's worker threads.
-async fn write(path: &Path, entries: &HashMap<String, Entry>) -> io::Result<()> {
-    let bytes = serde_json::to_vec(&FileRef { version: VERSION, entries }).map_err(io::Error::other)?;
+/// Replaces the file with the records in `entries`, as the session files are written: a fresh owner-only temporary
+/// file under a random name, synced, then renamed over it, off the runtime's worker threads. The write holds the
+/// lock until it is done, even when the caller stops waiting for it, so two writes never race to rename over the
+/// file and leave the older records in it.
+async fn write(path: &Path, mut entries: Cache) -> io::Result<()> {
     let path = path.to_owned();
-    let written = tokio::task::spawn_blocking(move || crate::storage::write_private(&path, &bytes));
+    let written = tokio::task::spawn_blocking(move || {
+        let records: &HashMap<String, Entry> = entries.get_or_insert_with(HashMap::new);
+        let written = serde_json::to_vec(&FileRef { version: VERSION, entries: records })
+            .map_err(io::Error::other)
+            .and_then(|bytes| crate::storage::write_private(&path, &bytes));
+        if written.is_err() {
+            // The file still holds the old records: read it again rather than trust what it doesn't hold.
+            *entries = None;
+        }
+        written
+    });
     written.await.map_err(io::Error::other)?
 }
 

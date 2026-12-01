@@ -86,8 +86,8 @@ pub struct Field<'a, V> {
 }
 
 impl<'a, V: Send + 'static> Field<'a, V> {
-    /// Runs `f` with each message the field can't read, then waits on: use it to ask again. In a parallel
-    /// conversation, setting it makes the field fail with
+    /// Runs `f` with each message the field can't read, then waits on: use it to ask again. The field's timeout
+    /// counts the time `f` runs. In a parallel conversation, setting it makes the field fail with
     /// [`ConversationError::OtherwiseInParallel`](super::ConversationError::OtherwiseInParallel) when awaited.
     pub fn otherwise<F, Fut, R>(mut self, f: F) -> Self
     where

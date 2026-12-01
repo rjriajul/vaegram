@@ -294,53 +294,12 @@ pub(crate) fn update(u: bot::Update, peers: &mut Peers) -> Option<base::Update> 
     None
 }
 
-/// A service message `m` reports: members added or removed, a pin, a payment, a title change, or a group's
-/// migration. `None` for a message that reports nothing, which is every other message.
+/// A service message `m` reports, as the TL action an MTProto client would get for it. `None` for a message that
+/// reports nothing, which is every other message. A service this layer has no action to fill from the Bot API's
+/// fields (a gift, a chat background) comes as a custom action holding the Bot API's name for it, so it is still a
+/// service message and never reaches a handler as an empty text.
 fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::MessageService> {
-    use base::MessageAction as A;
-    let pinned = match &m.pinned_message {
-        Some(bot::MaybeInaccessibleMessage::Message(p)) => Some(p.message_id),
-        Some(bot::MaybeInaccessibleMessage::InaccessibleMessage(p)) => Some(p.message_id),
-        Some(bot::MaybeInaccessibleMessage::Unknown(_)) | None => None,
-    };
-    let action = if let Some(members) = &m.new_chat_members {
-        for user in members {
-            peers.user(user);
-        }
-        A::MessageActionChatAddUser(Box::new(types::MessageActionChatAddUser {
-            users: members.iter().map(|user| user.id).collect(),
-        }))
-    } else if let Some(user) = &m.left_chat_member {
-        peers.user(user);
-        A::MessageActionChatDeleteUser(types::MessageActionChatDeleteUser { user_id: user.id })
-    } else if pinned.is_some() {
-        A::MessageActionPinMessage
-    } else if let Some(title) = &m.new_chat_title {
-        A::MessageActionChatEditTitle(Box::new(types::MessageActionChatEditTitle { title: title.clone() }))
-    } else if let Some(p) = &m.successful_payment {
-        A::MessageActionPaymentSentMe(Box::new(types::MessageActionPaymentSentMe {
-            recurring_init: p.is_first_recurring.unwrap_or(false),
-            recurring_used: p.is_recurring.unwrap_or(false) && !p.is_first_recurring.unwrap_or(false),
-            currency: p.currency.clone(),
-            total_amount: p.total_amount,
-            payload: p.invoice_payload.clone().into_bytes(),
-            info: p.order_info.as_ref().map(order_info),
-            shipping_option_id: p.shipping_option_id.clone(),
-            charge: base::PaymentCharge::PaymentCharge(Box::new(types::PaymentCharge {
-                id: p.telegram_payment_charge_id.clone(),
-                provider_charge_id: p.provider_payment_charge_id.clone(),
-            })),
-            subscription_until_date: p.subscription_expiration_date.map(int),
-        }))
-    } else if let Some(to) = m.migrate_to_chat_id {
-        A::MessageActionChatMigrateTo(types::MessageActionChatMigrateTo { channel_id: channel_id_of(to) })
-    } else {
-        let from = m.migrate_from_chat_id?;
-        A::MessageActionChannelMigrateFrom(Box::new(types::MessageActionChannelMigrateFrom {
-            title: m.chat.title.clone().unwrap_or_default(),
-            chat_id: from.checked_neg().unwrap_or(from),
-        }))
-    };
+    let (action, target) = service_action(m, peers)?;
     if let Some(user) = &m.from {
         peers.user(user);
     }
@@ -352,11 +311,463 @@ fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::Message
     service.out = m.from.as_ref().is_some_and(|user| user.id == peers.me);
     service.post = m.chat.r#type == "channel";
     service.from_id = message_sender(m);
-    if let Some(id) = pinned {
+    if let Some(id) = target {
         let header = types::MessageReplyHeader { reply_to_msg_id: Some(int(id)), ..Default::default() };
         service.reply_to = Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(header)));
     }
     Some(service)
+}
+
+/// The action of a service message, with the id of the message it is about (a pin's, a poll's, a checklist's, a
+/// giveaway's, a suggested post's), which MTProto puts in the reply header.
+fn service_action(m: &bot::Message, peers: &mut Peers) -> Option<(base::MessageAction, Option<i64>)> {
+    use base::MessageAction as A;
+    let only = |action: A| Some((action, None));
+    let date = int(m.date);
+    if let Some(members) = &m.new_chat_members {
+        for user in members {
+            peers.user(user);
+        }
+        let users = members.iter().map(|user| user.id).collect();
+        return only(A::MessageActionChatAddUser(Box::new(types::MessageActionChatAddUser { users })));
+    }
+    if let Some(user) = &m.left_chat_member {
+        peers.user(user);
+        return only(A::MessageActionChatDeleteUser(types::MessageActionChatDeleteUser { user_id: user.id }));
+    }
+    if let Some(id) = m.pinned_message.as_ref().and_then(message_id) {
+        return Some((A::MessageActionPinMessage, Some(id)));
+    }
+    if let Some(title) = &m.new_chat_title {
+        return only(A::MessageActionChatEditTitle(Box::new(types::MessageActionChatEditTitle {
+            title: title.clone(),
+        })));
+    }
+    if let Some(p) = &m.successful_payment {
+        return only(A::MessageActionPaymentSentMe(Box::new(types::MessageActionPaymentSentMe {
+            recurring_init: p.is_first_recurring.unwrap_or(false),
+            recurring_used: p.is_recurring.unwrap_or(false) && !p.is_first_recurring.unwrap_or(false),
+            currency: p.currency.clone(),
+            total_amount: p.total_amount,
+            payload: p.invoice_payload.clone().into_bytes(),
+            info: p.order_info.as_ref().map(order_info),
+            shipping_option_id: p.shipping_option_id.clone(),
+            charge: payment_charge(&p.telegram_payment_charge_id, p.provider_payment_charge_id.clone()),
+            subscription_until_date: p.subscription_expiration_date.map(int),
+        })));
+    }
+    if let Some(to) = m.migrate_to_chat_id {
+        return only(A::MessageActionChatMigrateTo(types::MessageActionChatMigrateTo {
+            channel_id: channel_id_of(to),
+        }));
+    }
+    if let Some(from) = m.migrate_from_chat_id {
+        return only(A::MessageActionChannelMigrateFrom(Box::new(types::MessageActionChannelMigrateFrom {
+            title: m.chat.title.clone().unwrap_or_default(),
+            chat_id: from.checked_neg().unwrap_or(from),
+        })));
+    }
+    if let Some(sizes) = &m.new_chat_photo {
+        let photo = photo_object(sizes, date).unwrap_or(base::Photo::PhotoEmpty(types::PhotoEmpty { id: 0 }));
+        return only(A::MessageActionChatEditPhoto(Box::new(types::MessageActionChatEditPhoto { photo })));
+    }
+    if m.delete_chat_photo == Some(true) {
+        return only(A::MessageActionChatDeletePhoto);
+    }
+    let title = || m.chat.title.clone().unwrap_or_default();
+    if m.group_chat_created == Some(true) {
+        return only(A::MessageActionChatCreate(Box::new(types::MessageActionChatCreate {
+            title: title(),
+            users: Vec::new(),
+        })));
+    }
+    // The chat's type tells a supergroup's creation from a channel's, as over MTProto.
+    if m.supergroup_chat_created == Some(true) || m.channel_chat_created == Some(true) {
+        return only(A::MessageActionChannelCreate(Box::new(types::MessageActionChannelCreate { title: title() })));
+    }
+    if let Some(t) = &m.message_auto_delete_timer_changed {
+        let period = int(t.message_auto_delete_time);
+        let ttl = types::MessageActionSetMessagesTTL { period, auto_setting_from: None };
+        return only(A::MessageActionSetMessagesTTL(Box::new(ttl)));
+    }
+    if let Some(v) = &m.video_chat_scheduled {
+        let scheduled = types::MessageActionGroupCallScheduled { call: no_call(), schedule_date: int(v.start_date) };
+        return only(A::MessageActionGroupCallScheduled(Box::new(scheduled)));
+    }
+    if m.video_chat_started.is_some() {
+        return only(A::MessageActionGroupCall(Box::new(types::MessageActionGroupCall {
+            call: no_call(),
+            duration: None,
+        })));
+    }
+    if let Some(v) = &m.video_chat_ended {
+        return only(A::MessageActionGroupCall(Box::new(types::MessageActionGroupCall {
+            call: no_call(),
+            duration: Some(int(v.duration)),
+        })));
+    }
+    if let Some(v) = &m.video_chat_participants_invited {
+        for user in &v.users {
+            peers.user(user);
+        }
+        let users = v.users.iter().map(|user| user.id).collect();
+        let invited = types::MessageActionInviteToGroupCall { call: no_call(), users };
+        return only(A::MessageActionInviteToGroupCall(Box::new(invited)));
+    }
+    if let Some(w) = &m.write_access_allowed {
+        if let Some(inviter) = &w.inviter {
+            peers.user(inviter);
+            return only(A::MessageActionBotInvite(types::MessageActionBotInvite { inviter_id: inviter.id }));
+        }
+        return only(A::MessageActionBotAllowed(Box::new(types::MessageActionBotAllowed {
+            attach_menu: w.from_attachment_menu.unwrap_or(false),
+            from_request: w.from_request.unwrap_or(false),
+            domain: None,
+            app: w.web_app_name.as_deref().map(bot_app),
+        })));
+    }
+    if let Some(domain) = &m.connected_website {
+        return only(A::MessageActionBotAllowed(Box::new(types::MessageActionBotAllowed {
+            attach_menu: false,
+            from_request: false,
+            domain: Some(domain.clone()),
+            app: None,
+        })));
+    }
+    if let Some(shared) = &m.users_shared {
+        let peers = shared.users.iter().map(|u| requested_user(u, date)).collect();
+        let sent = types::MessageActionRequestedPeerSentMe { button_id: int(shared.request_id), peers };
+        return only(A::MessageActionRequestedPeerSentMe(Box::new(sent)));
+    }
+    if let Some(shared) = &m.chat_shared {
+        let peers = vec![requested_chat(shared, date)];
+        let sent = types::MessageActionRequestedPeerSentMe { button_id: int(shared.request_id), peers };
+        return only(A::MessageActionRequestedPeerSentMe(Box::new(sent)));
+    }
+    if let Some(p) = &m.proximity_alert_triggered {
+        peers.user(&p.traveler);
+        peers.user(&p.watcher);
+        return only(A::MessageActionGeoProximityReached(Box::new(types::MessageActionGeoProximityReached {
+            from_id: get_peer(p.traveler.id),
+            to_id: get_peer(p.watcher.id),
+            distance: int(p.distance),
+        })));
+    }
+    if let Some(b) = &m.boost_added {
+        return only(A::MessageActionBoostApply(types::MessageActionBoostApply { boosts: int(b.boost_count) }));
+    }
+    if let Some(p) = &m.refunded_payment {
+        return only(A::MessageActionPaymentRefunded(Box::new(types::MessageActionPaymentRefunded {
+            peer: get_peer(m.chat.id),
+            currency: p.currency.clone(),
+            total_amount: p.total_amount,
+            payload: Some(p.invoice_payload.clone().into_bytes()),
+            charge: payment_charge(
+                &p.telegram_payment_charge_id,
+                p.provider_payment_charge_id.clone().unwrap_or_default(),
+            ),
+        })));
+    }
+    if let Some(d) = &m.web_app_data {
+        return only(A::MessageActionWebViewDataSentMe(Box::new(types::MessageActionWebViewDataSentMe {
+            text: d.button_text.clone(),
+            data: d.data.clone(),
+        })));
+    }
+    if let Some(left) = &m.chat_owner_left {
+        let Some(owner) = &left.new_owner else { return only(custom("chat_owner_left")) };
+        peers.user(owner);
+        return only(A::MessageActionNewCreatorPending(types::MessageActionNewCreatorPending {
+            new_creator_id: owner.id,
+        }));
+    }
+    if let Some(changed) = &m.chat_owner_changed {
+        peers.user(&changed.new_owner);
+        let new_creator_id = changed.new_owner.id;
+        return only(A::MessageActionChangeCreator(types::MessageActionChangeCreator { new_creator_id }));
+    }
+    if let Some(done) = &m.checklist_tasks_done {
+        let ids = |list: &Option<Vec<i64>>| -> Vec<i32> { list.iter().flatten().map(|&id| int(id)).collect() };
+        let action = types::MessageActionTodoCompletions {
+            completed: ids(&done.marked_as_done_task_ids),
+            incompleted: ids(&done.marked_as_not_done_task_ids),
+        };
+        let target = done.checklist_message.as_ref().map(|c| c.message_id);
+        return Some((A::MessageActionTodoCompletions(Box::new(action)), target));
+    }
+    if let Some(added) = &m.checklist_tasks_added {
+        let list = added
+            .tasks
+            .iter()
+            .map(|task| {
+                let title = content::text(&task.text, task.text_entities.as_deref(), peers);
+                base::TodoItem::TodoItem(Box::new(types::TodoItem { id: int(task.id), title }))
+            })
+            .collect();
+        let target = added.checklist_message.as_ref().map(|c| c.message_id);
+        return Some((A::MessageActionTodoAppendTasks(Box::new(types::MessageActionTodoAppendTasks { list })), target));
+    }
+    if let Some(c) = &m.community_chat_added {
+        let community_id = Some(channel_id_of(c.community.id));
+        return only(A::MessageActionChangeCommunity(Box::new(types::MessageActionChangeCommunity { community_id })));
+    }
+    if m.community_chat_removed.is_some() {
+        let removed = types::MessageActionChangeCommunity { community_id: None };
+        return only(A::MessageActionChangeCommunity(Box::new(removed)));
+    }
+    if let Some(c) = &m.community_chat_joined {
+        let community_id = channel_id_of(c.community.id);
+        return only(A::MessageActionChatJoinedViaCommunity(types::MessageActionChatJoinedViaCommunity {
+            community_id,
+        }));
+    }
+    if let Some(p) = &m.direct_message_price_changed {
+        return only(A::MessageActionPaidMessagesPrice(Box::new(types::MessageActionPaidMessagesPrice {
+            broadcast_messages_allowed: p.are_direct_messages_enabled,
+            stars: p.direct_message_star_count.unwrap_or(0),
+        })));
+    }
+    if let Some(p) = &m.paid_message_price_changed {
+        return only(A::MessageActionPaidMessagesPrice(Box::new(types::MessageActionPaidMessagesPrice {
+            broadcast_messages_allowed: false,
+            stars: p.paid_message_star_count,
+        })));
+    }
+    if m.paid_messages_waived.is_some() {
+        return only(A::MessageActionNoPaidMessagesTokenUsed);
+    }
+    if let Some(t) = &m.forum_topic_created {
+        return only(A::MessageActionTopicCreate(Box::new(types::MessageActionTopicCreate {
+            title_missing: t.is_name_implicit.unwrap_or(false),
+            title: t.name.clone(),
+            icon_color: int(t.icon_color),
+            icon_emoji_id: t.icon_custom_emoji_id.as_deref().and_then(|id| id.parse().ok()),
+        })));
+    }
+    if let Some(t) = &m.forum_topic_edited {
+        // An empty emoji id is an icon taken away, which MTProto says with 0.
+        let icon_emoji_id =
+            t.icon_custom_emoji_id.as_deref().and_then(|id| if id.is_empty() { Some(0) } else { id.parse().ok() });
+        return only(topic_edit(t.name.clone(), icon_emoji_id, None, None));
+    }
+    if m.forum_topic_closed.is_some() {
+        return only(topic_edit(None, None, Some(true), None));
+    }
+    if m.forum_topic_reopened.is_some() {
+        return only(topic_edit(None, None, Some(false), None));
+    }
+    if m.general_forum_topic_hidden.is_some() {
+        return only(topic_edit(None, None, None, Some(true)));
+    }
+    if m.general_forum_topic_unhidden.is_some() {
+        return only(topic_edit(None, None, None, Some(false)));
+    }
+    if let Some(g) = &m.giveaway_created {
+        let launch = types::MessageActionGiveawayLaunch { stars: g.prize_star_count };
+        return only(A::MessageActionGiveawayLaunch(Box::new(launch)));
+    }
+    if let Some(g) = &m.giveaway_completed {
+        let results = types::MessageActionGiveawayResults {
+            stars: g.is_star_giveaway.unwrap_or(false),
+            winners_count: int(g.winner_count),
+            unclaimed_count: int(g.unclaimed_prize_count.unwrap_or(0)),
+        };
+        let target = g.giveaway_message.as_ref().map(|g| g.message_id);
+        return Some((A::MessageActionGiveawayResults(Box::new(results)), target));
+    }
+    if let Some(b) = &m.managed_bot_created {
+        peers.user(&b.bot);
+        return only(A::MessageActionManagedBotCreated(types::MessageActionManagedBotCreated { bot_id: b.bot.id }));
+    }
+    if let Some(o) = &m.poll_option_added {
+        let answer = poll_answer_of(&o.option_persistent_id, &o.option_text, o.option_text_entities.as_deref(), peers);
+        let target = o.poll_message.as_ref().and_then(message_id);
+        let added = types::MessageActionPollAppendAnswer { answer };
+        return Some((A::MessageActionPollAppendAnswer(Box::new(added)), target));
+    }
+    if let Some(o) = &m.poll_option_deleted {
+        let answer = poll_answer_of(&o.option_persistent_id, &o.option_text, o.option_text_entities.as_deref(), peers);
+        let target = o.poll_message.as_ref().and_then(message_id);
+        let deleted = types::MessageActionPollDeleteAnswer { answer };
+        return Some((A::MessageActionPollDeleteAnswer(Box::new(deleted)), target));
+    }
+    if let Some(s) = &m.suggested_post_approved {
+        let target = s.suggested_post_message.as_ref().map(|p| p.message_id);
+        let approval = types::MessageActionSuggestedPostApproval {
+            rejected: false,
+            balance_too_low: false,
+            reject_comment: None,
+            schedule_date: Some(int(s.send_date)),
+            price: s.price.as_ref().map(post_price),
+        };
+        return Some((A::MessageActionSuggestedPostApproval(Box::new(approval)), target));
+    }
+    if let Some(s) = &m.suggested_post_approval_failed {
+        let target = s.suggested_post_message.as_ref().map(|p| p.message_id);
+        let approval = types::MessageActionSuggestedPostApproval {
+            rejected: false,
+            balance_too_low: true,
+            reject_comment: None,
+            schedule_date: None,
+            price: Some(post_price(&s.price)),
+        };
+        return Some((A::MessageActionSuggestedPostApproval(Box::new(approval)), target));
+    }
+    if let Some(s) = &m.suggested_post_declined {
+        let target = s.suggested_post_message.as_ref().map(|p| p.message_id);
+        let approval = types::MessageActionSuggestedPostApproval {
+            rejected: true,
+            balance_too_low: false,
+            reject_comment: s.comment.clone(),
+            schedule_date: None,
+            price: None,
+        };
+        return Some((A::MessageActionSuggestedPostApproval(Box::new(approval)), target));
+    }
+    if let Some(s) = &m.suggested_post_paid {
+        let target = s.suggested_post_message.as_ref().map(|p| p.message_id);
+        let price = match &s.star_amount {
+            Some(stars) => base::StarsAmount::StarsAmount(Box::new(types::StarsAmount {
+                amount: stars.amount,
+                nanos: stars.nanostar_amount.map_or(0, int),
+            })),
+            None => base::StarsAmount::StarsTonAmount(types::StarsTonAmount { amount: s.amount.unwrap_or(0) }),
+        };
+        let paid = types::MessageActionSuggestedPostSuccess { price };
+        return Some((A::MessageActionSuggestedPostSuccess(Box::new(paid)), target));
+    }
+    if let Some(s) = &m.suggested_post_refunded {
+        let target = s.suggested_post_message.as_ref().map(|p| p.message_id);
+        let refund = types::MessageActionSuggestedPostRefund { payer_initiated: s.reason == "payment_refunded" };
+        return Some((A::MessageActionSuggestedPostRefund(refund), target));
+    }
+    if let Some(t) = &m.ton_wallet_transfer {
+        // The amount comes as a decimal string; one that isn't a number can't fill the TL's.
+        let Ok(amount) = t.amount.parse() else { return only(custom("ton_wallet_transfer")) };
+        return only(A::MessageActionGramTransfer(Box::new(types::MessageActionGramTransfer {
+            comment_encrypted: false,
+            amount,
+            peer_address: t.peer_address.clone(),
+            transaction_id: t.transaction_id.clone(),
+            comment: t.comment.clone(),
+            onramp_provider_name: None,
+        })));
+    }
+    if m.passport_data.is_some() {
+        // The friendly service carries none of the data, which stays encrypted for the bot to read from the JSON.
+        let credentials = types::SecureCredentialsEncrypted { data: Vec::new(), hash: Vec::new(), secret: Vec::new() };
+        return only(A::MessageActionSecureValuesSentMe(Box::new(types::MessageActionSecureValuesSentMe {
+            values: Vec::new(),
+            credentials: base::SecureCredentialsEncrypted::SecureCredentialsEncrypted(Box::new(credentials)),
+        })));
+    }
+    let unmapped = [
+        (m.gift.is_some(), "gift"),
+        (m.unique_gift.is_some(), "unique_gift"),
+        (m.gift_upgrade_sent.is_some(), "gift_upgrade_sent"),
+        (m.chat_background_set.is_some(), "chat_background_set"),
+    ];
+    let (_, name) = unmapped.into_iter().find(|&(present, _)| present)?;
+    only(custom(name))
+}
+
+/// The id of a message the Bot API may know only by its id.
+fn message_id(m: &bot::MaybeInaccessibleMessage) -> Option<i64> {
+    match m {
+        bot::MaybeInaccessibleMessage::Message(p) => Some(p.message_id),
+        bot::MaybeInaccessibleMessage::InaccessibleMessage(p) => Some(p.message_id),
+        bot::MaybeInaccessibleMessage::Unknown(_) => None,
+    }
+}
+
+/// A service this layer has no TL action for, named as the Bot API names its field.
+fn custom(name: &str) -> base::MessageAction {
+    base::MessageAction::MessageActionCustomAction(Box::new(types::MessageActionCustomAction { message: name.into() }))
+}
+
+fn payment_charge(id: &str, provider_charge_id: String) -> base::PaymentCharge {
+    base::PaymentCharge::PaymentCharge(Box::new(types::PaymentCharge { id: id.into(), provider_charge_id }))
+}
+
+/// The Bot API names no video chat in its service messages; what reads them uses only the dates and users.
+fn no_call() -> base::InputGroupCall {
+    base::InputGroupCall::InputGroupCall(Box::new(types::InputGroupCall { id: 0, access_hash: 0 }))
+}
+
+/// The Web App a user allowed the bot from, known by its short name alone.
+fn bot_app(short_name: &str) -> base::BotApp {
+    base::BotApp::BotApp(Box::new(types::BotApp {
+        id: 0,
+        access_hash: 0,
+        short_name: short_name.into(),
+        title: String::new(),
+        description: String::new(),
+        photo: base::Photo::PhotoEmpty(types::PhotoEmpty { id: 0 }),
+        document: None,
+        hash: 0,
+    }))
+}
+
+fn requested_user(u: &bot::SharedUser, date: i32) -> base::RequestedPeer {
+    // `first_name` and `last_name` share a flag, so both are set or neither.
+    let named = u.first_name.is_some() || u.last_name.is_some();
+    base::RequestedPeer::RequestedPeerUser(Box::new(types::RequestedPeerUser {
+        user_id: u.user_id,
+        first_name: named.then(|| u.first_name.clone().unwrap_or_default()),
+        last_name: named.then(|| u.last_name.clone().unwrap_or_default()),
+        username: u.username.clone(),
+        photo: u.photo.as_deref().and_then(|sizes| photo_object(sizes, date)),
+    }))
+}
+
+fn requested_chat(c: &bot::ChatShared, date: i32) -> base::RequestedPeer {
+    let photo = c.photo.as_deref().and_then(|sizes| photo_object(sizes, date));
+    if c.chat_id <= -CHANNEL_OFFSET {
+        let channel = types::RequestedPeerChannel {
+            channel_id: channel_id_of(c.chat_id),
+            title: c.title.clone(),
+            username: c.username.clone(),
+            photo,
+        };
+        return base::RequestedPeer::RequestedPeerChannel(Box::new(channel));
+    }
+    let chat = types::RequestedPeerChat { chat_id: c.chat_id.wrapping_neg(), title: c.title.clone(), photo };
+    base::RequestedPeer::RequestedPeerChat(Box::new(chat))
+}
+
+fn topic_edit(
+    title: Option<String>,
+    icon_emoji_id: Option<i64>,
+    closed: Option<bool>,
+    hidden: Option<bool>,
+) -> base::MessageAction {
+    let edit = types::MessageActionTopicEdit { title, icon_emoji_id, closed, hidden };
+    base::MessageAction::MessageActionTopicEdit(Box::new(edit))
+}
+
+/// A poll option as a TL answer, its data the option's persistent id.
+fn poll_answer_of(
+    id: &str,
+    text: &str,
+    entities: Option<&[bot::MessageEntity]>,
+    peers: &mut Peers,
+) -> base::PollAnswer {
+    let answer = types::PollAnswer {
+        text: content::text(text, entities, peers),
+        option: id.into(),
+        media: None,
+        added_by: None,
+        date: None,
+    };
+    base::PollAnswer::PollAnswer(Box::new(answer))
+}
+
+/// A suggested post's price: Telegram Stars, or nanotons for `TON`.
+fn post_price(price: &bot::SuggestedPostPrice) -> base::StarsAmount {
+    if price.currency == "TON" {
+        return base::StarsAmount::StarsTonAmount(types::StarsTonAmount { amount: price.amount });
+    }
+    base::StarsAmount::StarsAmount(Box::new(types::StarsAmount { amount: price.amount, nanos: 0 }))
 }
 
 /// The peer a message came from: none for a channel post, the chat for a message sent on its behalf, else the user.
@@ -1276,28 +1687,29 @@ fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageRepl
         return Some(base::MessageReplyHeader::MessageReplyStoryHeader(Box::new(header)));
     }
     let replied = m.reply_to_message.as_ref().map(|r| int(r.message_id));
-    let topic = m.message_thread_id.map(int).filter(|_| m.is_topic_message.unwrap_or(false));
+    // A comment thread or any reply thread of a supergroup has its id too, without being a forum topic.
+    let thread = m.message_thread_id.map(int);
     let external = m.external_reply.as_deref();
-    if replied.is_none() && topic.is_none() && external.is_none() {
+    if replied.is_none() && thread.is_none() && external.is_none() {
         return None;
     }
     if let Some(from) = m.reply_to_message.as_ref().and_then(|r| r.from.as_ref()) {
         peers.user(from);
     }
-    // In a topic, a message that replies to nothing replies to the topic's first message, as in MTProto.
-    let reply_to_msg_id = replied.or_else(|| external.and_then(|e| e.message_id).map(int)).or(topic);
+    // In a thread, a message that replies to nothing replies to the thread's first message, as in MTProto.
+    let reply_to_msg_id = replied.or_else(|| external.and_then(|e| e.message_id).map(int)).or(thread);
     let reply_to_peer_id = external.and_then(|e| e.chat.as_ref()).map(|chat| {
         peers.chat(chat);
         get_peer(chat.id)
     });
     let quote = m.quote.as_ref();
     let header = types::MessageReplyHeader {
-        forum_topic: topic.is_some(),
+        forum_topic: thread.is_some() && m.is_topic_message.unwrap_or(false),
         quote: quote.is_some_and(|q| q.is_manual.unwrap_or(false)),
         reply_to_msg_id,
         reply_to_peer_id,
         reply_from: external.map(|e| fwd_header(&e.origin, peers)),
-        reply_to_top_id: topic.filter(|&top| reply_to_msg_id != Some(top)),
+        reply_to_top_id: thread.filter(|&top| reply_to_msg_id != Some(top)),
         quote_text: quote.map(|q| q.text.clone()),
         quote_entities: quote.and_then(|q| q.entities.as_ref()).map(|list| entities(list, peers)),
         quote_offset: quote.map(|q| int(q.position)),
@@ -1526,12 +1938,16 @@ fn document(file: File<'_>, date: i32, spoiler: bool) -> Option<base::MessageMed
 }
 
 fn photo(sizes: &[bot::PhotoSize], date: i32, spoiler: bool) -> Option<base::MessageMedia> {
+    let media = types::MessageMediaPhoto { photo: Some(photo_object(sizes, date)?), spoiler, ..Default::default() };
+    Some(base::MessageMedia::MessageMediaPhoto(Box::new(media)))
+}
+
+/// The TL photo of these sizes; `None` for none, or for a file id that doesn't decode.
+fn photo_object(sizes: &[bot::PhotoSize], date: i32) -> Option<base::Photo> {
     let id = FileId::decode(&sizes.last()?.file_id).ok()?;
     let sizes = sizes.iter().filter_map(photo_size).collect();
     let photo = types::Photo::new(id.media_id, id.access_hash, id.file_reference, date, sizes, id.dc_id);
-    let media =
-        types::MessageMediaPhoto { photo: Some(base::Photo::Photo(Box::new(photo))), spoiler, ..Default::default() };
-    Some(base::MessageMedia::MessageMediaPhoto(Box::new(media)))
+    Some(base::Photo::Photo(Box::new(photo)))
 }
 
 /// One size, named by the letter its file id carries, or by its width when the id has none.

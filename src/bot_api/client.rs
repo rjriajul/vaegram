@@ -1,17 +1,24 @@
+use std::convert::Infallible;
 use std::fmt;
+use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use http_body::{Frame, SizeHint};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
+use tokio::sync::Notify;
 
 use super::Request;
 use super::input_file::{self, Attachment};
 use crate::errors::{Error, Result, RpcError};
 
 const DEFAULT_URL: &str = "https://api.telegram.org";
-// Long enough for a getUpdates long poll of up to 50 seconds plus the answer.
+// How long a request may take, beyond the wait a `getUpdates` long poll asks Telegram for.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(75);
 // The most a connection may take to open, whatever the request timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,7 +80,8 @@ impl BotApi {
     /// others as JSON. Telegram's errors come back as [`Error::Rpc`]; a `retry_after` becomes `420 FLOOD_WAIT_<n>`,
     /// so [`Error::flood_wait`] works as for MTProto, and a `migrate_to_chat_id` becomes
     /// [`Error::ChatMigrated`]. A JSON request may take the builder's [`timeout`](BotApiBuilder::timeout) in all; an
-    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes.
+    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes, but each piece of it
+    /// may take the timeout at most to go, and so may the answer after the last.
     pub async fn invoke<R: Request>(&self, request: &R) -> Result<R::Response> {
         let (json, uploads) = input_file::collect(request).map_err(invalid)?;
         self.call_with_files(R::NAME, json, uploads).await
@@ -82,10 +90,20 @@ impl BotApi {
     /// Sends `method` with a JSON body built by hand and returns its `result` as it came, for the bridge, which
     /// reads only the fields it needs.
     pub(crate) async fn call(&self, method: &str, body: &Value) -> Result<Value> {
+        self.call_within(method, body, self.0.timeout).await
+    }
+
+    /// [`call`](Self::call) for a request Telegram holds open up to `hold` before it answers, as a `getUpdates`
+    /// long poll: it may take that much longer than the builder's timeout.
+    pub(crate) async fn call_holding(&self, method: &str, body: &Value, hold: Duration) -> Result<Value> {
+        self.call_within(method, body, self.0.timeout.saturating_add(hold)).await
+    }
+
+    async fn call_within(&self, method: &str, body: &Value, timeout: Duration) -> Result<Value> {
         let url = format!("{}/{method}", self.0.base);
         let body = serde_json::to_vec(body).map_err(invalid)?;
         let request = self.0.http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
-        read(request.timeout(self.0.timeout)).await
+        read(request.timeout(timeout)).await
     }
 
     /// [`call`](Self::call) with files: with any upload the body goes as `multipart/form-data`, every upload as a
@@ -101,12 +119,20 @@ impl BotApi {
             return serde_json::from_value(value).map_err(invalid);
         }
         let url = format!("{}/{method}", self.0.base);
-        read(self.0.http.post(url).multipart(form(body, uploads))).await
+        let progress = Arc::new(Notify::new());
+        let request = self.0.http.post(url).multipart(form(body, uploads, &progress));
+        watched(read(request), &progress, self.0.timeout).await
     }
 
     /// Starts downloading the file `getFile` named by `file_path`; its bytes are read as they arrive. No byte may
-    /// take longer than the builder's timeout to come, the answer's head included, but the whole file may.
+    /// take longer than the builder's timeout to come, the answer's head included, but the whole file may. A path
+    /// from the root, which a local Bot API server in `--local` mode returns, is the file on that server's disk: it
+    /// is read from there, so the client must run where it can see that disk.
     pub(crate) async fn fetch(&self, file_path: &str) -> Result<FileBody> {
+        if Path::new(file_path).has_root() {
+            let file = tokio::fs::File::open(file_path).await.map_err(Error::Io)?;
+            return Ok(FileBody { source: Source::Disk(file), timeout: self.0.timeout });
+        }
         let request = self.0.http.get(self.file_url(file_path)).send();
         let response = tokio::time::timeout(self.0.timeout, request).await.map_err(|_| Error::Timeout)?;
         let response = response.map_err(network)?;
@@ -114,25 +140,30 @@ impl BotApi {
         if !status.is_success() {
             return Err(Error::Io(std::io::Error::other(format!("the Bot API file server answered {status}"))));
         }
-        Ok(FileBody { response, timeout: self.0.timeout })
+        Ok(FileBody { source: Source::Http(response), timeout: self.0.timeout })
     }
 
     /// The URL to download a file from, given the `file_path` that `getFile` returned. It holds the bot's token, so
-    /// it must not be shown to anyone.
+    /// it must not be shown to anyone. A local Bot API server in `--local` mode serves no files: its `file_path` is
+    /// the file's path on its disk, to read from there, and this URL leads nowhere.
     pub fn file_url(&self, file_path: &str) -> String {
         format!("{}/{file_path}", self.0.files)
     }
 }
 
 impl BotApiBuilder {
-    /// The Bot API server, `https://api.telegram.org` unless set; a local Bot API server's URL goes here.
+    /// The Bot API server, `https://api.telegram.org` unless set; a local Bot API server's URL goes here. A server
+    /// in `--local` mode hands files over as paths on its disk, which downloads read, so the client must see that
+    /// disk.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = url.into();
         self
     }
 
-    /// How long one JSON request may take, 75 seconds unless set; it must be longer than any `getUpdates` timeout.
-    /// A file download may take as long as it needs, but waits this long at most for each piece of it.
+    /// How long one JSON request may take, 75 seconds unless set. The client's own `getUpdates` long poll may take
+    /// this long beyond the 50 seconds it asks Telegram to wait; a `getUpdates` sent through
+    /// [`invoke`](BotApi::invoke) has no such allowance, so its `timeout` must be shorter than this. A file download
+    /// may take as long as it needs, but waits this long at most for each piece of it.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -157,17 +188,32 @@ impl BotApiBuilder {
     }
 }
 
-/// A file being downloaded from the Bot API's file server.
+/// A file being downloaded from the Bot API's file server, or read from the disk of a local one.
 pub(crate) struct FileBody {
-    response: reqwest::Response,
+    source: Source,
     // The longest wait for the next piece.
     timeout: Duration,
 }
 
+enum Source {
+    Http(reqwest::Response),
+    Disk(tokio::fs::File),
+}
+
+/// The most read from disk at a time.
+const DISK_PIECE: usize = 64 * 1024;
+
 impl FileBody {
     /// Appends the next piece of the file to `buf`; `false`, with nothing appended, once the file has ended.
     pub(crate) async fn read_into(&mut self, buf: &mut Vec<u8>) -> Result<bool> {
-        let piece = tokio::time::timeout(self.timeout, self.response.chunk()).await.map_err(|_| Error::Timeout)?;
+        let response = match &mut self.source {
+            Source::Http(response) => response,
+            Source::Disk(file) => {
+                buf.reserve(DISK_PIECE);
+                return Ok(file.read_buf(buf).await.map_err(Error::Io)? > 0);
+            }
+        };
+        let piece = tokio::time::timeout(self.timeout, response.chunk()).await.map_err(|_| Error::Timeout)?;
         match piece.map_err(network)? {
             Some(piece) => {
                 buf.extend_from_slice(&piece);
@@ -178,12 +224,69 @@ impl FileBody {
     }
 }
 
-/// The multipart body: an upload's bytes are moved into its part, not copied.
-fn form(json: Value, uploads: Vec<Attachment>) -> Form {
+/// The multipart body: an upload's bytes are moved into its part, not copied, and each piece of them reqwest takes
+/// to send marks `progress`.
+fn form(json: Value, uploads: Vec<Attachment>, progress: &Arc<Notify>) -> Form {
     form_fields(json, uploads).into_iter().fold(Form::new(), |form, field| match field {
         Field::Text(key, text) => form.text(key, text),
-        Field::File(key, name, data) => form.part(key, Part::bytes(data).file_name(name)),
+        Field::File(key, name, data) => {
+            let length = data.len() as u64;
+            let upload = Upload { data: data.into(), progress: progress.clone() };
+            form.part(key, Part::stream_with_length(reqwest::Body::wrap(upload), length).file_name(name))
+        }
     })
+}
+
+/// reqwest's byte buffer, named through its body so no other crate is needed for it.
+type Chunk = <reqwest::Body as http_body::Body>::Data;
+
+/// The most of an upload handed to reqwest at a time: it takes the next piece once the last is on its way.
+const PIECE: usize = 64 * 1024;
+
+/// An upload's bytes as a body reqwest takes a piece at a time, so a stalled link, which takes no more, can be told
+/// from a slow one.
+struct Upload {
+    data: Chunk,
+    progress: Arc<Notify>,
+}
+
+impl http_body::Body for Upload {
+    type Data = Chunk;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Chunk>, Infallible>>> {
+        if self.data.is_empty() {
+            return Poll::Ready(None);
+        }
+        let length = self.data.len().min(PIECE);
+        let piece = self.data.split_to(length);
+        self.progress.notify_one();
+        Poll::Ready(Some(Ok(Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.data.len() as u64)
+    }
+}
+
+/// `answer`, ended with [`Error::Timeout`] once `idle` passes with no piece of an upload taken: before the first,
+/// between two, or after the last while the answer doesn't come.
+async fn watched<T>(answer: impl Future<Output = Result<T>>, progress: &Notify, idle: Duration) -> Result<T> {
+    tokio::pin!(answer);
+    loop {
+        tokio::select! {
+            result = &mut answer => return result,
+            moved = tokio::time::timeout(idle, progress.notified()) => {
+                if moved.is_err() {
+                    return Err(Error::Timeout);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -413,6 +516,84 @@ mod tests {
         let url = slow_server(vec![&b"ab"[..], &b"cd"[..]], Duration::from_millis(500)).await;
         let mut file = api(&url, Duration::from_millis(150)).fetch("f").await.unwrap();
         let error = file.read_into(&mut Vec::new()).await.unwrap_err();
+        assert!(matches!(error, Error::Timeout), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_local_server_s_file_is_read_from_its_disk() {
+        // `--local` mode answers getFile with the file's absolute path; the server has no file endpoint to ask.
+        let path = std::env::temp_dir().join(format!("vaegram-local-file-{}", std::process::id()));
+        let data: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let api = api("http://127.0.0.1:9", Duration::from_secs(1));
+        let mut file = api.fetch(path.to_str().unwrap()).await.unwrap();
+        let mut got = Vec::new();
+        while file.read_into(&mut got).await.unwrap() {}
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got, data);
+    }
+
+    /// A server that takes one request whole and hands it on, then answers `true`, or with `answer` off keeps the
+    /// connection open without a word until the client leaves.
+    async fn receiving_server(answer: bool) -> (String, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut data, mut buf) = (Vec::new(), vec![0u8; 1 << 16]);
+            loop {
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length:"));
+                    if length.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| data.len() >= end + 4 + n) {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(data);
+            if answer {
+                let body = br#"{"ok":true,"result":true}"#;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            } else {
+                while matches!(stream.read(&mut buf).await, Ok(n) if n > 0) {}
+            }
+        });
+        (url, rx)
+    }
+
+    #[tokio::test]
+    async fn an_upload_goes_whole_in_many_pieces() {
+        let mut data = b"START".to_vec();
+        data.extend((0..300_000u32).map(|i| i as u8));
+        let (url, request) = receiving_server(true).await;
+        let uploads = vec![("file0".to_owned(), "a.bin".to_owned(), data.clone())];
+        let json = json!({ "chat_id": 1, "document": marker("file0") });
+        let sent: bool =
+            api(&url, Duration::from_secs(5)).call_with_files("sendDocument", json, uploads).await.unwrap();
+        assert!(sent);
+
+        let request = request.await.unwrap();
+        let start = request.windows(5).position(|w| w == b"START").expect("the upload isn't in the request");
+        assert_eq!(request.get(start..start + data.len()), Some(&data[..]));
+    }
+
+    #[tokio::test]
+    async fn an_upload_left_unanswered_times_out() {
+        let (url, _request) = receiving_server(false).await;
+        let uploads = vec![("file0".to_owned(), "a.txt".to_owned(), b"x".to_vec())];
+        let json = json!({ "chat_id": 1, "document": marker("file0") });
+        let api = api(&url, Duration::from_millis(150));
+        let sent =
+            tokio::time::timeout(Duration::from_secs(5), api.call_with_files::<bool>("sendDocument", json, uploads));
+        let error = sent.await.expect("the upload waited for ever").unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
     }
 

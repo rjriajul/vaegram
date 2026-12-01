@@ -19,8 +19,9 @@ use crate::raw::{base, types};
 use crate::session::Incoming;
 use crate::session::internals::now;
 
-/// How long one `getUpdates` waits for an update, in seconds: under the HTTP client's 75-second timeout.
-const POLL_TIMEOUT: i64 = 50;
+/// How long one `getUpdates` waits for an update. The HTTP request may take this long beyond the client's timeout,
+/// so a short timeout doesn't cut every quiet poll.
+const POLL_WAIT: Duration = Duration::from_secs(50);
 /// The longest wait after failed polls in a row.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The kinds of update the bridge turns into TL ones; `getUpdates` leaves the others out, and `setWebhook` too unless
@@ -129,13 +130,13 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
             return None;
         }
         transport.offset.fetch_max(transport.handed.load(Ordering::Acquire), Ordering::AcqRel);
-        let body = if skip {
-            json!({ "offset": -1, "limit": 1, "timeout": 0 })
+        let (body, hold) = if skip {
+            (json!({ "offset": -1, "limit": 1, "timeout": 0 }), Duration::ZERO)
         } else {
             let offset = transport.offset.load(Ordering::Acquire);
-            json!({ "offset": offset, "timeout": POLL_TIMEOUT, "allowed_updates": ALLOWED })
+            (json!({ "offset": offset, "timeout": POLL_WAIT.as_secs(), "allowed_updates": ALLOWED }), POLL_WAIT)
         };
-        let updates = match transport.api.call("getUpdates", &body).await {
+        let updates = match transport.api.call_holding("getUpdates", &body, hold).await {
             Ok(Value::Array(updates)) => updates,
             Ok(_) => {
                 backoff(&mut failures, None).await;
@@ -185,10 +186,12 @@ async fn drained(transport: &Transport) -> bool {
     transport.updates.reserve_many(transport.updates.max_capacity()).await.is_ok()
 }
 
-/// Errors no retry gets past: a token that is wrong or revoked (401, 404), or a webhook or another poller taking
-/// the updates (409).
+/// Errors no retry gets past: a token that is wrong or revoked (401, 404), or a webhook taking the updates (409
+/// naming it). The other 409, another `getUpdates` ending this one, is a failed poll: Telegram ends whichever poll is
+/// open when another comes, so two pollers that overlap, as in a rolling deploy, take turns until one stops instead
+/// of both ending for good.
 fn fatal(error: &Error) -> bool {
-    error.rpc().is_some_and(|e| matches!(e.code, 401 | 404 | 409))
+    error.rpc().is_some_and(|e| matches!(e.code, 401 | 404) || (e.code == 409 && e.name.contains("WEBHOOK")))
 }
 
 /// How long to wait after `failures` failed polls in a row: as long as Telegram asked, or 1, 2, 4… seconds up to
@@ -356,9 +359,18 @@ mod tests {
 
     #[test]
     fn only_a_refused_bot_ends_polling() {
-        for (code, ends) in [(401, true), (404, true), (409, true), (400, false), (420, false), (500, false)] {
+        for (code, ends) in [(401, true), (404, true), (400, false), (420, false), (500, false)] {
             assert_eq!(fatal(&Error::Rpc(RpcError::new(code, "X", None))), ends, "{code}");
         }
         assert!(!fatal(&Error::Timeout));
+    }
+
+    #[test]
+    fn a_webhook_ends_polling_but_another_poller_does_not() {
+        let webhook =
+            "CAN_T_USE_GETUPDATES_METHOD_WHILE_WEBHOOK_IS_ACTIVE_USE_DELETEWEBHOOK_TO_DELETE_THE_WEBHOOK_FIRST";
+        assert!(fatal(&Error::Rpc(RpcError::new(409, webhook, None))));
+        let poller = "TERMINATED_BY_OTHER_GETUPDATES_REQUEST_MAKE_SURE_THAT_ONLY_ONE_BOT_INSTANCE_IS_RUNNING";
+        assert!(!fatal(&Error::Rpc(RpcError::new(409, poller, None))));
     }
 }
