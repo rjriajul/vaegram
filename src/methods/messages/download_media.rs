@@ -1,5 +1,4 @@
 use std::future::poll_fn;
-use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -7,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 
 use crate::Client;
@@ -154,12 +152,9 @@ impl<'a> DownloadMedia<'a> {
         }
         // The file is written next to its destination, so the final rename stays on one filesystem.
         let (temp, file) = TempFile::create(path)?;
-        let sink = Sink::File(tokio::sync::Mutex::new(tokio::fs::File::from_std(file)));
+        let sink = Sink::File(Arc::new(file));
         self.download(&sink).await?;
-        if let Sink::File(file) = &sink {
-            file.lock().await.flush().await?;
-        }
-        // A file that is still open can't be renamed over on Windows.
+        // A file that is still open can't be renamed over on Windows; every write was awaited, so this closes it.
         drop(sink);
         temp.rename_to(path).await
     }
@@ -592,7 +587,9 @@ fn fresh_reference(media: base::MessageMedia, file_id: i64) -> Option<Vec<u8>> {
 
 enum Sink {
     Memory(Mutex<Vec<u8>>),
-    File(tokio::sync::Mutex<tokio::fs::File>),
+    // Shared with the blocking threads that write it: each chunk goes to its own offset, so the workers' chunks
+    // neither wait for each other nor move a cursor.
+    File(Arc<std::fs::File>),
     // Each chunk waits for the ones before it, so a slow chunk holds back at most one per worker.
     Stream { sent: watch::Sender<u64>, chunks: mpsc::Sender<Vec<u8>> },
 }
@@ -622,9 +619,12 @@ impl Sink {
                 out[start..end].copy_from_slice(&bytes);
             }
             Sink::File(file) => {
-                let mut file = file.lock().await;
-                file.seek(SeekFrom::Start(at)).await?;
-                file.write_all(&bytes).await?;
+                if !bytes.is_empty() {
+                    let file = file.clone();
+                    // The chunk moves into the write, so its bytes aren't copied again on the way to the disk.
+                    let wrote = tokio::task::spawn_blocking(move || write_whole_at(&file, &bytes, at));
+                    wrote.await.map_err(std::io::Error::other)??;
+                }
             }
             Sink::Stream { sent, chunks } => {
                 let mut turn = sent.subscribe();
@@ -641,6 +641,29 @@ impl Sink {
         }
         Ok(written)
     }
+}
+
+/// Writes all of `bytes` at byte `at` of `file`, wherever its cursor is.
+#[cfg(unix)]
+fn write_whole_at(file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
+
+#[cfg(windows)]
+fn write_whole_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        match file.seek_write(bytes, at) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -711,6 +734,20 @@ mod tests {
         }
         let Sink::Memory(out) = sink else { unreachable!() };
         assert_eq!(out.into_inner().unwrap(), b"abcdefgh");
+    }
+
+    #[tokio::test]
+    async fn writes_chunks_to_a_file_at_their_offsets_whatever_their_order() {
+        let dir = scratch("offsets");
+        let path = dir.join("out.bin");
+        let (sink, window) = (Sink::File(Arc::new(std::fs::File::create(&path).unwrap())), Window::ALL);
+        // The last chunk first and all three at once, as the workers of a download write them.
+        let chunks = [(6, &b"gh"[..]), (0, b"abc"), (3, b"def")];
+        let writes = chunks.map(|(offset, chunk)| sink.write_at(&window, offset, chunk.to_vec()));
+        assert_eq!(try_join_all(writes.into_iter()).await.unwrap(), [2, 3, 3]);
+        drop(sink);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdefgh");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
