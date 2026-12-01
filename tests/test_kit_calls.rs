@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use vaegram::enums::{ClientEvent, ParseMode};
+use vaegram::enums::{ClientEvent, MediaKind, ParseMode};
 use vaegram::raw::functions;
 use vaegram::session::AutoSleep;
 use vaegram::test::{CallKind, RecordedCall, Reply, TestBuilder, TestError};
@@ -209,7 +209,10 @@ async fn a_sent_photo_has_its_photo() {
     let (client, recorder) = Client::recording();
     let sent = soon(async { client.send_photo(42, Upload::bytes("a.jpg", b"x")).await }).await.unwrap();
     assert!(matches!(sent.media, Some(Media::Photo(_))), "{:?}", sent.media);
-    assert!(recorder.calls().iter().any(|c| matches!(c.kind, CallKind::SendMedia { chat_id: 42, .. })));
+    let calls = recorder.calls();
+    let sent_photo =
+        |c: &RecordedCall| matches!(c.kind, CallKind::SendMedia { chat_id: 42, media: Some(MediaKind::Photo), .. });
+    assert!(calls.iter().any(sent_photo), "{calls:?}");
 }
 
 #[tokio::test]
