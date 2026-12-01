@@ -294,8 +294,8 @@ pub(crate) fn update(u: bot::Update, peers: &mut Peers) -> Option<base::Update> 
     None
 }
 
-/// A service message `m` reports: members added or removed, a pin, or a group's migration. `None` for a message
-/// that reports nothing, which is every other message.
+/// A service message `m` reports: members added or removed, a pin, a payment, a title change, or a group's
+/// migration. `None` for a message that reports nothing, which is every other message.
 fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::MessageService> {
     use base::MessageAction as A;
     let pinned = match &m.pinned_message {
@@ -315,6 +315,23 @@ fn service_message(m: &bot::Message, peers: &mut Peers) -> Option<types::Message
         A::MessageActionChatDeleteUser(types::MessageActionChatDeleteUser { user_id: user.id })
     } else if pinned.is_some() {
         A::MessageActionPinMessage
+    } else if let Some(title) = &m.new_chat_title {
+        A::MessageActionChatEditTitle(Box::new(types::MessageActionChatEditTitle { title: title.clone() }))
+    } else if let Some(p) = &m.successful_payment {
+        A::MessageActionPaymentSentMe(Box::new(types::MessageActionPaymentSentMe {
+            recurring_init: p.is_first_recurring.unwrap_or(false),
+            recurring_used: p.is_recurring.unwrap_or(false) && !p.is_first_recurring.unwrap_or(false),
+            currency: p.currency.clone(),
+            total_amount: p.total_amount,
+            payload: p.invoice_payload.clone().into_bytes(),
+            info: p.order_info.as_ref().map(order_info),
+            shipping_option_id: p.shipping_option_id.clone(),
+            charge: base::PaymentCharge::PaymentCharge(Box::new(types::PaymentCharge {
+                id: p.telegram_payment_charge_id.clone(),
+                provider_charge_id: p.provider_payment_charge_id.clone(),
+            })),
+            subscription_until_date: p.subscription_expiration_date.map(int),
+        }))
     } else if let Some(to) = m.migrate_to_chat_id {
         A::MessageActionChatMigrateTo(types::MessageActionChatMigrateTo { channel_id: channel_id_of(to) })
     } else {
@@ -775,8 +792,9 @@ fn reaction(kind: &bot::ReactionType) -> Option<base::Reaction> {
     })
 }
 
-/// A member's status change, as a channel's participant update or a basic group's. `None` for a status this layer
-/// has no TL participant for.
+/// A member's status change, as a channel's participant update or a basic group's; a private chat's, which the Bot
+/// API sends only for a block or unblock, as `updateBotStopped`. `None` for a status this layer has no TL
+/// participant for.
 fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<base::Update> {
     peers.user(&c.from);
     peers.chat(&c.chat);
@@ -785,8 +803,21 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
             peers.user(user);
         }
     }
+    // A private chat has no participant list: a block or unblock is what the Bot API reports here.
+    if c.chat.id > 0 {
+        let update = types::UpdateBotStopped {
+            user_id: c.chat.id,
+            date: int(c.date),
+            stopped: matches!(c.new_chat_member, bot::ChatMember::Banned(_)),
+            qts: 0,
+        };
+        return Some(base::Update::UpdateBotStopped(Box::new(update)));
+    }
     let user_id = chat_member_user(&c.new_chat_member).or_else(|| chat_member_user(&c.old_chat_member))?.id;
-    let invite = exported_invite(c.invite_link.as_ref());
+    // TL marks a join request with the public-join-requests invite; the Bot API says it with `via_join_request`.
+    let invite = c.invite_link.as_ref().map(|link| exported_invite(Some(link))).or_else(|| {
+        c.via_join_request.unwrap_or(false).then_some(base::ExportedChatInvite::ChatInvitePublicJoinRequests)
+    });
     if c.chat.id > -CHANNEL_OFFSET {
         let update = types::UpdateChatParticipant {
             chat_id: c.chat.id.checked_neg()?,
@@ -795,7 +826,7 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
             user_id,
             prev_participant: chat_participant(&c.old_chat_member, int(c.date)),
             new_participant: chat_participant(&c.new_chat_member, int(c.date)),
-            invite: Some(invite),
+            invite,
             qts: 0,
         };
         return Some(base::Update::UpdateChatParticipant(Box::new(update)));
@@ -808,7 +839,7 @@ fn chat_member_change(c: bot::ChatMemberUpdated, peers: &mut Peers) -> Option<ba
         user_id,
         prev_participant: channel_participant(&c.old_chat_member),
         new_participant: channel_participant(&c.new_chat_member),
-        invite: Some(invite),
+        invite,
         qts: 0,
     };
     Some(base::Update::UpdateChannelParticipant(Box::new(update)))
@@ -1239,6 +1270,11 @@ pub(crate) fn inline_query(q: bot::InlineQuery, peers: &mut Peers) -> Option<bas
 }
 
 fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageReplyHeader> {
+    if let Some(story) = &m.reply_to_story {
+        peers.chat(&story.chat);
+        let header = types::MessageReplyStoryHeader { peer: get_peer(story.chat.id), story_id: int(story.id) };
+        return Some(base::MessageReplyHeader::MessageReplyStoryHeader(Box::new(header)));
+    }
     let replied = m.reply_to_message.as_ref().map(|r| int(r.message_id));
     let topic = m.message_thread_id.map(int).filter(|_| m.is_topic_message.unwrap_or(false));
     let external = m.external_reply.as_deref();
@@ -1266,6 +1302,7 @@ fn reply_header(m: &bot::Message, peers: &mut Peers) -> Option<base::MessageRepl
         quote_entities: quote.and_then(|q| q.entities.as_ref()).map(|list| entities(list, peers)),
         quote_offset: quote.map(|q| int(q.position)),
         todo_item_id: m.reply_to_checklist_task_id.map(int),
+        poll_option: m.reply_to_poll_option_id.clone().map(String::into_bytes),
         ..Default::default()
     };
     Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(header)))

@@ -8,7 +8,7 @@ use super::locks::KeyLocks;
 use super::{Dialogue, DialogueKey, DialogueStorage, Scope};
 use crate::errors::Result;
 use crate::filters::{Filter, StateFilter};
-use crate::handlers::{Next, Router, UpdateContext};
+use crate::handlers::{BoxFuture, Next, Routed, Router, Terminal, UpdateContext, chain};
 use crate::types::{CallbackOrigin, CallbackQuery, Message};
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -184,7 +184,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     /// step took it. For code that routes updates itself.
     pub async fn handle_message(&self, message: &Message) -> Result<bool> {
         match self.pick_message(message) {
-            Some((message, steps, key)) => self.run(&self.messages, steps, message, key).await,
+            Some((message, steps, key)) => self.run(&self.messages, steps, message, key, None).await,
             None => Ok(false),
         }
     }
@@ -194,7 +194,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     pub async fn handle_callback_query(&self, query: &CallbackQuery) -> Result<bool> {
         match self.pick_callback_query(query) {
             Some((query, steps)) => match self.callback_query_key(&query).await {
-                Some(key) => self.run(&self.callback_queries, steps, query, key).await,
+                Some(key) => self.run(&self.callback_queries, steps, query, key, None).await,
                 None => Ok(false),
             },
             None => Ok(false),
@@ -253,13 +253,16 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     }
 
     /// Locks `key`'s conversation, loads its state and runs the first of `candidates` whose state filter accepts
-    /// it. `false` when none does.
-    async fn run<T: Send + 'static>(
+    /// it, under the inner middleware of the routers around this dialogue when `ctx` is one of their updates.
+    /// `false` when none does. The state filter is checked against the state the step starts from: a state a
+    /// middleware changes before or during the step picks no other step.
+    async fn run<T: Routed>(
         &self,
         steps: &[Step<S, T>],
         candidates: Vec<usize>,
         item: T,
         key: DialogueKey,
+        ctx: Option<&UpdateContext>,
     ) -> Result<bool> {
         let lock = self.locks.get(&key);
         // Waiting for the conversation's turn, the task hands its handler slot back, so a burst from one
@@ -269,7 +272,21 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         let state = dialogue.state();
         let step = candidates.into_iter().map(|i| &steps[i]).find(|step| step.state.check(state.as_ref()));
         let Some(step) = step else { return Ok(false) };
-        (step.handler)(item, dialogue).await?;
+        let handler = Arc::clone(&step.handler);
+        let inner = ctx.filter(|ctx| !ctx.inner().is_empty());
+        let Some(ctx) = inner else {
+            (handler)(item, dialogue).await?;
+            return Ok(true);
+        };
+        // The step runs as a handler call, wrapped by the inner middleware of the routers around this one, once the
+        // state said a step takes the update.
+        let ctx_item = UpdateContext::new(ctx.client().clone(), ctx.kind(), item.clone(), ctx.data().clone());
+        let terminal: Terminal = Box::new(move |_ctx: UpdateContext| -> BoxFuture {
+            Box::pin(async move { (handler)(item, dialogue).await })
+        });
+        chain(ctx.inner(), ctx_item, terminal).await?;
+        // A middleware that returns without running `next` skips the step, and the update counts as taken: its group's
+        // turn is over, as it is for a route the middleware skipped (`handlers/router.rs`, `inner_middleware`).
         Ok(true)
     }
 }
@@ -286,8 +303,8 @@ async fn route_message<S: Clone + Send + Sync + 'static>(
     next: Next,
 ) -> Result<()> {
     let picked = ctx.message().and_then(|message| flow.pick_message(message));
-    if let Some((message, steps, key)) = picked {
-        if flow.run(&flow.messages, steps, message, key).await? {
+    if let Some((message, candidates, key)) = picked {
+        if flow.run(&flow.messages, candidates, message, key, Some(&ctx)).await? {
             return Ok(());
         }
     }
@@ -300,9 +317,9 @@ async fn route_callback_query<S: Clone + Send + Sync + 'static>(
     next: Next,
 ) -> Result<()> {
     let picked = ctx.callback_query().and_then(|query| flow.pick_callback_query(query));
-    if let Some((query, steps)) = picked {
+    if let Some((query, candidates)) = picked {
         if let Some(key) = flow.callback_query_key(&query).await {
-            if flow.run(&flow.callback_queries, steps, query, key).await? {
+            if flow.run(&flow.callback_queries, candidates, query, key, Some(&ctx)).await? {
                 return Ok(());
             }
         }

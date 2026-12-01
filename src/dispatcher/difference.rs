@@ -4,7 +4,7 @@ use super::Dispatcher;
 use super::entities::Entities;
 use super::tracker::{Key, channel_of, counter_of};
 use crate::enums::SkipReason;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
 use crate::utils::get_channel_id;
 
@@ -91,6 +91,7 @@ impl Dispatcher {
                 qts: t.state.qts,
                 qts_limit: None,
             };
+            let asked = (request.pts, request.qts, request.date);
             // Straight to the session, not Client::invoke: a FLOOD_WAIT slept here would stop update intake, so it
             // goes to Tracker::recover, which retries after the wait while updates keep flowing.
             let reply = self.client.session().invoke(&request).await?;
@@ -146,6 +147,13 @@ impl Dispatcher {
             t.set_state(&state);
             if done {
                 return Ok(());
+            }
+            // The spec bounds pagination only by the final page, so a slice that leaves the state where the request
+            // began would be asked for again for ever. `Tracker::recover` gives the gap up on this error and
+            // delivers what it holds, instead of retrying a page that would repeat. The state stays at the repeated
+            // values, so a later gap asks that page again: the `Skipped` report is what marks the gap given up.
+            if (t.state.pts, t.state.qts, t.state.date) == asked {
+                return Err(Error::Unexpected("updates.getDifference repeated a page without moving its state"));
             }
         }
     }
@@ -236,11 +244,22 @@ impl Dispatcher {
                         self.tracker.emit(update, &entities);
                         self.recovered.1 += 1;
                     }
+                    // A non-final page that leaves the pts where the request began would be asked for for ever.
+                    let repeated = !d.r#final && d.pts == pts;
                     pts = d.pts;
                     // Stored per page: a failure on a later page retries from here, not from page 1 again.
                     self.tracker.state.channels.insert(channel_id, pts);
                     if d.r#final {
                         break;
+                    }
+                    // What the repeated page brought was emitted above; the gap goes up for `Tracker::recover` to
+                    // give up on, as the common box's does. The page's updates reach the handlers first: a later
+                    // fetch would repeat them, and `recover` only settles what is held.
+                    if repeated {
+                        self.dispatch_ready();
+                        return Err(Error::Unexpected(
+                            "updates.getChannelDifference repeated a page without moving pts",
+                        ));
                     }
                 }
             }

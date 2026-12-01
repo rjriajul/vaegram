@@ -18,7 +18,9 @@ pub struct InputSticker<'a> {
 #[derive(Debug, Clone)]
 pub(crate) enum StickerFile<'a> {
     Upload(Upload<'a>),
-    Stored(FileLocation, StickerFormat),
+    /// The format is read only over the Bot API, where `uploadStickerFile` names it; the MTProto upload carries the
+    /// format in the file itself.
+    Stored(FileLocation, #[cfg(feature = "bot-api")] StickerFormat),
 }
 
 /// A file that's already on Telegram, as [`InputSticker::existing`] takes it. A sticker or a document knows its
@@ -100,8 +102,16 @@ impl<'a> InputSticker<'a> {
     /// [`FileLocation`] doesn't say, so it goes as a static one.
     #[allow(private_bounds)]
     pub fn existing(sticker: impl StickerSource, emoji: impl Into<String>) -> Self {
+        // Nothing reads the format over MTProto, so the field doesn't exist there.
+        #[cfg(feature = "bot-api")]
         let (location, format) = sticker.sticker_source();
-        InputSticker::with_file(StickerFile::Stored(location, format), emoji.into())
+        #[cfg(not(feature = "bot-api"))]
+        let (location, _) = sticker.sticker_source();
+        #[cfg(feature = "bot-api")]
+        let file = StickerFile::Stored(location, format);
+        #[cfg(not(feature = "bot-api"))]
+        let file = StickerFile::Stored(location);
+        InputSticker::with_file(file, emoji.into())
     }
 
     fn with_file(file: StickerFile<'a>, emoji: String) -> Self {

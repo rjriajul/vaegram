@@ -42,6 +42,7 @@ fn answers(call: &Call) -> Option<Result<Value, Value>> {
             "first_name": "Spec bot",
             "username": "spec_bot",
             "active_usernames": ["spec_bot"],
+            "inline_query_placeholder": "Search",
             "can_join_groups": true,
             "can_read_all_group_messages": true,
             "supports_guest_queries": true,
@@ -216,6 +217,12 @@ async fn get_me_reads_every_capability_of_the_bot_full_info() {
     let me = client.get_me().await.unwrap();
     assert_eq!((me.id, me.is_bot, me.username.as_deref()), (BOT, true, Some("spec_bot")));
     assert_eq!(me.first_name, "Spec bot");
+    assert_eq!(me.inline_query_placeholder.as_deref(), Some("Search"));
+    assert!(
+        me.usernames.iter().any(|u| u.username == "spec_bot" && u.is_active),
+        "getMe's active_usernames were lost: {:?}",
+        me.usernames
+    );
     let capabilities = [
         ("can_join_groups", me.can_join_groups),
         ("can_read_all_group_messages", me.can_read_all_group_messages),

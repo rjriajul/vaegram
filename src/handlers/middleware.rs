@@ -60,12 +60,13 @@ pub struct UpdateContext {
     user_id: Option<i64>,
     event: Box<dyn Any + Send + Sync>,
     data: Data,
+    inner: Vec<Mw>,
 }
 
 impl UpdateContext {
     pub(crate) fn new<T: Routed>(client: Client, kind: UpdateKind, item: T, data: Data) -> Self {
         let (chat_id, user_id) = (item.chat_id(), item.user_id());
-        UpdateContext { client, kind, chat_id, user_id, event: Box::new(item), data }
+        UpdateContext { client, kind, chat_id, user_id, event: Box::new(item), data, inner: Vec::new() }
     }
 
     /// The client that received the update.
@@ -136,6 +137,18 @@ impl UpdateContext {
 
     pub(crate) fn into_data(self) -> Data {
         self.data
+    }
+
+    /// The inner middleware of the routers this update is inside, outermost first. A router whose handlers run
+    /// inside its outer middleware, as a dialogue's steps do, wraps each of those calls with [`chain`] and this
+    /// list, as the routes it adds itself are wrapped.
+    pub(crate) fn inner(&self) -> &[Mw] {
+        &self.inner
+    }
+
+    /// Records the inner middleware of the routers this update is inside, for [`inner`](Self::inner).
+    pub(crate) fn set_inner(&mut self, inner: Vec<Mw>) {
+        self.inner = inner;
     }
 }
 

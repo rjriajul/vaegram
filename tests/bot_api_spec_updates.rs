@@ -481,14 +481,22 @@ async fn a_chat_member_change_reaches_chat_member_updated() {
         "old_chat_member": member("member", 7),
         "new_chat_member": administrator(7),
     });
-    let stub = Stub::start(vec![update(18, "chat_member", change)]).await;
+    let joined = json!({
+        "chat": supergroup(CHANNEL),
+        "from": user(8, "Admin"),
+        "date": DATE,
+        "old_chat_member": member("left", 7),
+        "new_chat_member": member("member", 7),
+        "via_join_request": true,
+    });
+    let stub = Stub::start(vec![update(18, "chat_member", change), update(19, "chat_member", joined)]).await;
     let client = stub.client("bot_api_spec_updates").await;
     let (tx, mut seen) = mpsc::unbounded_channel();
     client.on_chat_member_updated(filters::all(), move |c| {
         let tx = tx.clone();
         async move {
             let statuses = (c.old_chat_member.map(|m| m.status), c.new_chat_member.map(|m| (m.status, m.user.id)));
-            let _ = tx.send((c.chat.id, c.from_user.id, c.date, statuses));
+            let _ = tx.send((c.chat.id, c.from_user.id, c.date, statuses, c.invite_link.is_some(), c.via_join_request));
             Ok::<_, Error>(())
         }
     });
@@ -498,6 +506,42 @@ async fn a_chat_member_change_reaches_chat_member_updated() {
     assert_eq!((change.0, change.1, change.2), (-42, 8, DATE));
     assert_eq!(change.3.0, Some(ChatMemberStatus::Member));
     assert_eq!(change.3.1, Some((ChatMemberStatus::Administrator, 7)));
+    // No invite link and no join request: the member was added directly.
+    assert_eq!((change.4, change.5), (false, false));
+
+    let joined = one(&mut seen).await;
+    assert_eq!((joined.0, joined.4, joined.5), (CHANNEL, false, true));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
+async fn a_private_chat_block_reaches_my_chat_member() {
+    let change = json!({
+        "chat": private(7),
+        "from": user(7, "Ann"),
+        "date": DATE,
+        "old_chat_member": { "status": "member", "user": bot(BOT) },
+        // `tools/botapi/spec.json`, ChatMemberBanned: `until_date` is required, as the raw type's `i64` has no
+        // default; without it the whole update fails to parse and is dropped.
+        "new_chat_member": { "status": "kicked", "user": bot(BOT), "until_date": 0 },
+    });
+    let stub = Stub::start(vec![update(20, "my_chat_member", change)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    client.on_my_chat_member(filters::private(), move |c| {
+        let tx = tx.clone();
+        async move {
+            let statuses = (c.old_chat_member.map(|m| m.status), c.new_chat_member.map(|m| (m.status, m.user.id)));
+            let _ = tx.send((c.chat.id, c.chat.kind, c.from_user.id, statuses));
+            Ok::<_, Error>(())
+        }
+    });
+    let handle = run(&client);
+
+    let change = one(&mut seen).await;
+    assert_eq!((change.0, change.1, change.2), (7, ChatType::Private, 7));
+    assert_eq!(change.3.0, Some(ChatMemberStatus::Member));
+    assert_eq!(change.3.1, Some((ChatMemberStatus::Banned, BOT)));
     end(&client, handle).await;
 }
 
@@ -728,6 +772,87 @@ async fn a_group_upgrade_reports_both_chat_ids() {
     }
     assert!(matches!(services.get(&83), Some(Some(ServiceAction::MigrateToChatId(id))) if *id == CHANNEL));
     assert!(matches!(services.get(&84), Some(Some(ServiceAction::MigrateFromChatId(id))) if *id == -42));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
+async fn successful_payment_and_title_changes_are_service_messages() {
+    let mut paid = service(85, private(7), user(7, "Ann"));
+    paid["successful_payment"] = json!({
+        "currency": "XTR",
+        "total_amount": 5,
+        "invoice_payload": "p",
+        "telegram_payment_charge_id": "t",
+        "provider_payment_charge_id": "pr",
+        "is_recurring": true,
+        "is_first_recurring": true,
+    });
+    let mut renamed = service(86, group(-42), user(8, "Admin"));
+    renamed["new_chat_title"] = json!("T");
+    let updates = vec![update(31, "message", paid), update(32, "message", renamed)];
+    let stub = Stub::start(updates).await;
+    let client = stub.client("bot_api_spec_updates").await;
+
+    let (paid_tx, mut paid_seen) = mpsc::unbounded_channel();
+    client.on_message(filters::successful_payment(), move |m| {
+        let paid_tx = paid_tx.clone();
+        async move {
+            let _ = paid_tx.send(m.service);
+            Ok::<_, Error>(())
+        }
+    });
+    let (title_tx, mut title_seen) = mpsc::unbounded_channel();
+    client.on_message(filters::new_chat_title(), move |m| {
+        let title_tx = title_tx.clone();
+        async move {
+            let _ = title_tx.send(m.service);
+            Ok::<_, Error>(())
+        }
+    });
+    let handle = run(&client);
+
+    let Some(ServiceAction::SuccessfulPayment(p)) = one(&mut paid_seen).await else {
+        panic!("a payment message did not reach the payment filter")
+    };
+    assert_eq!(
+        (
+            p.currency.as_str(),
+            p.total_amount,
+            p.invoice_payload.as_str(),
+            p.telegram_payment_charge_id.as_str(),
+            p.provider_payment_charge_id.as_str(),
+        ),
+        ("XTR", 5, "p", "t", "pr")
+    );
+    assert!(p.is_recurring && p.is_first_recurring);
+    assert!(matches!(one(&mut title_seen).await, Some(ServiceAction::NewChatTitle(title)) if title == "T"));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
+async fn a_story_reply_and_a_poll_option_reply_keep_their_targets() {
+    let mut story = sent(52, private(7), user(7, "Ann"), "story answer");
+    story["reply_to_story"] = json!({ "chat": private(7), "id": 44 });
+    let mut poll = sent(53, private(7), user(7, "Ann"), "poll answer");
+    poll["reply_to_message"] = sent(12, private(7), user(8, "Bo"), "the poll");
+    poll["reply_to_poll_option_id"] = json!("a");
+    let stub = Stub::start(vec![update(33, "message", story), update(34, "message", poll)]).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let mut got = BTreeMap::new();
+    for _ in 0..2 {
+        let m = one(&mut seen).await;
+        got.insert(m.id, m);
+    }
+    let story = &got[&52];
+    assert_eq!(
+        (story.reply_to_story_id, story.reply_to_story_user_id, story.reply_to_message_id),
+        (Some(44), Some(7), None)
+    );
+    let poll = &got[&53];
+    assert_eq!((poll.reply_to_message_id, poll.reply_to_poll_option_id.clone()), (Some(12), Some(b"a".to_vec())));
     end(&client, handle).await;
 }
 

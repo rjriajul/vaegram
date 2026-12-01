@@ -312,8 +312,9 @@ impl Transport {
         Ok(r.id.iter().filter_map(|id| copies.get(ids.binary_search(id).ok()?).copied()).collect())
     }
 
-    /// `ephemeral.sendMessage`: `sendMessage` with `ephemeral_message_parameters`. Without a chat, the message is
-    /// in the private chat with its receiver. Its answer is read back as the ephemeral message it sent.
+    /// `ephemeral.sendMessage`: `sendMessage` with `ephemeral_message_parameters`, or `sendRichMessage` when the
+    /// message is a rich one, which has no `text` field. Without a chat, the message is in the private chat with its
+    /// receiver. Its answer is read back as the ephemeral message it sent.
     pub(super) async fn send_ephemeral(&self, r: f::ephemeral::SendMessage, business: Option<&str>) -> Result<Vec<u8>> {
         if r.welcome {
             return Err(unsupported("welcome messages"));
@@ -332,10 +333,14 @@ impl Transport {
         if let Some(connection) = business {
             body.insert("business_connection_id".into(), connection.into());
         }
-        put_text(&mut body, ("text", "entities"), &r.message, r.entities.as_deref(), me);
-        if let Some(rich) = &r.rich_message {
+        // `sendMessage` has no `rich_message` field and `sendRichMessage` has no `text`: each takes its own body.
+        let method = if let Some(rich) = &r.rich_message {
             body.insert("rich_message".into(), rich_message(rich)?);
-        }
+            "sendRichMessage"
+        } else {
+            put_text(&mut body, ("text", "entities"), &r.message, r.entities.as_deref(), me);
+            "sendMessage"
+        };
         flag(&mut body, "protect_content", r.noforwards);
         if let Some(markup) = &r.reply_markup {
             body.insert("reply_markup".into(), convert::markup_json(markup, me)?);
@@ -357,7 +362,7 @@ impl Transport {
             parameters.insert("replace_callback_query_message".into(), true.into());
         }
         body.insert("ephemeral_message_parameters".into(), Value::Object(parameters));
-        let sent = self.call("sendMessage", Value::Object(body)).await?;
+        let sent = self.call(method, Value::Object(body)).await?;
         let mut peers = Peers::new(me);
         let raw = self.sent_message(sent, &mut peers)?;
         let message = types::EphemeralMessage {

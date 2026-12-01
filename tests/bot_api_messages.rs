@@ -644,3 +644,29 @@ async fn only_a_chat_telegram_doesnt_know_is_left_out() {
     let error = client.get_users([BLOCKED_USER]).await.unwrap_err();
     assert_eq!(error.rpc().map(|e| e.code), Some(403));
 }
+
+/// A raw `messages.deleteMessages` without `revoke` asks to delete only for this account, which the Bot API has no
+/// field for outside channels: the request must fail rather than delete for everyone
+/// (https://core.telegram.org/bots/api#deletemessage).
+#[tokio::test]
+async fn a_raw_delete_keeps_its_revoke_flag() {
+    let mut stub = Stub::start().await;
+    let client = client(&stub.url).await;
+
+    // The message the stub answers a send with is one the bridge knows the chat of.
+    client.send_message(GROUP, "hi").await.unwrap();
+    assert_eq!(stub.expect("sendMessage").await["chat_id"], json!(GROUP));
+
+    let mine = functions::messages::DeleteMessages { revoke: false, id: vec![70] };
+    let error = client.invoke(&mine).await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<Unsupported>().map(Unsupported::what),
+        Some("deleting messages only for this account")
+    );
+
+    // A delete for everyone still goes out, naming the chat the bridge saw.
+    let both = functions::messages::DeleteMessages { revoke: true, id: vec![70] };
+    client.invoke(&both).await.unwrap();
+    let body = stub.expect("deleteMessages").await;
+    assert_eq!((&body["chat_id"], &body["message_ids"]), (&json!(GROUP), &json!([70])));
+}

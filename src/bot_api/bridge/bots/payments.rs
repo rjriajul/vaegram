@@ -277,11 +277,13 @@ impl Transport {
                     }
                     "affiliate_program" => {
                         // The sponsor is the peer; the rate without a `starref_peer` marks the transaction as a
-                        // commission (see `TransactionPartner::parse`).
-                        if let (Some(sponsor), Some(permille)) = (&partner.sponsor_user, partner.commission_per_mille) {
+                        // commission (see `TransactionPartner::parse`). The Bot API may omit the sponsor.
+                        if let Some(permille) = partner.commission_per_mille {
+                            starref_commission_permille = Some(permille);
+                        }
+                        if let Some(sponsor) = &partner.sponsor_user {
                             peers.user(sponsor);
                             peer = transaction_peer(get_peer(sponsor.id));
-                            starref_commission_permille = Some(permille);
                         }
                     }
                     _ => {}
