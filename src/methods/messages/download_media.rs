@@ -1452,16 +1452,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_user_account_keeps_4_chunks_in_flight_unpaced() {
+    async fn a_user_account_keeps_2_chunks_in_flight_on_each_of_4_connections_unpaced() {
         let (client, c) = (Client::offline(), CHUNK as usize);
         as_user(&client);
         let mut dc = slow_dc(&client, 8);
         let start = Instant::now();
         assert_eq!(client.download_media(document(2, 16 * c)).await.unwrap().len(), 16 * c);
         let requests = requests(&mut dc, start);
+        // The first chunk alone; once it's in, a second later, 8 at once.
         let second = Duration::from_secs(1);
-        let first: Vec<_> = requests[..5].iter().map(|r| r.1).collect();
-        assert_eq!(first, [Duration::ZERO, second, second, second, second]);
+        let at: Vec<_> = requests[..9].iter().map(|r| r.1).collect();
+        assert_eq!((at[0], &at[1..]), (Duration::ZERO, &[second; 8][..]));
+        // No connection ever has a third chunk asked for, so 8 on 4 connections are 2 on each.
+        assert_eq!(requests.iter().map(|r| r.2).max(), Some(2), "{requests:?}");
         assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4);
     }
 
@@ -1477,10 +1480,10 @@ mod tests {
             let start = Instant::now();
             assert_eq!(client.download_media(document(2, 6 * c)).await.unwrap().len(), 6 * c);
             let requests = requests(&mut dc, start);
-            // The first chunk alone, 4 at once on 4 connections when it's in, and the last when one of those is.
+            // The first chunk alone, and the other 5 at once on 4 connections when it's in.
             let second = Duration::from_secs(1);
             let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-            assert_eq!(at, [Duration::ZERO, second, second, second, second, 2 * second], "bot: {bot}");
+            assert_eq!(at, [Duration::ZERO, second, second, second, second, second], "bot: {bot}");
             assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4, "bot: {bot}");
         }
     }

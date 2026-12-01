@@ -335,11 +335,11 @@ impl ClientBuilder {
     /// or more opens 8 by default and keeps one `upload.getFile` in flight on each, across the large downloads from
     /// that DC: measured from one bot, more than one per connection drew 27 to 78 getFile FLOOD_WAITs per 500 MiB at
     /// any pace. That holds 4 MiB in flight per download, against 2 MiB before. A smaller download, or one of
-    /// unknown size (anything fetched by file_id, a large file too), goes as a user account's, as before: 4
-    /// connections with one chunk in flight on each, or 8 with 4 each with Premium, and one of unknown size one
-    /// chunk at a time. Running beside large ones, it adds its own requests on up to 4 of those connections, as
-    /// before; nothing is measured for those. Without this option a CDN keeps the connections it had before: 4,
-    /// 8 with Premium. Out of range fails [`start`](Self::start) and [`connect`](Self::connect) with
+    /// unknown size (anything fetched by file_id, a large file too), goes as a user account's: 4 connections with
+    /// two chunks in flight on each, 4 MiB, or 8 with 4 each with Premium, and one of unknown size one chunk at a
+    /// time. Running beside large ones, it adds its own requests on up to 4 of those connections, as before;
+    /// nothing is measured for those. Without this option a CDN keeps the connections it had before: 4, 8 with
+    /// Premium. Out of range fails [`start`](Self::start) and [`connect`](Self::connect) with
     /// `Error::InvalidArgument`.
     pub fn download_connections(mut self, n: usize) -> Self {
         self.transfer_settings.download.connections = Some(n);

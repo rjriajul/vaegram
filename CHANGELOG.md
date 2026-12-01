@@ -156,6 +156,9 @@ and says how to update code written for 0.3.0.
 - A user account without Premium uploads a file of 8 MiB or more on 8 connections with one part in flight on each,
   instead of 4 with two on each, unless its DC is 2 or 4. The same 4 MiB is in flight either way.
   `ClientBuilder::upload_connections` still sets the count, with two parts on each as before.
+- A download of known size by a user account without Premium, and a bot's under 8 MiB, keeps two chunks in flight on
+  each of its 4 connections instead of one: 4 MiB rather than 2 MiB. Premium downloads and a bot's of 8 MiB or more
+  go as before.
 
 ### Removed
 

@@ -24,12 +24,16 @@ pub(crate) const LARGE: u64 = 8 << 20;
 // under LARGE goes as a user's, unpaced, and doesn't wait for 8 handshakes before its first byte. So does a download
 // of unknown size, which is anything fetched by file_id, a large file too, and chat photos: as before, its chunks
 // go one at a time on one connection, and a pace or a gate would only queue many of them behind each other. User
-// accounts go unpaced; what is measured for them is at USER_UPLOAD_SPREAD.
+// accounts go unpaced; what is measured for them is at USER and USER_UPLOAD_SPREAD.
 const BOT: Shapes = Shapes { download: Shape::new(8, 1), upload: Shape::new(8, 2) };
 const BOT_DOWNLOAD_RATE: u64 = 20 << 20;
 const BOT_UPLOAD_RATE: u64 = 39 << 19;
-// 2 MiB of 512 KiB chunks on 4 connections down, 4 MiB of 512 KiB parts on 4 up.
-const USER: Shapes = Shapes { download: Shape::new(4, 1), upload: Shape::new(4, 2) };
+// 4 MiB of 512 KiB chunks on 4 connections down, two on each, so a connection always has its next chunk asked for
+// while one arrives. Measured 2026-10-28 from one server 180-230 ms from DC5, 5 runs of 50 MiB each: a user account
+// went from a median 6.76 MB/s with one chunk on each connection to 10.66 with two, and a bot from 7.13 to 10.14,
+// with no FLOOD_WAIT in any run. Nothing is measured on a shorter path or over a larger file. 4 MiB of 512 KiB parts
+// on 4 up.
+const USER: Shapes = Shapes { download: Shape::new(4, 2), upload: Shape::new(4, 2) };
 // What a user account without Premium uploads a LARGE file on in place of USER's 4 connections, unless it is in DC 2
 // or DC 4 or the builder set the connections: the same 4 MiB of parts, one on each of 8. Telegram's own client
 // library uploads that way, 4 MiB at a time over 8 connections, and over 4 to those two DCs without Premium. DC5
@@ -316,7 +320,7 @@ mod tests {
         let settings = TransferSettings::default();
         let user = |direction, premium, home| settings.plan(direction, false, premium, Some(LARGE), home);
         for home in 1..=5 {
-            assert_eq!(user(Direction::Download, false, home), plan(Shape::new(4, 1), None, false));
+            assert_eq!(user(Direction::Download, false, home), plan(Shape::new(4, 2), None, false));
             assert_eq!(user(Direction::Download, true, home), plan(Shape::new(8, 4), None, false));
             assert_eq!(user(Direction::Upload, true, home), plan(Shape::new(8, 1), None, false));
             let upload = if matches!(home, 2 | 4) { Shape::new(4, 2) } else { Shape::new(8, 1) };
@@ -327,10 +331,10 @@ mod tests {
             let small = settings.plan(Direction::Upload, false, false, Some(LARGE - 1), home);
             assert_eq!(small, plan(Shape::new(4, 2), None, false));
         }
-        // The bytes in flight down: 2 MiB, 16 MiB with Premium.
+        // The bytes in flight down: 4 MiB, 16 MiB with Premium.
         let in_flight = |premium| user(Direction::Download, premium, 2).shape.in_flight(PART);
-        assert_eq!((in_flight(false), in_flight(true)), (2 << 20, 16 << 20));
-        assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
+        assert_eq!((in_flight(false), in_flight(true)), (4 << 20, 16 << 20));
+        assert_eq!(settings.cdn_shape(false), Shape::new(4, 2));
         assert_eq!(settings.cdn_shape(true), Shape::new(8, 4));
     }
 
@@ -347,7 +351,7 @@ mod tests {
                 assert_eq!(bot(direction, small), settings.plan(direction, false, false, small, 5));
             }
         }
-        assert_eq!(settings.cdn_shape(false), Shape::new(4, 1));
+        assert_eq!(settings.cdn_shape(false), Shape::new(4, 2));
     }
 
     #[test]
