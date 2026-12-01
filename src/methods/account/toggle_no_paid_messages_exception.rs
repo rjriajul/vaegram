@@ -34,18 +34,21 @@ impl Client {
 
 impl ToggleNoPaidMessagesException<'_> {
     /// Removes the exception: the user pays for messages again.
+    /// Off unless called.
     pub fn require_payment(mut self) -> Self {
         self.require_payment = true;
         self
     }
 
     /// Gives the user back the Stars they already paid.
+    /// Off unless called.
     pub fn refund_charged(mut self) -> Self {
         self.refund_charged = true;
         self
     }
 
     /// The channel whose direct messages the exception is for.
+    /// Without it no parent channel is sent.
     pub fn chat_id(mut self, chat_id: impl Into<PeerRef>) -> Self {
         self.chat_id = Some(chat_id.into());
         self

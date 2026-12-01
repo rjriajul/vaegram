@@ -25,8 +25,9 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   text; feature `macros` adds `#[derive(BotCommands)]`, which writes that trait from an enum and reads its
   `#[command(rename_rule, prefix, prefixes, case_sensitive, ...)]` settings and each variant's
   `#[command(rename, aliases, description, hide)]`.
-- **Keyboard builders:** `InlineKeyboardMarkup` and `ReplyKeyboardMarkup` gain chained `button`, `callback`, `url`,
-  `text` and `row` methods, which add to the last row or start the next one; empty rows are skipped when sent.
+- **Keyboard builders:** `InlineKeyboardMarkup` and `ReplyKeyboardMarkup` gain chained `button`, `buttons`,
+  `callback`, `url`, `text` and `row` methods, which add to the last row or start the next one; empty rows are
+  skipped when sent.
 - **Bot API mode (experimental):** feature `bot-api` adds `bot_api::BotApi`, a raw client for the HTTPS Bot API, and
   `ClientBuilder::bot_api`, which sends the whole friendly `Client` through it. Updates come from `getUpdates` with
   `run`, or from a webhook: `Client::webhook` builds a receiver that checks the secret token and drops a repeated
@@ -43,6 +44,7 @@ on the `guide/43-migration-0.3-to-0.4.md` page of the guide.
   `TestUpdate`.
 - **New handlers:** `on_draft`, `on_new_login`, `on_service_notification`, `on_transcription` and
   `on_unhandled_update`; the `Update` an unhandled update arrives as names its `UpdateKind`.
+- Feature `full`: turns on every optional feature at once, so `--features full` builds the whole crate.
 - Feature `serde`: `serde::Serialize` for the friendly types users receive (`Message`, `User`, `Chat`, events, ...),
   so they can be logged or stored as JSON.
 - `invite_users_to_bot`, `WriteAccessAllowed::inviter`, and `ChatSettings::bot_inviter`/`bot_owner` for bot invites

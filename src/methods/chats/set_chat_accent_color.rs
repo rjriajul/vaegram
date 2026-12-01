@@ -41,6 +41,7 @@ impl Client {
 
 impl SetChatAccentColor<'_> {
     /// Draws this custom emoji as a pattern behind the name.
+    /// Without it the field is left out of the request, so no emoji pattern is drawn.
     pub fn background_custom_emoji_id(mut self, custom_emoji_id: i64) -> Self {
         self.background_custom_emoji_id = Some(custom_emoji_id);
         self

@@ -24,7 +24,8 @@ impl Client {
 }
 
 impl MuteChat<'_> {
-    /// Unmutes the chat at this unix time. By default the chat stays muted forever.
+    /// Unmutes the chat at this Unix time.
+    /// Without it the chat stays muted forever.
     pub fn mute_until(mut self, date: i32) -> Self {
         self.until = date;
         self

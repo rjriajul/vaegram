@@ -48,6 +48,8 @@ impl Client {
 
 impl AddBotPreviewMedia<'_> {
     /// Adds the media to the previews for users with this two-letter language code.
+    ///
+    /// Empty by default, which adds it to the default previews.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

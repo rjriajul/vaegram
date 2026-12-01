@@ -39,12 +39,16 @@ impl Client {
 
 impl SetBotCommands<'_> {
     /// Sets the list for these chats or users only.
+    ///
+    /// Without it the default scope is used.
     pub fn scope(mut self, scope: BotCommandScope) -> Self {
         self.scope = scope;
         self
     }
 
     /// Sets the list for users with this two-letter language code only.
+    ///
+    /// Empty by default, which covers every language without a list of its own.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

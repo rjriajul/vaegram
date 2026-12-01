@@ -37,13 +37,15 @@ impl Client {
 }
 
 impl GetDirectMessagesTopics<'_> {
-    /// Stops after this many topics in total. The default reads them all.
+    /// Stops after this many topics in total.
+    /// Without it every topic is read.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// Leaves the pinned topics out.
+    /// Off unless called, so pinned topics are included.
     pub fn exclude_pinned(mut self) -> Self {
         self.exclude_pinned = true;
         self

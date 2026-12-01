@@ -27,34 +27,40 @@ macro_rules! draft_setters {
     ($builder:ident) => {
         impl $builder<'_> {
             /// Parses the text as HTML.
+            /// Calls `parse_mode`, so the last of the parse setters wins.
             pub fn html(self) -> Self {
                 self.parse_mode($crate::enums::ParseMode::Html)
             }
 
             /// Parses the text as Markdown.
+            /// Calls `parse_mode`, so the last of the parse setters wins.
             pub fn markdown(self) -> Self {
                 self.parse_mode($crate::enums::ParseMode::Markdown)
             }
 
-            /// Sets how the text is parsed. Without it the client's default parse mode applies.
+            /// Sets how the text is parsed.
+            /// Without it the client's default parse mode applies.
             pub fn parse_mode(mut self, mode: $crate::enums::ParseMode) -> Self {
                 self.options.parse_mode = Some(mode);
                 self
             }
 
             /// Sends the draft into a forum topic.
+            /// The draft goes to the chat itself unless this is called.
             pub fn message_thread_id(mut self, message_thread_id: i32) -> Self {
                 self.options.message_thread_id = Some(message_thread_id);
                 self
             }
 
-            /// Lets the user stop the draft. A message stream reports the stop only when this is set.
+            /// Lets the user stop the draft.
+            /// Off unless called; a message stream reports the stop only when this is set.
             pub fn can_stop(mut self) -> Self {
                 self.options.can_stop = true;
                 self
             }
 
             /// Keeps the draft shown after the user stops it.
+            /// Off unless called.
             pub fn keep_on_stop(mut self) -> Self {
                 self.options.keep_on_stop = true;
                 self

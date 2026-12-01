@@ -35,12 +35,14 @@ impl Client {
 
 impl GetUserProfileAudios<'_> {
     /// Skips this many audios from the start of the list.
+    /// Without it the pager starts at the first audio.
     pub fn offset(mut self, offset: i32) -> Self {
         self.pages.set_offset(offset);
         self
     }
 
-    /// Stops after this many audios in total. The default reads them all.
+    /// Stops after this many audios in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

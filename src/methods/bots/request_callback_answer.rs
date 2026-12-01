@@ -42,12 +42,16 @@ impl Client {
 
 impl RequestCallbackAnswer<'_> {
     /// Presses the "play" button of a game message instead. `data` is ignored.
+    ///
+    /// Off unless called.
     pub fn game(mut self) -> Self {
         self.data = None;
         self
     }
 
     /// Sends the account's 2FA password, for buttons that ask for it (like transferring a bot).
+    ///
+    /// Without it no password is sent.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self

@@ -30,6 +30,8 @@ impl Client {
 
 impl SetUserEmojiStatus<'_> {
     /// Uses this custom emoji as the status.
+    ///
+    /// Without it the status is cleared.
     pub fn custom_emoji_id(mut self, custom_emoji_id: i64) -> Self {
         self.custom_emoji_id = Some(custom_emoji_id);
         self

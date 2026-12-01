@@ -34,12 +34,14 @@ impl Client {
 
 impl GetChatJoinRequests<'_> {
     /// Only returns requests matching this text.
+    /// Without it every request is returned.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.importers.query = Some(query.into());
         self
     }
 
-    /// Stops after this many requests in total. The default reads them all.
+    /// Stops after this many requests in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.importers.pages.remaining = limit;
         self

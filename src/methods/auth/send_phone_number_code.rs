@@ -43,19 +43,22 @@ impl Client {
 }
 
 impl SendPhoneNumberCode<'_> {
-    /// What the code is for. `Change` is refused for about a day after a login (`FRESH_CHANGE_PHONE_FORBIDDEN`).
+    /// What the code is for; [`PhoneNumberCodeType::Authentication`] unless called. `Change` is refused for about a
+    /// day after a login (`FRESH_CHANGE_PHONE_FORBIDDEN`).
     pub fn kind(mut self, kind: PhoneNumberCodeType) -> Self {
         self.kind = kind;
         self
     }
 
     /// Changes how Telegram delivers the code.
+    /// Without it the settings ask for no special delivery.
     pub fn settings(mut self, settings: PhoneNumberAuthenticationSettings) -> Self {
         self.settings = settings;
         self
     }
 
     /// The solved reCAPTCHA Telegram asked for before it sends the code.
+    /// Without it no token is passed.
     pub fn recaptcha_token(mut self, token: impl Into<String>) -> Self {
         self.recaptcha_token = Some(token.into());
         self

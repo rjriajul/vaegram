@@ -39,12 +39,14 @@ impl Client {
 
 impl CreateForumTopic<'_> {
     /// Colors the topic icon. Telegram takes 0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2 or 0xFB6F5F.
+    /// Without it the field is left out of the request.
     pub fn icon_color(mut self, color: i32) -> Self {
         self.icon_color = Some(color);
         self
     }
 
     /// Uses a custom emoji from [`Client::get_forum_topic_icon_stickers`] as the topic icon.
+    /// Without it the field is left out of the request.
     pub fn icon_emoji_id(mut self, custom_emoji_id: i64) -> Self {
         self.icon_emoji_id = Some(custom_emoji_id);
         self

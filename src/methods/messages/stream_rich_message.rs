@@ -45,24 +45,28 @@ impl Client {
 
 impl StreamRichMessage<'_> {
     /// Starts the background task that sends drafts, and returns the stream to push source text into.
+    /// Nothing is sent until it is called.
     pub fn start(self) -> RichMessageStream {
         let kind = Kind::Rich { html: self.html };
         RichMessageStream(MessageStream::spawn(self.client, self.chat_id, self.options, kind))
     }
 
     /// Reads the pushed source as HTML.
+    /// Markdown is the default.
     pub fn html(mut self) -> Self {
         self.html = true;
         self
     }
 
-    /// Reads the pushed source as Markdown, the default.
+    /// Reads the pushed source as Markdown.
+    /// This is the default.
     pub fn markdown(mut self) -> Self {
         self.html = false;
         self
     }
 
     /// Sends the drafts and the message into a forum topic.
+    /// Without it the drafts go to the chat itself.
     pub fn message_thread_id(mut self, message_thread_id: i32) -> Self {
         self.options.message_thread_id = Some(message_thread_id);
         self
@@ -76,6 +80,7 @@ impl StreamRichMessage<'_> {
     }
 
     /// Keeps the draft shown after the user stops it, until the bot sends its next message to the chat.
+    /// Off unless called.
     pub fn keep_on_stop(mut self) -> Self {
         self.options.keep_on_stop = true;
         self
@@ -91,7 +96,8 @@ impl RichMessageStream {
         self.0.push(chunk)
     }
 
-    /// Returns whether the user pressed stop on the draft. Only reported when `can_stop` is set.
+    /// Returns whether the user pressed stop on the draft.
+    /// Only reported when `can_stop` is set.
     pub fn is_stopped(&self) -> bool {
         self.0.is_stopped()
     }

@@ -29,12 +29,14 @@ impl Client {
 
 impl InstallTheme<'_> {
     /// Installs the theme for dark mode.
+    /// Off unless called.
     pub fn dark(mut self) -> Self {
         self.dark = true;
         self
     }
 
     /// Sets the built-in theme the installed one builds on.
+    /// Without it the field is left out of the request.
     pub fn base_theme(mut self, base_theme: BaseTheme) -> Self {
         self.base_theme = Some(base_theme);
         self

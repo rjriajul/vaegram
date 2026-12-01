@@ -40,19 +40,22 @@ impl Client {
 }
 
 impl GetForumTopics<'_> {
-    /// Stops after this many topics in total. The default reads them all.
+    /// Stops after this many topics in total.
+    /// Without it every topic is read.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
-    /// Only topics whose icon is this custom emoji.
+    /// Only returns topics whose icon is this custom emoji.
+    /// Without it the field is left out of the request, so topics with any icon match.
     pub fn icon_emoji_id(mut self, icon_emoji_id: i64) -> Self {
         self.icon_emoji_id = Some(icon_emoji_id);
         self
     }
 
-    /// Only closed topics when true, only open ones when false.
+    /// Only returns closed topics when true, only open ones when false.
+    /// Without it topics of both states are returned.
     pub fn closed(mut self, closed: bool) -> Self {
         self.closed = Some(closed);
         self

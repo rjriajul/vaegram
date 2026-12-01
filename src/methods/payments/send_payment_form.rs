@@ -66,7 +66,8 @@ impl Client {
 }
 
 impl SendPaymentForm<'_> {
-    /// How to pay a card form. Stars forms take none.
+    /// How to pay a card form.
+    /// Without it a card form fails with `Error::InvalidArgument`; a Stars or Toncoin form needs none.
     pub fn credentials(mut self, credentials: InputCredentials) -> Self {
         self.credentials = Some(credentials);
         self
@@ -80,12 +81,14 @@ impl SendPaymentForm<'_> {
     }
 
     /// Picks one of the shipping options [`validate_order_info`](Client::validate_order_info) returned.
+    /// Without it no shipping option is chosen.
     pub fn shipping_option_id(mut self, id: impl Into<String>) -> Self {
         self.shipping_option_id = Some(id.into());
         self
     }
 
     /// A tip in the smallest unit of the form's currency, at most [`PaymentForm::max_tip_amount`].
+    /// Without it no tip is added.
     pub fn tip_amount(mut self, tip_amount: i64) -> Self {
         self.tip_amount = Some(tip_amount);
         self

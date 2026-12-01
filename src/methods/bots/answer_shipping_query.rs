@@ -31,12 +31,16 @@ impl Client {
 
 impl AnswerShippingQuery<'_> {
     /// Offers these shipping options to the user.
+    ///
+    /// Without it the request carries no shipping options.
     pub fn shipping_options(mut self, options: impl IntoIterator<Item = ShippingOption>) -> Self {
         self.shipping_options = Some(options.into_iter().collect());
         self
     }
 
     /// Tells the user that delivery isn't possible and shows `message`.
+    ///
+    /// Without it the request carries no error message.
     pub fn error(mut self, message: impl Into<String>) -> Self {
         self.error = Some(message.into());
         self

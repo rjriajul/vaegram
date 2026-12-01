@@ -66,12 +66,14 @@ impl<'a> EditEphemeralMessage<'a> {
     }
 
     /// Shows the caption above the media instead of below it.
+    /// Off unless called.
     pub fn show_caption_above_media(mut self) -> Self {
         self.invert_media = true;
         self
     }
 
     /// Attaches a reply markup to the edited message.
+    /// No reply markup is attached unless this is called.
     pub fn reply_markup(mut self, markup: impl Into<ReplyMarkup>) -> Self {
         self.reply_markup = Some(markup.into());
         self

@@ -34,12 +34,14 @@ impl Client {
 
 impl GetBoostsList<'_> {
     /// Lists only boosts that came from gift codes and giveaways.
+    /// Off unless called.
     pub fn gifts(mut self) -> Self {
         self.gifts = true;
         self
     }
 
-    /// Stops after this many boosts. The default reads them all.
+    /// Stops after this many boosts.
+    /// Without it the pager reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

@@ -37,31 +37,36 @@ impl Client {
 }
 
 impl UpdateChatNotifications<'_> {
-    /// Mutes the chat until this unix time. `0` unmutes it.
+    /// Mutes the chat until this Unix time. `0` unmutes it.
+    /// Without it the field is left out of the request, so the mute is unchanged.
     pub fn mute_until(mut self, date: i32) -> Self {
         self.settings.mute_until = Some(date);
         self
     }
 
     /// Delivers the chat's notifications without sound.
+    /// Without it the field is left out of the request, so the setting is unchanged.
     pub fn silent(mut self, silent: bool) -> Self {
         self.settings.silent = Some(silent);
         self
     }
 
     /// Shows message text in the chat's notifications.
+    /// Without it the field is left out of the request, so the setting is unchanged.
     pub fn show_previews(mut self, show: bool) -> Self {
         self.settings.show_previews = Some(show);
         self
     }
 
     /// Mutes notifications for the chat's stories.
+    /// Without it the field is left out of the request, so the setting is unchanged.
     pub fn stories_muted(mut self, muted: bool) -> Self {
         self.settings.stories_muted = Some(muted);
         self
     }
 
     /// Hides the sender in notifications for the chat's stories.
+    /// Without it the field is left out of the request, so the setting is unchanged.
     pub fn stories_hide_sender(mut self, hide: bool) -> Self {
         self.settings.stories_hide_sender = Some(hide);
         self

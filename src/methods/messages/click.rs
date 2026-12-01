@@ -28,6 +28,7 @@ impl Message {
 
 impl Click<'_> {
     /// Supplies the account's two-step verification password for callback buttons that ask for it.
+    /// No password is sent unless this is called.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self

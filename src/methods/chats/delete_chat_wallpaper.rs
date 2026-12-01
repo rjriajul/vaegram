@@ -26,6 +26,7 @@ impl Client {
 
 impl DeleteChatWallpaper<'_> {
     /// Brings back the previous wallpaper instead of leaving the chat with none.
+    /// Off unless called, so by default the chat is left without a wallpaper.
     pub fn restore_previous(mut self) -> Self {
         self.restore_previous = true;
         self

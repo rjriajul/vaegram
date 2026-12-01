@@ -29,6 +29,8 @@ impl Client {
 
 impl AnswerWidgetQuery<'_> {
     /// Data returned to the asking widget.
+    ///
+    /// Without it the answer carries no data.
     pub fn data(mut self, data: impl Into<String>) -> Self {
         self.data = Some(data.into());
         self

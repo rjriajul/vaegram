@@ -28,12 +28,14 @@ impl Client {
 
 impl ExportNoPaidMessagesToken<'_> {
     /// Cancels the links made so far instead of keeping them.
+    /// Off unless called.
     pub fn revoke(mut self) -> Self {
         self.revoke = true;
         self
     }
 
     /// Makes a link that expires.
+    /// Off unless called.
     pub fn temporary(mut self) -> Self {
         self.temporary = true;
         self

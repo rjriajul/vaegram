@@ -38,12 +38,14 @@ impl Client {
 
 impl GetChatPhotos<'_> {
     /// Skips this many photos from the newest.
+    /// Without it the pager starts at the newest photo.
     pub fn offset(mut self, offset: i32) -> Self {
         self.pages.set_offset(offset);
         self
     }
 
-    /// Stops after this many photos in total. The default reads them all.
+    /// Stops after this many photos in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

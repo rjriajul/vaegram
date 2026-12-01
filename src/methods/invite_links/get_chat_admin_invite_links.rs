@@ -56,12 +56,14 @@ impl Client {
 
 impl GetChatAdminInviteLinks<'_> {
     /// Lists the revoked links instead of the active ones.
+    /// Off unless called.
     pub fn revoked(mut self) -> Self {
         self.revoked = true;
         self
     }
 
-    /// Stops after this many links in total. The default reads them all.
+    /// Stops after this many links in total.
+    /// The default reads them all.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

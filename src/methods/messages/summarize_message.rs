@@ -30,12 +30,14 @@ impl Client {
 
 impl SummarizeMessage<'_> {
     /// Language of the summary, as a language code such as `"es"`.
+    /// Without it the field is left out of the request.
     pub fn to_language_code(mut self, language_code: impl Into<String>) -> Self {
         self.to_language_code = Some(language_code.into());
         self
     }
 
     /// Tone of the summary.
+    /// Without it the field is left out of the request.
     pub fn tone(mut self, tone: impl Into<String>) -> Self {
         self.tone = Some(tone.into());
         self

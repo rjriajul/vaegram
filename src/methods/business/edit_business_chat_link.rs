@@ -35,7 +35,8 @@ impl Client {
 }
 
 impl EditBusinessChatLink<'_> {
-    /// Names the link in the account's list of links. Without it the title is cleared.
+    /// Names the link in the account's list of links.
+    /// Without it the title is cleared.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self

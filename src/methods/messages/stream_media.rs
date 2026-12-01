@@ -11,7 +11,10 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
-    /// let _stream = client.stream_media("AgACAgQAAxkBAAIAAAA");
+    /// let mut stream = client.stream_media("AgACAgQAAxkBAAIAAAA");
+    /// while let Some(chunk) = stream.next().await? {
+    ///     println!("{} bytes", chunk.len());
+    /// }
     /// # Ok(()) }
     /// ```
     pub fn stream_media(&self, media: impl TryInto<FileLocation, Error: Into<Error>>) -> MediaStream<'_> {

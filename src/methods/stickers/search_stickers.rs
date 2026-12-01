@@ -41,30 +41,35 @@ impl Client {
 
 impl SearchStickers<'_> {
     /// Searches custom emoji instead of stickers.
+    /// Off unless called.
     pub fn custom_emoji(mut self) -> Self {
         self.request.emojis = true;
         self
     }
 
     /// Narrows the results to stickers for this emoji.
+    /// Without it any emoji matches.
     pub fn emoji(mut self, emoji: impl Into<String>) -> Self {
         self.request.emoticon = emoji.into();
         self
     }
 
     /// Limits the search to these language codes.
+    /// Without it no language is filtered.
     pub fn lang_codes(mut self, lang_codes: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.request.lang_code = lang_codes.into_iter().map(Into::into).collect();
         self
     }
 
     /// Skips this many results.
+    /// Without it the search starts at the first result.
     pub fn offset(mut self, offset: i32) -> Self {
         self.pages.set_offset(offset);
         self
     }
 
-    /// Stops after this many stickers in total. The default reads every match.
+    /// Stops after this many stickers in total.
+    /// The default reads every match.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

@@ -64,13 +64,15 @@ impl Client {
 }
 
 impl SearchPosts<'_> {
-    /// Searches for this text. Set either this or a hashtag, not both.
+    /// Searches for this text; set either this or a hashtag, not both.
+    /// Without it a hashtag must be set instead.
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = Some(query.into());
         self
     }
 
-    /// Searches for this hashtag, with or without its `#`. Set either this or a query, not both.
+    /// Searches for this hashtag, with or without its `#`; set either this or a query, not both.
+    /// Without it a query must be set instead.
     pub fn hashtag(mut self, hashtag: impl Into<String>) -> Self {
         let mut hashtag = hashtag.into();
         // Telegram takes the hashtag without its `#`.
@@ -81,13 +83,15 @@ impl SearchPosts<'_> {
         self
     }
 
-    /// Stops after this many posts. Without it the search runs to the oldest match.
+    /// Stops after this many posts.
+    /// Without it the search runs to the oldest match.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
     }
 
     /// The most Stars the search may cost once the free searches are used up.
+    /// Without it the field is left out of the request.
     pub fn allow_paid_stars(mut self, stars: i64) -> Self {
         self.allow_paid_stars = Some(stars);
         self

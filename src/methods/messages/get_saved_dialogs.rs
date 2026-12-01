@@ -28,7 +28,8 @@ impl Client {
 }
 
 impl GetSavedDialogs<'_> {
-    /// Stops after this many dialogs. Without it the walk runs to the last dialog.
+    /// Stops after this many dialogs.
+    /// Without it the walk runs to the last dialog.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self

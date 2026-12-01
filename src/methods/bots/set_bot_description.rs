@@ -28,6 +28,8 @@ impl Client {
 
 impl SetBotDescription<'_> {
     /// Sets the description for users with this two-letter language code only.
+    ///
+    /// Empty by default, which covers every language without a description of its own.
     pub fn language_code(mut self, language_code: impl Into<String>) -> Self {
         self.language_code = language_code.into();
         self

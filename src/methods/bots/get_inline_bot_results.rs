@@ -42,19 +42,25 @@ impl Client {
 }
 
 impl GetInlineBotResults<'_> {
-    /// Chat the query is typed in. Defaults to Saved Messages.
+    /// Chat the query is typed in.
+    ///
+    /// Defaults to Saved Messages.
     pub fn chat_id(mut self, chat_id: impl Into<PeerRef>) -> Self {
         self.chat_id = Some(chat_id.into());
         self
     }
 
     /// Fetches the next page, using the offset from the previous results.
+    ///
+    /// Without it the first page is fetched.
     pub fn offset(mut self, offset: impl Into<String>) -> Self {
         self.offset = offset.into();
         self
     }
 
     /// Sends a location with the query, for bots that ask for it.
+    ///
+    /// Without it no location is sent.
     pub fn location(mut self, latitude: f64, longitude: f64) -> Self {
         self.location = Some((latitude, longitude));
         self

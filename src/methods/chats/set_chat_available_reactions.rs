@@ -46,18 +46,21 @@ impl SetChatAvailableReactions<'_> {
     }
 
     /// Allows one more reaction. Call it again for more.
+    /// With none listed and `all` not called, the request turns reactions off.
     pub fn reaction(mut self, reaction: impl Into<ReactionType>) -> Self {
         self.reactions.push(reaction.into());
         self
     }
 
     /// Limits how many different reactions one message can hold.
+    /// Without it the field is left out of the request, so Telegram's default applies.
     pub fn max_reactions(mut self, max_reactions: i32) -> Self {
         self.max_reactions = Some(max_reactions);
         self
     }
 
     /// Allows or forbids paid reactions, which are bought with Telegram Stars.
+    /// Without it the field is left out of the request.
     pub fn paid_reactions(mut self, enabled: bool) -> Self {
         self.paid_reactions = Some(enabled);
         self

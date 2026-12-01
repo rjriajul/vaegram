@@ -29,12 +29,14 @@ impl Client {
 
 impl SetChatPhoto<'_> {
     /// Uploads the file as a video instead of a still photo.
+    /// Off unless called.
     pub fn video(mut self) -> Self {
         self.video = true;
         self
     }
 
     /// Uses the frame at this second of the video as the static preview. Implies [`video`](SetChatPhoto::video).
+    /// Without it the field is left out of the request.
     pub fn video_start_ts(mut self, seconds: f64) -> Self {
         self.video = true;
         self.video_start_ts = Some(seconds);

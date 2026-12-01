@@ -54,7 +54,8 @@ impl Client {
 }
 
 impl CopyMessage<'_> {
-    /// Replaces the caption of the copied media. Ignored when the source has no media.
+    /// Replaces the caption of the copied media, 0-1024 characters after parsing. Ignored when the source has no
+    /// media. Without it the copy keeps the original caption.
     pub fn caption(mut self, caption: impl Into<Text>) -> Self {
         self.caption = Some(caption.into());
         self

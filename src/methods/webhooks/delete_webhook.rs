@@ -29,6 +29,7 @@ impl Client {
 
 impl DeleteWebhook<'_> {
     /// Drops the updates waiting to be delivered too.
+    /// Off unless called.
     pub fn drop_pending_updates(mut self) -> Self {
         self.drop_pending_updates = true;
         self

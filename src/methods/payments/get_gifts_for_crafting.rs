@@ -48,7 +48,8 @@ impl GetGiftsForCrafting<'_> {
         self.pages.offset().map(String::as_str)
     }
 
-    /// Stops after this many gifts in total. The default reads the whole list.
+    /// Stops after this many gifts in total.
+    /// Without it the pager reads the whole list.
     pub fn limit(mut self, limit: usize) -> Self {
         self.pages.remaining = limit;
         self
