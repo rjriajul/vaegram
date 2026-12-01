@@ -164,6 +164,15 @@ pub enum Error {
     ListenerStopped,
     /// `max_listeners` listeners are already waiting, so this one wasn't started.
     ListenerLimitReached(usize),
+    /// A handler takes a [`Dep`](crate::handlers::Dep) for a type nobody provided; the value names it.
+    MissingDependency(crate::handlers::MissingDependency),
+    /// A conversation didn't start or go on; the value says why.
+    Conversation(crate::conversation::ConversationError),
+    /// A group became this supergroup: send to that chat from now on (Bot API mode).
+    ChatMigrated {
+        /// The supergroup's id, Bot API style (`-100…`).
+        chat_id: i64,
+    },
     /// An error that isn't Telegram's, such as the database or model call a handler makes failing, carried so a
     /// handler can return it to [`on_error`](crate::Client::on_error). Build one with [`other`](Self::other) and
     /// read a typed error back with [`downcast_ref`](Self::downcast_ref).
@@ -194,7 +203,8 @@ impl Error {
     }
 
     /// The error inside [`Error::Other`] as a `T`, or `None` when this is another error or wraps another type. It
-    /// looks only inside `Other`: an [`Error::Io`] doesn't give back its `std::io::Error` here.
+    /// looks only inside `Other`: an [`Error::Io`] doesn't give back its `std::io::Error` here, and the typed variants
+    /// such as [`Error::MissingDependency`] and [`Error::Conversation`] are matched directly instead.
     pub fn downcast_ref<T: std::error::Error + 'static>(&self) -> Option<&T> {
         match self {
             Error::Other(e) => e.downcast_ref::<T>(),
@@ -228,6 +238,9 @@ impl Error {
             Error::ListenerTimeout => Error::ListenerTimeout,
             Error::ListenerStopped => Error::ListenerStopped,
             Error::ListenerLimitReached(max) => Error::ListenerLimitReached(*max),
+            Error::MissingDependency(e) => Error::MissingDependency(*e),
+            Error::Conversation(e) => Error::Conversation(e.clone()),
+            Error::ChatMigrated { chat_id } => Error::ChatMigrated { chat_id: *chat_id },
             Error::Other(e) => Error::other(e.to_string()),
         }
     }
@@ -348,6 +361,11 @@ impl fmt::Display for Error {
             Error::ListenerTimeout => f.write_str("no matching update arrived before the timeout"),
             Error::ListenerStopped => f.write_str("the listener was stopped"),
             Error::ListenerLimitReached(max) => write!(f, "{max} listeners are already waiting"),
+            Error::MissingDependency(m) => write!(f, "{m}"),
+            Error::Conversation(e) => write!(f, "{e}"),
+            Error::ChatMigrated { chat_id } => {
+                write!(f, "the group is now the supergroup {chat_id}; send to that chat instead")
+            }
             Error::Other(e) => write!(f, "{e}"),
         }
     }
@@ -359,6 +377,9 @@ impl std::error::Error for Error {
             Error::Rpc(e) => Some(e),
             Error::Io(e) => Some(e),
             Error::Deserialize(e) => Some(e),
+            Error::MissingDependency(e) => Some(e),
+            Error::Conversation(e) => Some(e),
+            Error::ChatMigrated { .. } => None,
             Error::Other(e) => Some(&**e),
             _ => None,
         }

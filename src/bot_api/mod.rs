@@ -8,7 +8,8 @@
 //! fails with [`Unsupported`]. Its updates come from a `getUpdates` poll, or from the bot's webhook through a
 //! [`Webhook`].
 //!
-//! Experimental: part of the 0.4.0 nightlies and may change in any of them.
+//! Experimental: part of the 0.4.0 nightlies and may change in any of them. The [`raw`] types and methods follow
+//! Telegram's spec and are exempt from semver, as that module says.
 
 pub(crate) mod bridge;
 mod client;
@@ -22,7 +23,7 @@ pub(crate) mod webhook;
 
 pub(crate) use bridge::Transport;
 pub use bridge::Unsupported;
-pub use client::{BotApi, BotApiBuilder, ChatMigrated};
+pub use client::{BotApi, BotApiBuilder};
 pub use input_file::InputFile;
 pub(crate) use media::carried_reply;
 pub(crate) use polling::poll;

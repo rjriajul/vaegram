@@ -311,8 +311,7 @@ impl Drop for Leave {
 
 /// The ends of a conversation that are no failure: a wait that timed out, a client that stopped, and `halt`.
 fn quiet(error: &Error) -> bool {
-    matches!(error, Error::ListenerTimeout | Error::ListenerStopped)
-        || error.downcast_ref::<ConversationError>() == Some(&ConversationError::Halted)
+    matches!(error, Error::ListenerTimeout | Error::ListenerStopped | Error::Conversation(ConversationError::Halted))
 }
 
 /// A conversation just registered by [`Client::conversation`]: set how it runs. Each setting takes effect at once,
@@ -386,8 +385,8 @@ impl fmt::Debug for ConversationRef<'_> {
     }
 }
 
-/// Why a conversation didn't start or go on. It reaches the caller inside `Error::Other`; read it back with
-/// `error.downcast_ref::<ConversationError>()`.
+/// Why a conversation didn't start or go on. It reaches the caller as `Error::Conversation`; match that variant to
+/// read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConversationError {
@@ -450,7 +449,7 @@ impl std::error::Error for ConversationError {}
 
 impl From<ConversationError> for Error {
     fn from(error: ConversationError) -> Self {
-        Error::other(error)
+        Error::Conversation(error)
     }
 }
 

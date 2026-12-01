@@ -8,7 +8,7 @@ use vaegram::Client;
 use vaegram::conversation::{Answer, Conversation, Scope};
 use vaegram::enums::ClientEvent;
 use vaegram::filters;
-use vaegram::test::{CallKind, Recorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
+use vaegram::test::{CallKind, CallRecorder, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUser};
 use vaegram::types::{CallbackQuery, Message};
 
 /// Runs `f` and fails if it takes 5 seconds: a test client answers at once.
@@ -18,7 +18,7 @@ async fn soon<T>(f: impl Future<Output = T>) -> T {
 
 /// Waits until `done` holds. A conversation runs on a task of its own, and what it passes on reaches the handlers
 /// once the dispatcher routes it again, so this settles and looks again until it holds.
-async fn until(recorder: &Recorder, done: impl Fn() -> bool) -> bool {
+async fn until(recorder: &CallRecorder, done: impl Fn() -> bool) -> bool {
     let reached = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             recorder.settle().await;
@@ -33,13 +33,13 @@ async fn until(recorder: &Recorder, done: impl Fn() -> bool) -> bool {
 }
 
 /// Waits until the client has sent exactly `expected` to `chat`.
-async fn texts(recorder: &Recorder, chat: i64, expected: &[&str]) {
+async fn texts(recorder: &CallRecorder, chat: i64, expected: &[&str]) {
     let reached = until(recorder, || recorder.sent_texts(chat) == expected).await;
     assert!(reached, "sent {:?}, expected {expected:?}", recorder.sent_texts(chat));
 }
 
 /// The texts of the button press answers the client sent.
-fn answers(recorder: &Recorder) -> Vec<String> {
+fn answers(recorder: &CallRecorder) -> Vec<String> {
     let answer = |call: vaegram::test::RecordedCall| match call.kind {
         CallKind::AnswerCallbackQuery { text, .. } => Some(text.unwrap_or_default()),
         _ => None,
@@ -48,7 +48,7 @@ fn answers(recorder: &Recorder) -> Vec<String> {
 }
 
 /// Waits until the client has answered exactly `expected` to button presses.
-async fn answered(recorder: &Recorder, expected: &[&str]) {
+async fn answered(recorder: &CallRecorder, expected: &[&str]) {
     let reached = until(recorder, || answers(recorder) == expected).await;
     assert!(reached, "answered {:?}, expected {expected:?}", answers(recorder));
 }
@@ -91,7 +91,7 @@ fn signup(client: &Client) {
     client.on_message(filters::text(), |msg| async move { msg.reply("echo").await });
 }
 
-async fn say(recorder: &Recorder, chat: &TestChat, user: i64, text: &str) {
+async fn say(recorder: &CallRecorder, chat: &TestChat, user: i64, text: &str) {
     soon(recorder.feed(TestMessage::in_chat(chat.clone(), TestUser::new(user), text))).await;
 }
 
@@ -518,6 +518,7 @@ async fn wait_either_returns_what_came_first() {
                 let reply = match conv.wait_either(filters::text(), filters::data("b")).await? {
                     Answer::Message(m) => format!("typed {}", m.text()),
                     Answer::CallbackQuery(q) => format!("pressed {}", q.data),
+                    other => panic!("unexpected answer: {other:?}"),
                 };
                 msg.reply(reply).await?;
             }

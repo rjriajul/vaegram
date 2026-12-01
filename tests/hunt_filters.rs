@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use vaegram::Client;
 use vaegram::filters::{self, Filter};
-use vaegram::test::{Recorder, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser};
+use vaegram::test::{CallRecorder, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser};
 use vaegram::types::{CallbackQuery, Message};
 use vaegram::utils::get_channel_id;
 
@@ -24,7 +24,7 @@ type Log = Arc<Mutex<Vec<&'static str>>>;
 
 /// Feeds `update` and returns the labels of the handlers that ran, sorted so two handlers of one update can't race
 /// the assertion.
-async fn ran(recorder: &Recorder, log: &Log, update: impl Into<TestUpdate>) -> Vec<&'static str> {
+async fn ran(recorder: &CallRecorder, log: &Log, update: impl Into<TestUpdate>) -> Vec<&'static str> {
     log.lock().unwrap().clear();
     soon(recorder.feed(update)).await;
     let mut seen = log.lock().unwrap().clone();

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{DialogueKey, DialogueStorage, Record};
+use super::{DialogueKey, DialogueRecord, DialogueStorage};
 use crate::storage::StorageFuture;
 
 /// The version of the file's layout. A file of another version is refused, never overwritten.
@@ -68,17 +68,17 @@ impl std::fmt::Debug for JsonFileStorage {
 }
 
 impl<S: Serialize + DeserializeOwned + Send + 'static> DialogueStorage<S> for JsonFileStorage {
-    fn get<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, Option<Record<S>>> {
+    fn get<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, Option<DialogueRecord<S>>> {
         Box::pin(async move {
             let mut entries = self.entries.lock().await;
             let map = loaded(&self.path, &mut entries).await?;
             let Some(entry) = map.get(&key.to_string()) else { return Ok(None) };
             let Ok(state) = S::deserialize(&entry.state) else { return Ok(None) };
-            Ok(Some(Record::new(state).with_expiry(entry.expires_at_ms.and_then(from_ms))))
+            Ok(Some(DialogueRecord::new(state).with_expiry(entry.expires_at_ms.and_then(from_ms))))
         })
     }
 
-    fn set<'a>(&'a self, key: &'a DialogueKey, record: Record<S>) -> StorageFuture<'a, ()> {
+    fn set<'a>(&'a self, key: &'a DialogueKey, record: DialogueRecord<S>) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let state = serde_json::to_value(&record.state).map_err(io::Error::other)?;
             let entry = Entry { state, expires_at_ms: record.expires_at.map(to_ms) };
@@ -191,13 +191,13 @@ mod tests {
         let first = JsonFileStorage::new(&file.0);
         let age = Signup::Age { name: "Ann".into() };
         let expiry = from_ms(to_ms(SystemTime::now() + Duration::from_secs(600)));
-        first.set(&key(1), Record::new(age.clone()).with_expiry(expiry)).await.unwrap();
-        first.set(&key(2), Record::new(Signup::Name)).await.unwrap();
+        first.set(&key(1), DialogueRecord::new(age.clone()).with_expiry(expiry)).await.unwrap();
+        first.set(&key(2), DialogueRecord::new(Signup::Name)).await.unwrap();
         DialogueStorage::<Signup>::remove(&first, &key(2)).await.unwrap();
 
         let second = JsonFileStorage::new(&file.0);
         let got = DialogueStorage::<Signup>::get(&second, &key(1)).await.unwrap();
-        assert_eq!(got, Some(Record::new(age).with_expiry(expiry)));
+        assert_eq!(got, Some(DialogueRecord::new(age).with_expiry(expiry)));
         assert_eq!(DialogueStorage::<Signup>::get(&second, &key(2)).await.unwrap(), None);
     }
 
@@ -205,7 +205,7 @@ mod tests {
     async fn a_state_of_another_shape_reads_as_none() {
         let file = TempFile::new("shape");
         let storage = JsonFileStorage::new(&file.0);
-        storage.set(&key(1), Record::new("not a signup".to_owned())).await.unwrap();
+        storage.set(&key(1), DialogueRecord::new("not a signup".to_owned())).await.unwrap();
         let got = DialogueStorage::<Signup>::get(&storage, &key(1)).await.unwrap();
         assert_eq!(got, None);
     }
@@ -215,7 +215,7 @@ mod tests {
         let file = TempFile::new("foreign");
         std::fs::write(&file.0, b"{\"version\": 9, \"entries\": {}}").unwrap();
         let storage = JsonFileStorage::new(&file.0);
-        let error = storage.set(&key(1), Record::new(Signup::Name)).await.unwrap_err();
+        let error = storage.set(&key(1), DialogueRecord::new(Signup::Name)).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read(&file.0).unwrap(), b"{\"version\": 9, \"entries\": {}}");
     }
@@ -227,7 +227,7 @@ mod tests {
 
         let file = TempFile::new("mode");
         let storage = JsonFileStorage::new(&file.0);
-        storage.set(&key(1), Record::new(Signup::Name)).await.unwrap();
+        storage.set(&key(1), DialogueRecord::new(Signup::Name)).await.unwrap();
         let mode = std::fs::metadata(&file.0).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
     }
@@ -244,7 +244,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim.0, &guessed.0).unwrap();
 
         let storage = JsonFileStorage::new(&file.0);
-        storage.set(&key(1), Record::new(Signup::Name)).await.unwrap();
+        storage.set(&key(1), DialogueRecord::new(Signup::Name)).await.unwrap();
         assert_eq!(std::fs::read(&victim.0).unwrap(), b"keep me");
         let got = DialogueStorage::<Signup>::get(&JsonFileStorage::new(&file.0), &key(1)).await.unwrap();
         assert_eq!(got.map(|record| record.state), Some(Signup::Name));

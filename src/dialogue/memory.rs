@@ -2,26 +2,26 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use super::{DialogueKey, DialogueStorage, Record};
+use super::{DialogueKey, DialogueRecord, DialogueStorage};
 use crate::storage::StorageFuture;
 
-/// How many records a [`MemoryStorage`] holds before its first sweep of expired ones.
+/// How many records a [`DialogueMemoryStorage`] holds before its first sweep of expired ones.
 const FIRST_SWEEP: usize = 1024;
 
 /// Keeps dialogue states in memory, for any `Clone` state type: nothing to serialize, and gone when the process
 /// ends. Records that time out go on the next load of their key, or in a sweep once the storage has doubled in
 /// size since the last one; [`vacuum`](Self::vacuum) sweeps at once.
-pub struct MemoryStorage<S>(Mutex<Records<S>>);
+pub struct DialogueMemoryStorage<S>(Mutex<Records<S>>);
 
 struct Records<S> {
-    map: HashMap<DialogueKey, Record<S>>,
+    map: HashMap<DialogueKey, DialogueRecord<S>>,
     sweep_at: usize,
 }
 
-impl<S> MemoryStorage<S> {
+impl<S> DialogueMemoryStorage<S> {
     /// An empty storage.
     pub fn new() -> Self {
-        MemoryStorage(Mutex::new(Records { map: HashMap::new(), sweep_at: FIRST_SWEEP }))
+        DialogueMemoryStorage(Mutex::new(Records { map: HashMap::new(), sweep_at: FIRST_SWEEP }))
     }
 
     fn records(&self) -> MutexGuard<'_, Records<S>> {
@@ -48,20 +48,20 @@ impl<S> MemoryStorage<S> {
     }
 }
 
-impl<S> Default for MemoryStorage<S> {
+impl<S> Default for DialogueMemoryStorage<S> {
     fn default() -> Self {
-        MemoryStorage::new()
+        DialogueMemoryStorage::new()
     }
 }
 
-impl<S> std::fmt::Debug for MemoryStorage<S> {
+impl<S> std::fmt::Debug for DialogueMemoryStorage<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MemoryStorage").field("len", &self.len()).finish()
+        f.debug_struct("DialogueMemoryStorage").field("len", &self.len()).finish()
     }
 }
 
-impl<S: Clone + Send + Sync + 'static> DialogueStorage<S> for MemoryStorage<S> {
-    fn get<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, Option<Record<S>>> {
+impl<S: Clone + Send + Sync + 'static> DialogueStorage<S> for DialogueMemoryStorage<S> {
+    fn get<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, Option<DialogueRecord<S>>> {
         let mut guard = self.records();
         let records = &mut *guard;
         let expired = records.map.get(key).is_some_and(|record| record.is_expired(SystemTime::now()));
@@ -75,7 +75,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueStorage<S> for MemoryStorage<S> {
         Box::pin(std::future::ready(Ok(found)))
     }
 
-    fn set<'a>(&'a self, key: &'a DialogueKey, record: Record<S>) -> StorageFuture<'a, ()> {
+    fn set<'a>(&'a self, key: &'a DialogueKey, record: DialogueRecord<S>) -> StorageFuture<'a, ()> {
         let mut guard = self.records();
         let records = &mut *guard;
         records.map.insert(key.clone(), record);
@@ -106,11 +106,11 @@ mod tests {
 
     #[tokio::test]
     async fn round_trips_and_removes() {
-        let storage = MemoryStorage::<String>::new();
+        let storage = DialogueMemoryStorage::<String>::new();
         assert_eq!(storage.get(&key(1)).await.unwrap(), None);
-        storage.set(&key(1), Record::new("name".to_owned())).await.unwrap();
-        storage.set(&key(2), Record::new("age".to_owned())).await.unwrap();
-        assert_eq!(storage.get(&key(1)).await.unwrap(), Some(Record::new("name".to_owned())));
+        storage.set(&key(1), DialogueRecord::new("name".to_owned())).await.unwrap();
+        storage.set(&key(2), DialogueRecord::new("age".to_owned())).await.unwrap();
+        assert_eq!(storage.get(&key(1)).await.unwrap(), Some(DialogueRecord::new("name".to_owned())));
         assert_eq!(storage.get(&key(2)).await.unwrap().map(|r| r.state), Some("age".to_owned()));
         storage.remove(&key(1)).await.unwrap();
         assert_eq!(storage.get(&key(1)).await.unwrap(), None);
@@ -119,12 +119,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_expired_record_is_gone_on_load_and_on_vacuum() {
-        let storage = MemoryStorage::<i32>::new();
+        let storage = DialogueMemoryStorage::<i32>::new();
         let past = SystemTime::now() - Duration::from_secs(1);
         let future = SystemTime::now() + Duration::from_secs(3600);
-        storage.set(&key(1), Record::new(1).with_expiry(Some(past))).await.unwrap();
-        storage.set(&key(2), Record::new(2).with_expiry(Some(past))).await.unwrap();
-        storage.set(&key(3), Record::new(3).with_expiry(Some(future))).await.unwrap();
+        storage.set(&key(1), DialogueRecord::new(1).with_expiry(Some(past))).await.unwrap();
+        storage.set(&key(2), DialogueRecord::new(2).with_expiry(Some(past))).await.unwrap();
+        storage.set(&key(3), DialogueRecord::new(3).with_expiry(Some(future))).await.unwrap();
         assert_eq!(storage.get(&key(1)).await.unwrap(), None);
         assert_eq!(storage.len(), 2);
         assert_eq!(storage.vacuum(), 1);
@@ -133,10 +133,10 @@ mod tests {
 
     #[tokio::test]
     async fn growth_sweeps_expired_records() {
-        let storage = MemoryStorage::<i32>::new();
+        let storage = DialogueMemoryStorage::<i32>::new();
         let past = SystemTime::now() - Duration::from_secs(1);
         for user in 0..FIRST_SWEEP as i64 {
-            storage.set(&key(user), Record::new(0).with_expiry(Some(past))).await.unwrap();
+            storage.set(&key(user), DialogueRecord::new(0).with_expiry(Some(past))).await.unwrap();
         }
         // The record that reached the threshold swept every expired one, itself included.
         assert_eq!(storage.len(), 0);

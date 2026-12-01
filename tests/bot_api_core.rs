@@ -189,7 +189,7 @@ async fn friendly_methods_go_out_as_bot_api_methods() {
 
     let me = client.get_me().await.unwrap();
     assert_eq!((me.id, me.is_bot, me.username.as_deref()), (BOT, true, Some("stub_bot")));
-    assert_eq!((me.inline_needs_location, me.has_topics_sidebar), (true, true));
+    assert_eq!((me.needs_inline_query_location, me.has_topic_sidebar), (true, true));
 
     let sent = client.send_message(USER, "hello").await.unwrap();
     assert_eq!((sent.id, sent.chat.id, sent.text()), (50, USER, "hello"));

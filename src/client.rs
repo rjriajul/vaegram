@@ -1141,15 +1141,15 @@ impl Client {
     }
 
     /// A bot client for unit tests, with in-memory storage, that answers the common bot requests itself and
-    /// records every request it sends in the [`Recorder`](crate::test::Recorder). See [`crate::test`] for what it
+    /// records every request it sends in the [`CallRecorder`](crate::test::CallRecorder). See [`crate::test`] for what it
     /// answers and how. Not to be confused with [`ClientBuilder::record`], which writes a real client's traffic to a
     /// file. Its [`run`](Self::run) waits for the updates the recorder pushes until [`stop`](Self::stop) or
-    /// [`Recorder::close_stream`](crate::test::Recorder::close_stream).
+    /// [`CallRecorder::close_stream`](crate::test::CallRecorder::close_stream).
     ///
     /// # Panics
     ///
     /// Outside a Tokio runtime, such as the one `#[tokio::test]` starts.
-    pub fn recording() -> (Client, crate::test::Recorder) {
+    pub fn recording() -> (Client, crate::test::CallRecorder) {
         crate::test::TestBuilder::new().recording()
     }
 

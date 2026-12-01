@@ -167,9 +167,11 @@ impl ReplyKeyboardMarkup {
     }
 }
 
-/// A reply keyboard button. When several request fields are set, the first in this order is the one sent:
-/// `request_contact`, `request_location`, `request_managed_bot`, `request_users`, `request_chat`, `request_poll`,
-/// `web_app`.
+/// A reply keyboard button.
+///
+/// A button sends one request kind. The `with_*` constructors build one with exactly that kind set; setting several
+/// request fields by hand keeps the first in this order: `request_contact`, `request_location`,
+/// `request_managed_bot`, `request_users`, `request_chat`, `request_poll`, `web_app`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -211,6 +213,63 @@ impl KeyboardButton {
             style: ButtonStyle::Default,
             icon_custom_emoji_id: None,
         }
+    }
+
+    /// Creates a button whose press sends the user's phone number.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`request_contact`](Self::request_contact)`(true)`.
+    #[must_use]
+    pub fn with_contact(text: impl Into<String>) -> Self {
+        Self::new(text).request_contact(true)
+    }
+
+    /// Creates a button whose press sends the user's current location.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`request_location`](Self::request_location)`(true)`.
+    #[must_use]
+    pub fn with_location(text: impl Into<String>) -> Self {
+        Self::new(text).request_location(true)
+    }
+
+    /// Creates a button whose press asks the user to create a bot managed by this bot.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by
+    /// [`request_managed_bot`](Self::request_managed_bot).
+    #[must_use]
+    pub fn with_managed_bot(text: impl Into<String>, request: KeyboardButtonRequestManagedBot) -> Self {
+        Self::new(text).request_managed_bot(request)
+    }
+
+    /// Creates a button whose press asks the user to pick users to share.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`request_users`](Self::request_users).
+    #[must_use]
+    pub fn with_users(text: impl Into<String>, request: KeyboardButtonRequestUsers) -> Self {
+        Self::new(text).request_users(request)
+    }
+
+    /// Creates a button whose press asks the user to pick a chat to share.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`request_chat`](Self::request_chat).
+    #[must_use]
+    pub fn with_chat(text: impl Into<String>, request: KeyboardButtonRequestChat) -> Self {
+        Self::new(text).request_chat(request)
+    }
+
+    /// Creates a button whose press asks the user to create a poll.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`request_poll`](Self::request_poll).
+    #[must_use]
+    pub fn with_poll(text: impl Into<String>, request: KeyboardButtonPollType) -> Self {
+        Self::new(text).request_poll(request)
+    }
+
+    /// Creates a button whose press opens a mini app.
+    ///
+    /// Shorthand for [`new`](Self::new) followed by [`web_app`](Self::web_app).
+    #[must_use]
+    pub fn with_web_app(text: impl Into<String>, web_app: WebAppInfo) -> Self {
+        Self::new(text).web_app(web_app)
     }
 
     /// Sets whether the button sends the user's phone number when pressed; `true` sends it.
@@ -427,6 +486,7 @@ impl ForceReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enums::PollType;
     use crate::raw::Serializable;
 
     fn keyboard(markup: base::ReplyMarkup) -> types::ReplyKeyboardMarkup {
@@ -461,6 +521,40 @@ mod tests {
         assert_eq!(
             (peer.button_id, peer.max_quantity, bot.bot_managed, bot.suggested_username.as_deref()),
             (7, 1, true, Some("my_bot"))
+        );
+    }
+
+    #[test]
+    fn request_constructors_pick_their_button_type() {
+        let button_type = |button: KeyboardButton| {
+            let base::KeyboardButton::KeyboardButton(button) = button.write();
+            button.r#type
+        };
+        assert!(matches!(button_type(KeyboardButton::with_contact("x")), base::ButtonType::ButtonTypeRequestPhone));
+        assert!(matches!(
+            button_type(KeyboardButton::with_location("x")),
+            base::ButtonType::ButtonTypeRequestGeoLocation
+        ));
+        let web = KeyboardButton::with_web_app("x", WebAppInfo::new("https://example.com"));
+        let base::ButtonType::ButtonTypeSimpleWebView(web) = button_type(web) else {
+            panic!("expected a web view");
+        };
+        assert_eq!(web.url, "https://example.com");
+        assert_eq!(
+            button_type(KeyboardButton::with_managed_bot("x", KeyboardButtonRequestManagedBot::new(7))),
+            button_type(KeyboardButton::new("x").request_managed_bot(KeyboardButtonRequestManagedBot::new(7)))
+        );
+        assert_eq!(
+            button_type(KeyboardButton::with_users("x", KeyboardButtonRequestUsers::new(7))),
+            button_type(KeyboardButton::new("x").request_users(KeyboardButtonRequestUsers::new(7)))
+        );
+        assert_eq!(
+            button_type(KeyboardButton::with_chat("x", KeyboardButtonRequestChat::new(7))),
+            button_type(KeyboardButton::new("x").request_chat(KeyboardButtonRequestChat::new(7)))
+        );
+        assert_eq!(
+            button_type(KeyboardButton::with_poll("x", KeyboardButtonPollType::new(PollType::Quiz))),
+            button_type(KeyboardButton::new("x").request_poll(KeyboardButtonPollType::new(PollType::Quiz)))
         );
     }
 

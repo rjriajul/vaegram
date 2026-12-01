@@ -87,8 +87,8 @@ impl<V> DerefMut for Dep<V> {
     }
 }
 
-/// Why a handler didn't run: it takes a [`Dep<V>`] for a type nobody provided. It reaches `on_error` inside
-/// `Error::Other`; read it back with `error.downcast_ref::<MissingDependency>()`.
+/// Why a handler didn't run: it takes a [`Dep<V>`] for a type nobody provided. It reaches `on_error` as
+/// [`Error::MissingDependency`](crate::Error::MissingDependency); match that variant to read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MissingDependency {
@@ -126,7 +126,7 @@ pub trait FromContext: Sized {
 
 impl<V: Clone + Send + Sync + 'static> FromContext for Dep<V> {
     fn from_context(ctx: &UpdateContext) -> Result<Self> {
-        let missing = || Error::Other(Box::new(MissingDependency { type_name: type_name::<V>() }));
+        let missing = || Error::MissingDependency(MissingDependency { type_name: type_name::<V>() });
         ctx.data().get::<V>().cloned().map(Dep).ok_or_else(missing)
     }
 }
