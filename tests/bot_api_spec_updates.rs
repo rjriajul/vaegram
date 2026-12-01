@@ -846,6 +846,41 @@ async fn successful_payment_and_title_changes_are_service_messages() {
 }
 
 #[tokio::test]
+async fn other_service_messages_are_service_messages_too() {
+    let mut topic = service(87, supergroup(CHANNEL), user(8, "Admin"));
+    topic["forum_topic_created"] = json!({ "name": "News", "icon_color": 7_322_096 });
+    let mut photo = service(88, group(-42), user(8, "Admin"));
+    photo["delete_chat_photo"] = json!(true);
+    let mut call = service(89, supergroup(CHANNEL), user(8, "Admin"));
+    call["video_chat_ended"] = json!({ "duration": 60 });
+    let mut shared = service(90, private(7), user(7, "Ann"));
+    shared["users_shared"] = json!({ "request_id": 3, "users": [{ "user_id": 9, "first_name": "Bo" }] });
+    let mut hidden = service(91, supergroup(CHANNEL), user(8, "Admin"));
+    hidden["general_forum_topic_hidden"] = json!({});
+    let updates = [topic, photo, call, shared, hidden].into_iter().zip(33..).map(|(m, id)| update(id, "message", m));
+    let stub = Stub::start(updates.collect()).await;
+    let client = stub.client("bot_api_spec_updates").await;
+    let mut seen = messages(&client);
+    let handle = run(&client);
+
+    let mut got = BTreeMap::new();
+    for _ in 0..5 {
+        let m = one(&mut seen).await;
+        assert_eq!(m.text(), "", "{m:?}");
+        got.insert(m.id, m);
+    }
+    let service = |id: i32| got[&id].service.as_ref().unwrap_or_else(|| panic!("message {id} came as plain text"));
+    assert!(matches!(service(87), ServiceAction::ForumTopicCreated(t) if t.title == "News"));
+    assert_eq!(got[&87].message_thread_id, Some(87));
+    assert!(matches!(service(88), ServiceAction::DeleteChatPhoto));
+    assert!(matches!(service(89), ServiceAction::VideoChatEnded { duration: 60, .. }));
+    let ServiceAction::UsersShared(users) = service(90) else { panic!("{:?}", service(90)) };
+    assert_eq!((users.request_id, users.users.iter().map(|u| u.user_id).collect::<Vec<_>>()), (3, vec![9]));
+    assert!(matches!(service(91), ServiceAction::GeneralForumTopicHidden));
+    end(&client, handle).await;
+}
+
+#[tokio::test]
 async fn a_story_reply_and_a_poll_option_reply_keep_their_targets() {
     let mut story = sent(52, private(7), user(7, "Ann"), "story answer");
     story["reply_to_story"] = json!({ "chat": private(7), "id": 44 });
