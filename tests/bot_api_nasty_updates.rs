@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use bot_api_stub::{Stub, fixture, number, run, stopped};
 use serde_json::json;
+use tokio::sync::mpsc;
+use vaegram::Error;
 use vaegram::filters;
-use vaegram::types::{CallbackQuery, Message, SharedWidgetQuery, WidgetQuery};
+use vaegram::types::{CallbackQuery, Message, ServiceAction, SharedWidgetQuery, WidgetQuery};
 
 const STORE: &str = "bot_api_nasty_updates";
 /// A well-formed inline message id: the base64url of a 24-byte inline id, as Telegram sends.
@@ -438,6 +440,61 @@ async fn a_shared_widget_query_reaches_its_handler() {
     assert_eq!(calls[0].body["widget_query_id"], json!("8123456789012340002"));
     let (id, widget_id, data) = seen.lock().unwrap().clone().unwrap();
     assert_eq!((id, widget_id, data.as_str()), (8123456789012340002, 7770011223344556677, "vote:2"));
+
+    client.stop();
+    stopped(handle).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_hostile_chat_id_wraps_instead_of_panicking_the_poll() {
+    let hostile = json!({
+        "update_id": 900000030,
+        "message": {
+            "message_id": 1030,
+            "from": { "id": 111000030, "is_bot": false, "first_name": "Foo" },
+            "chat": { "id": -111000030, "type": "group", "title": "Group" },
+            "date": 1790000130,
+            "migrate_to_chat_id": i64::MAX,
+        }
+    });
+    let after = json!({
+        "update_id": 900000031,
+        "message": {
+            "message_id": 1031,
+            "from": { "id": 111000030, "is_bot": false, "first_name": "Foo" },
+            "chat": { "id": -111000030, "type": "group", "title": "Group" },
+            "date": 1790000131,
+            "text": "after"
+        }
+    });
+    let stub = Stub::start(vec![hostile, after]).await;
+    let client = stub.client(STORE).await;
+
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    client.on_message(filters::all(), move |m: Message| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send((m.id, m.service));
+            Ok::<_, Error>(())
+        }
+    });
+    let handle = run(&client);
+
+    async fn next(seen: &mut mpsc::UnboundedReceiver<(i32, Option<ServiceAction>)>) -> (i32, Option<ServiceAction>) {
+        tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .expect("no handler ran")
+            .expect("the channel closed")
+    }
+    // A hostile server can put any `i64` here, though ids have at most 52 significant bits
+    // (https://core.telegram.org/api/bots/ids). `-CHANNEL_OFFSET - i64::MAX` is below `i64::MIN`, so the old code
+    // overflows and panics; the value wraps instead, which breaks the round trip, so only its arrival is asserted.
+    let (id, service) = next(&mut seen).await;
+    assert_eq!(id, 1030);
+    assert!(matches!(service, Some(ServiceAction::MigrateToChatId(_))));
+    // The polling task kept going: the message after the hostile one still arrives.
+    let (id, service) = next(&mut seen).await;
+    assert_eq!((id, service), (1031, None));
 
     client.stop();
     stopped(handle).await.unwrap();

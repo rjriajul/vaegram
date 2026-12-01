@@ -82,6 +82,8 @@ pub(crate) fn unsupported(what: &'static str) -> Error {
 pub(crate) struct Transport {
     pub(crate) api: BotApi,
     pub(crate) updates: mpsc::Sender<Incoming>,
+    /// Where an update the Bot API sent but this client can't read is reported, as the MTProto side reports one.
+    pub(crate) events: Arc<crate::session::Events>,
     /// The next `getUpdates` offset: one past the last update the dispatcher took.
     pub(crate) offset: AtomicI64,
     /// One past the last update handed on, queued or skipped: the offset once the dispatcher took the queue. Kept
@@ -120,10 +122,11 @@ struct SeenChats {
 }
 
 impl Transport {
-    pub(crate) fn new(api: BotApi, updates: mpsc::Sender<Incoming>) -> Transport {
+    pub(crate) fn new(api: BotApi, updates: mpsc::Sender<Incoming>, events: Arc<crate::session::Events>) -> Transport {
         Transport {
             api,
             updates,
+            events,
             offset: AtomicI64::new(0),
             handed: AtomicI64::new(0),
             failed: Mutex::new(None),
@@ -212,11 +215,12 @@ impl Transport {
             Some(SEND_MESSAGE) => self.send_message(f::messages::SendMessage::from_bytes(body)?, None).await,
             Some(EDIT_MESSAGE) => self.edit_message(f::messages::EditMessage::from_bytes(body)?, None).await,
             Some(DELETE_MESSAGES) => {
-                self.delete_messages(f::messages::DeleteMessages::from_bytes(body)?.id, None).await
+                let r = f::messages::DeleteMessages::from_bytes(body)?;
+                self.delete_messages(r.id, None, r.revoke).await
             }
             Some(DELETE_CHANNEL_MESSAGES) => {
                 let r = f::channels::DeleteMessages::from_bytes(body)?;
-                self.delete_messages(r.id, Some(channel_chat_id(&r.channel)?)).await
+                self.delete_messages(r.id, Some(channel_chat_id(&r.channel)?), true).await
             }
             Some(FORWARD_MESSAGES) => self.forward_messages(f::messages::ForwardMessages::from_bytes(body)?).await,
             Some(SET_CALLBACK_ANSWER) => {
@@ -314,6 +318,10 @@ impl Transport {
             last_name: Option<String>,
             username: Option<String>,
             #[serde(default)]
+            active_usernames: Option<Vec<String>>,
+            #[serde(default)]
+            inline_query_placeholder: Option<String>,
+            #[serde(default)]
             can_join_groups: bool,
             #[serde(default)]
             can_read_all_group_messages: bool,
@@ -349,13 +357,34 @@ impl Transport {
         user.access_hash = Some(0);
         user.first_name = Some(me.first_name);
         user.last_name = me.last_name;
-        user.username = me.username;
+        // A bot with several names sends its active ones in the list; the single `username` may be absent.
+        let active_usernames = me.active_usernames.unwrap_or_default();
+        if !active_usernames.is_empty() {
+            user.usernames = Some(
+                active_usernames
+                    .iter()
+                    .map(|username| {
+                        let u = types::Username {
+                            editable: false,
+                            active: true,
+                            deletable: false,
+                            expired: false,
+                            username: username.clone(),
+                        };
+                        base::Username::Username(u.into())
+                    })
+                    .collect(),
+            );
+        }
+        user.username = me.username.or_else(|| active_usernames.first().cloned());
         // The friendly `User` reads every capability from TL's bot flags, so the Bot API's names are mapped onto them.
         user.bot_nochats = me.is_bot && !me.can_join_groups;
         user.bot_chat_history = me.can_read_all_group_messages;
         user.bot_guestchat = me.supports_guest_queries;
         user.bot_guard = me.supports_join_request_queries;
-        user.bot_inline_placeholder = me.supports_inline_queries.then(String::new);
+        // The default placeholder is sent as nothing; the friendly flag only asks whether one is set at all.
+        user.bot_inline_placeholder =
+            me.supports_inline_queries.then(|| me.inline_query_placeholder.clone().unwrap_or_default());
         user.bot_business = me.can_connect_to_business;
         user.bot_has_main_app = me.has_main_web_app;
         user.bot_can_manage_bots = me.can_manage_bots;
@@ -534,8 +563,9 @@ impl Transport {
         }
     }
 
-    /// `chat` for a channel's messages; other ids name their chat only through the messages the bridge saw.
-    async fn delete_messages(&self, ids: Vec<i32>, chat: Option<i64>) -> Result<Vec<u8>> {
+    /// `chat` for a channel's messages; other ids name their chat only through the messages the bridge saw. The Bot
+    /// API has no "only for me" delete, so a request that didn't ask for everyone fails outside channels.
+    async fn delete_messages(&self, ids: Vec<i32>, chat: Option<i64>, revoke: bool) -> Result<Vec<u8>> {
         let mut by_chat: Vec<(i64, Vec<i32>)> = Vec::new();
         for id in ids {
             let chat = match chat.or_else(|| self.chat_of(id)) {
@@ -546,6 +576,11 @@ impl Transport {
                     ));
                 }
             };
+            // A channel's delete always goes for everyone, whatever the flag; any other chat can only be deleted
+            // for everyone, so a request that asked for less is refused before anything is sent.
+            if !revoke && chat > -CHANNEL_OFFSET {
+                return Err(unsupported("deleting messages only for this account"));
+            }
             match by_chat.iter_mut().find(|(known, _)| *known == chat) {
                 Some((_, ids)) => ids.push(id),
                 None => by_chat.push((chat, vec![id])),

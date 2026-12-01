@@ -110,8 +110,14 @@ fn thumbnail(set: &types::StickerSet) -> Option<FileLocation> {
             _ => None,
         })
         .max();
-    let stickerset = types::InputStickerSetID { id: set.id, access_hash: set.access_hash };
-    let stickerset = base::InputStickerSet::InputStickerSetID(Box::new(stickerset));
+    let stickerset = if set.id == 0 && set.access_hash == 0 {
+        // Bot API mode: the bridge gives a set no id or access hash, so its short name is the only handle.
+        let name = types::InputStickerSetShortName { short_name: set.short_name.clone() };
+        base::InputStickerSet::InputStickerSetShortName(Box::new(name))
+    } else {
+        let set_id = types::InputStickerSetID { id: set.id, access_hash: set.access_hash };
+        base::InputStickerSet::InputStickerSetID(Box::new(set_id))
+    };
     Some(FileLocation {
         location: base::InputFileLocation::InputStickerSetThumb(Box::new(types::InputStickerSetThumb {
             stickerset,
