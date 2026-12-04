@@ -1,5 +1,7 @@
 //! Garbage and hostile input against the decoders that read the network and stored sessions: TL, gzip, the
-//! transport framings, session strings and peer ids.
+//! transport framings, session strings and peer ids. More targets have a module each, run by `fuzz_loop`.
+
+mod tl;
 
 use std::io::Write;
 
@@ -188,20 +190,13 @@ fn mutated_tl_never_panics() {
     assert!(base::Message::from_bytes(&corpus[0]).is_ok());
     assert!(base::Updates::from_bytes(&corpus[corpus.len() - 1]).is_ok());
 
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    // Random bytes behind a seed's constructor id are `tl::random_bytes_never_panic_the_tl_decoders`.
     let mut too_deep = 0;
-    for _ in 0..20_000 {
+    fuzz_loop("tl/mutated", 0x9e37_79b9_7f4a_7c15, 20_000, |rng, _| {
         let seed = &corpus[rng.below(corpus.len())];
         too_deep += usize::from(packet(&rng.mutate(seed)));
-    }
+    });
     assert!(too_deep > 0, "no mutation reached the nesting limit");
-    for len in 0..512 {
-        let mut b = rng.bytes(len);
-        let seed = &corpus[rng.below(corpus.len())];
-        let n = len.min(4);
-        b[..n].copy_from_slice(&seed[..n]);
-        packet(&b);
-    }
 }
 
 // A fixed-Huffman deflate stream of one zero and then 258-byte copies, 13 bits each: ~1 KiB per 20 KiB unpacked.
@@ -249,7 +244,6 @@ fn deep_nesting_is_an_error_not_a_stack_overflow() {
 fn transports_survive_garbage() {
     let encrypted: Vec<u8> = (0..24 + 32).map(|i| i as u8 | 1).collect();
     let plain = [vec![0; 16], 8u32.to_le_bytes().to_vec(), b"abcd1234".to_vec()].concat();
-    let mut rng = Rng(7);
     for transport in [Transport::Abridged, Transport::Intermediate, Transport::PaddedIntermediate, Transport::Full] {
         let mut frames = Vec::new();
         for payload in [&encrypted[..], &plain, &(-404i32).to_le_bytes()] {
@@ -258,7 +252,7 @@ fn transports_survive_garbage() {
             let start = Framing::new(transport).frame(&mut frame);
             frames.push(frame.split_off(start));
         }
-        for i in 0..5000 {
+        fuzz_loop(&format!("transport/{transport:?}"), 7, 5000, |rng, i| {
             let input = match i % 3 {
                 2 => {
                     let n = rng.below(64);
@@ -274,7 +268,7 @@ fn transports_survive_garbage() {
             if let Ok(Some(p)) = Framing::new(transport).decode(&mut buf) {
                 assert!(p.len() <= input.len(), "{transport:?} {input:?}");
             }
-        }
+        });
         for header in [[0xff; 4], [0x7f, 0xff, 0xff, 0xff], (16u32 << 20 | 4).to_le_bytes()] {
             let mut buf = RecvBuf::default();
             buf.extend_from_slice(&header);
@@ -293,12 +287,13 @@ fn session_strings_survive_garbage() {
     s.addr = None;
     let seeds = [with_address, session_string::export(&s)];
 
-    let mut rng = Rng(3);
-    for _ in 0..10_000 {
+    fuzz_loop("session-string/mutated", 3, 10_000, |rng, _| {
         let seed = seeds[rng.below(2)].as_bytes();
         let b = rng.mutate(seed);
         let _ = session_string::parse(&String::from_utf8_lossy(&b));
-    }
+    });
+    // Every length near the layouts' boundaries, in the alphabet a session string uses.
+    let mut rng = Rng(3);
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     for len in (0..450).chain([351, 352, 362, 367, 368, 392, 435]) {
         let s: String = (0..len).map(|_| ALPHABET[rng.below(64)] as char).collect();
@@ -306,6 +301,24 @@ fn session_strings_survive_garbage() {
         let _ = session_string::parse(&format!("{}{s}", session_string::PREFIX));
         let _ = session_string::parse(&format!("1{s}"));
     }
+}
+
+/// Runs `it` for `iters` executions, or for `VAEGRAM_FUZZ_SECS` seconds when that is set, and prints the count from
+/// its own loop. `cargo test` runs the fixed count, which takes seconds; a long fuzzing run sets the variable.
+fn fuzz_loop(name: &str, seed: u64, iters: u64, mut it: impl FnMut(&mut Rng, u64)) {
+    let secs: u64 = std::env::var("VAEGRAM_FUZZ_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let start = std::time::Instant::now();
+    let mut rng = Rng(seed);
+    let mut execs = 0u64;
+    loop {
+        it(&mut rng, execs);
+        execs += 1;
+        let done = if secs == 0 { execs >= iters } else { start.elapsed().as_secs() >= secs };
+        if done {
+            break;
+        }
+    }
+    println!("[fuzz] {name}: {execs} executions in {:.1}s", start.elapsed().as_secs_f64());
 }
 
 #[test]
