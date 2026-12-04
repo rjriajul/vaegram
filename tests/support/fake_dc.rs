@@ -74,6 +74,8 @@ pub struct Shared {
     pub push_on_me: AtomicU32,
     /// Batches pushed when a difference is answered.
     pub push_on_difference: AtomicU32,
+    /// Connections are numbered from 1 as they are accepted; those up to this number answer nothing more.
+    muted: AtomicU32,
 }
 
 impl Shared {
@@ -99,6 +101,12 @@ impl Shared {
 
     pub fn differences(&self) -> u32 {
         self.differences.load(Ordering::Acquire)
+    }
+
+    /// Makes the connections open now answer nothing more, as a link that died without the OS noticing; a
+    /// connection made later answers as usual.
+    pub fn mute(&self) {
+        self.muted.store(self.connections(), Ordering::Release);
     }
 }
 
@@ -143,7 +151,7 @@ impl FakeDc {
 }
 
 async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
-    shared.connections.fetch_add(1, Ordering::AcqRel);
+    let number = shared.connections.fetch_add(1, Ordering::AcqRel) + 1;
     let (mut reader, mut writer) = stream.into_split();
     // The client's default framing: the tag, then length-prefixed packets.
     let mut tag = [0u8; 4];
@@ -167,7 +175,12 @@ async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
         if conn.close {
             return;
         }
-        for packet in conn.take_packets() {
+        let packets = conn.take_packets();
+        // A muted connection still reads and counts what the client sends, but writes nothing back.
+        if conn.shared.muted.load(Ordering::Acquire) >= number {
+            continue;
+        }
+        for packet in packets {
             let len = (packet.len() as u32).to_le_bytes();
             if writer.write_all(&len).await.is_err() || writer.write_all(&packet).await.is_err() {
                 return;
