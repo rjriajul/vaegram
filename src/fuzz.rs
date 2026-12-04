@@ -1,6 +1,8 @@
 //! Garbage and hostile input against the decoders that read the network and stored sessions: TL, gzip, the
 //! transport framings, session strings and peer ids. More targets have a module each, run by `fuzz_loop`.
 
+#[cfg(feature = "bot-api")]
+mod bot_api;
 mod parser;
 mod session;
 mod tl;
