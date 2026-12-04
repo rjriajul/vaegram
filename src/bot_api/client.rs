@@ -503,18 +503,19 @@ mod tests {
         assert!(matches!(error, Error::Timeout), "{error:?}");
     }
 
+    // The margins are wide on purpose: on a loaded 4-CPU machine the head alone once took over 300 ms to come.
     #[tokio::test]
     async fn a_file_may_take_longer_than_the_timeout_but_not_stall() {
         let pieces = vec![&b"abcde"[..]; 5];
-        let url = slow_server(pieces, Duration::from_millis(100)).await;
-        let mut file = api(&url, Duration::from_millis(300)).fetch("f").await.unwrap();
+        let url = slow_server(pieces, Duration::from_millis(300)).await;
+        let mut file = api(&url, Duration::from_secs(1)).fetch("f").await.unwrap();
         let mut got = Vec::new();
         while file.read_into(&mut got).await.unwrap() {}
-        // Half a second in all, past the 300 ms a JSON request may take.
+        // 1.5 s in all, past the 1 s a JSON request may take.
         assert_eq!(got, b"abcde".repeat(5));
 
-        let url = slow_server(vec![&b"ab"[..], &b"cd"[..]], Duration::from_millis(500)).await;
-        let mut file = api(&url, Duration::from_millis(150)).fetch("f").await.unwrap();
+        let url = slow_server(vec![&b"ab"[..], &b"cd"[..]], Duration::from_secs(3)).await;
+        let mut file = api(&url, Duration::from_secs(1)).fetch("f").await.unwrap();
         let error = file.read_into(&mut Vec::new()).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
     }
