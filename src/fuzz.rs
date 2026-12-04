@@ -1,6 +1,7 @@
 //! Garbage and hostile input against the decoders that read the network and stored sessions: TL, gzip, the
 //! transport framings, session strings and peer ids. More targets have a module each, run by `fuzz_loop`.
 
+mod parser;
 mod tl;
 
 use std::io::Write;
