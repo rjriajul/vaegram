@@ -71,6 +71,9 @@ and says how to update code written for 0.3.0.
   text: `CommandDescription::aliases` takes any iterator of strings, and the derive keeps its literals static.
 - Telegram API layer 234: 11 new functions, forum topics in the difference and in dialog replies, and the changed
   literals.
+- **Member filters:** `filters::member_change(old, new)` and `my_member_change` match a membership change on both
+  sides, each side a `MemberQuery` (`In`, `Out`, `Unrestricted`, `Admin`, `NotAdmin`, `RestrictedMember`,
+  `RestrictedNonMember` or a `Raw` status) or a list of them; `ChatMember::is_in` asks the same of one member.
 
 ### Changed
 
