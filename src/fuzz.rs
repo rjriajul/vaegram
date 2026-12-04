@@ -2,6 +2,7 @@
 //! transport framings, session strings and peer ids. More targets have a module each, run by `fuzz_loop`.
 
 mod parser;
+mod session;
 mod tl;
 
 use std::io::Write;

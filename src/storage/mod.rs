@@ -2,7 +2,7 @@
 pub(crate) mod conformance;
 mod copy;
 mod engine;
-mod file_format;
+pub(crate) mod file_format;
 mod file_storage;
 mod hybrid_storage;
 mod memory_storage;
