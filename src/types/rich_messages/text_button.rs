@@ -35,7 +35,8 @@ impl TextButton {
     /// Sets what pressing the button does.
     ///
     /// Fails with [`Error::InvalidArgument`](crate::Error::InvalidArgument) for an action that names a user (a
-    /// profile button, or a login button naming a bot), because it can't be written without looking the user up.
+    /// profile button, or a login button naming a bot), because it can't be written without looking the user up,
+    /// and for callback data outside the 1-64 bytes Telegram allows a rich message button.
     pub fn action(mut self, action: InlineAction) -> Result<Self> {
         let button = InlineKeyboardButton {
             text: String::new(),
@@ -101,5 +102,13 @@ mod tests {
     fn an_action_naming_a_user_is_refused() {
         let e = TextButton::new("me").action(InlineAction::UserProfile(42)).err();
         assert!(matches!(e, Some(Error::InvalidArgument(_))), "{e:?}");
+    }
+
+    #[test]
+    fn callback_data_must_be_1_to_64_bytes() {
+        let action = |data: String| TextButton::new("go").action(InlineAction::Callback(data));
+        assert!(action("x".repeat(64)).is_ok());
+        assert!(matches!(action("x".repeat(65)), Err(Error::InvalidArgument(_))));
+        assert!(matches!(action(String::new()), Err(Error::InvalidArgument(_))));
     }
 }

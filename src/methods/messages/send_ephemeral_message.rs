@@ -231,6 +231,7 @@ impl<'a> SendEphemeralMessage<'a> {
     }
 
     async fn send(mut self) -> Result<EphemeralMessage> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         // Only `Message::reply_ephemeral` builds a request without a receiver: its message had no sender user.
         let receiver = self.receiver_user_id.take().ok_or(Error::InvalidArgument("this message has no sender user"))?;

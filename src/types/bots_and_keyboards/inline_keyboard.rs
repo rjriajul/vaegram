@@ -82,8 +82,54 @@ impl InlineKeyboardMarkup {
         self
     }
 
+    /// Checks the keyboard against what Telegram accepts, returning the first button it would refuse. Nothing is
+    /// sent, so calling this inside a handler fails a bad keyboard early instead of on the send.
+    ///
+    /// A [`Callback`](InlineAction::Callback) or [`CallbackWithPassword`](InlineAction::CallbackWithPassword)
+    /// button's data must be 1-64 bytes of UTF-8, and a [`Pay`](InlineAction::Pay) or
+    /// [`CallbackGame`](InlineAction::CallbackGame) button must be the first button of the first row that has a
+    /// button. Empty rows are skipped, as they are when the keyboard is sent.
+    ///
+    /// ```
+    /// use vaegram::types::InlineKeyboardMarkup;
+    ///
+    /// assert!(InlineKeyboardMarkup::default().callback("Buy", "buy:42").validate().is_ok());
+    /// assert!(InlineKeyboardMarkup::default().callback("Buy", "x".repeat(65)).validate().is_err());
+    /// ```
+    pub fn validate(&self) -> Result<()> {
+        let mut row_index = 0;
+        for row in self.rows.iter().filter(|row| !row.is_empty()) {
+            row_index += 1;
+            for (column, button) in row.iter().enumerate() {
+                let reason = match &button.action {
+                    InlineAction::Callback(data) | InlineAction::CallbackWithPassword(data) => {
+                        if (1..=64).contains(&data.len()) {
+                            continue;
+                        }
+                        "callback data must be 1-64 bytes"
+                    }
+                    InlineAction::Pay if row_index != 1 || column != 0 => {
+                        "pay must be the first button of the first row"
+                    }
+                    InlineAction::CallbackGame if row_index != 1 || column != 0 => {
+                        "callback game must be the first button of the first row"
+                    }
+                    _ => continue,
+                };
+                return Err(Error::InvalidKeyboard {
+                    row: row_index,
+                    button: column + 1,
+                    text: button.text.clone(),
+                    reason,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Resolves the users that profile and login buttons name. Each user not known yet costs a request.
     pub(crate) async fn write(&self, client: &Client) -> Result<base::ReplyMarkup> {
+        self.validate()?;
         let mut rows = Vec::with_capacity(self.rows.len());
         for row in self.rows.iter().filter(|row| !row.is_empty()) {
             let mut buttons = Vec::with_capacity(row.len());
@@ -307,9 +353,17 @@ impl InlineKeyboardButton {
         self.write_with(user)
     }
 
-    /// Without a client, so a profile button or a login button naming a bot is refused.
+    /// Without a client, so a profile button or a login button naming a bot is refused. So is callback data outside
+    /// the 1-64 bytes Telegram documents, since nothing else checks a single button written this way.
     pub(crate) fn write_offline(&self) -> Result<base::KeyboardInlineButton> {
-        self.write_with(None)
+        match &self.action {
+            InlineAction::Callback(data) | InlineAction::CallbackWithPassword(data)
+                if !(1..=64).contains(&data.len()) =>
+            {
+                Err(Error::InvalidArgument("callback data must be 1-64 bytes"))
+            }
+            _ => self.write_with(None),
+        }
     }
 
     fn write_with(&self, user: Option<base::InputUser>) -> Result<base::KeyboardInlineButton> {
@@ -417,6 +471,56 @@ mod tests {
         assert_eq!(keyboard.rows.len(), 3);
         let rows = inline(keyboard.write(&Client::offline()).await.unwrap()).rows;
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn callback_data_must_be_1_to_64_bytes() {
+        let keyboard = |data: String| InlineKeyboardMarkup::new([vec![InlineKeyboardButton::callback("Buy", data)]]);
+        let error = keyboard(String::new()).validate().unwrap_err();
+        assert!(matches!(
+            error,
+            Error::InvalidKeyboard { row: 1, button: 1, ref text, .. } if text == "Buy"
+        ));
+        assert!(keyboard("x".repeat(64)).validate().is_ok());
+        assert!(keyboard("x".repeat(65)).validate().is_err());
+        // The limit is UTF-8 bytes: 32 two-byte characters fit exactly, 33 don't.
+        assert!(keyboard("é".repeat(32)).validate().is_ok());
+        assert!(keyboard("é".repeat(33)).validate().is_err());
+        // The password variant carries the same data and has the same limit.
+        let password = InlineKeyboardMarkup::new([vec![InlineKeyboardButton::callback_with_password("Buy", "")]]);
+        assert!(matches!(password.validate(), Err(Error::InvalidKeyboard { button: 1, .. })));
+    }
+
+    #[test]
+    fn pay_and_game_belong_to_the_first_button_of_the_first_row() {
+        let pay = InlineKeyboardMarkup::default().callback("a", "a").row().button(InlineKeyboardButton::pay("Buy"));
+        let error = pay.validate().unwrap_err();
+        assert!(matches!(
+            error,
+            Error::InvalidKeyboard { row: 2, button: 1, ref text, .. } if text == "Buy"
+        ));
+
+        let game = InlineKeyboardMarkup::new([vec![
+            InlineKeyboardButton::disabled("x"),
+            InlineKeyboardButton::callback_game("Game"),
+        ]]);
+        assert!(matches!(game.validate(), Err(Error::InvalidKeyboard { row: 1, button: 2, .. })));
+
+        // Empty rows are skipped, as they are when sending: `pay` is still on the first row that carries a button.
+        let skipped = InlineKeyboardMarkup::new([vec![], vec![InlineKeyboardButton::pay("Pay")]]);
+        assert!(skipped.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_bad_button_is_refused_before_any_lookup() {
+        let keyboard = InlineKeyboardMarkup::new([
+            vec![InlineKeyboardButton::user_profile("Someone", 7)],
+            vec![InlineKeyboardButton::callback("Go", "")],
+        ]);
+        assert!(matches!(
+            keyboard.write(&Client::offline()).await,
+            Err(Error::InvalidKeyboard { row: 2, button: 1, .. })
+        ));
     }
 
     #[test]

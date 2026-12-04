@@ -74,6 +74,10 @@ and says how to update code written for 0.3.0.
 - **Member filters:** `filters::member_change(old, new)` and `my_member_change` match a membership change on both
   sides, each side a `MemberQuery` (`In`, `Out`, `Unrestricted`, `Admin`, `NotAdmin`, `RestrictedMember`,
   `RestrictedNonMember` or a `Raw` status) or a list of them; `ChatMember::is_in` asks the same of one member.
+- `InlineKeyboardMarkup::validate`, `ReplyKeyboardMarkup::validate` and `ForceReply::validate` check a keyboard
+  against Telegram's documented limits (callback data 1-64 bytes, `pay` and game buttons first in the first row, a
+  1-64 character placeholder) and name the offending button or value in the new
+  `Error::InvalidKeyboard { row, button, text, reason }`.
 
 ### Changed
 
@@ -161,6 +165,10 @@ and says how to update code written for 0.3.0.
   `ClientBuilder::upload_connections` still sets the count, with two parts on each as before.
 - A download of known size by a user account without Premium keeps two chunks in flight on each of its 4 connections
   instead of one: 4 MiB rather than 2 MiB. Premium downloads, a bot's, and those a CDN serves go as before.
+- Sending or editing a message, or answering an inline query, with a keyboard that breaks the limits `validate`
+  checks now fails with `Error::InvalidKeyboard` before any request is made, including name lookups and uploads,
+  instead of with a `400` error from Telegram. `RichButton::new` and `TextButton::action` refuse callback data
+  outside 1-64 bytes with `Error::InvalidArgument`.
 
 ### Removed
 

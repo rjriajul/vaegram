@@ -94,6 +94,7 @@ impl EditMessageText<'_> {
     }
 
     async fn send(self) -> Result<Message> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         let preview = if self.apply_client_default {
             client.link_preview(self.link_preview_options.as_ref())
