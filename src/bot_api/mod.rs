@@ -13,7 +13,7 @@
 
 pub(crate) mod bridge;
 mod client;
-mod convert;
+pub(crate) mod convert;
 mod input_file;
 mod media;
 mod polling;
