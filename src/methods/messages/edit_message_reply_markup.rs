@@ -49,6 +49,9 @@ impl EditMessageReplyMarkup<'_> {
     }
 
     async fn send(self) -> Result<Message> {
+        if let Some(markup) = &self.reply_markup {
+            markup.validate()?;
+        }
         let client = self.client;
         let (chat_id, peer) = client.resolve(&self.chat_id).await?;
         let request = functions::messages::EditMessage {

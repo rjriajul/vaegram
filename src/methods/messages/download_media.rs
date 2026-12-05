@@ -1,5 +1,4 @@
 use std::future::poll_fn;
-use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -7,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 
 use crate::Client;
@@ -154,12 +152,12 @@ impl<'a> DownloadMedia<'a> {
         }
         // The file is written next to its destination, so the final rename stays on one filesystem.
         let (temp, file) = TempFile::create(path)?;
-        let sink = Sink::File(tokio::sync::Mutex::new(tokio::fs::File::from_std(file)));
+        let sink = Sink::File(Arc::new(file));
+        // If this is cancelled or a chunk fails, writes already handed to blocking threads finish on their own handle
+        // after `temp` deletes the file: Unix unlinks it at once, and Windows deletes it once the last handle closes.
+        // The destination is never touched.
         self.download(&sink).await?;
-        if let Sink::File(file) = &sink {
-            file.lock().await.flush().await?;
-        }
-        // A file that is still open can't be renamed over on Windows.
+        // A file that is still open can't be renamed over on Windows; every write was awaited, so this closes it.
         drop(sink);
         temp.rename_to(path).await
     }
@@ -592,7 +590,9 @@ fn fresh_reference(media: base::MessageMedia, file_id: i64) -> Option<Vec<u8>> {
 
 enum Sink {
     Memory(Mutex<Vec<u8>>),
-    File(tokio::sync::Mutex<tokio::fs::File>),
+    // Shared with the blocking threads that write it: each chunk goes to its own offset, so the workers' chunks
+    // neither wait for each other nor move a cursor.
+    File(Arc<std::fs::File>),
     // Each chunk waits for the ones before it, so a slow chunk holds back at most one per worker.
     Stream { sent: watch::Sender<u64>, chunks: mpsc::Sender<Vec<u8>> },
 }
@@ -622,9 +622,12 @@ impl Sink {
                 out[start..end].copy_from_slice(&bytes);
             }
             Sink::File(file) => {
-                let mut file = file.lock().await;
-                file.seek(SeekFrom::Start(at)).await?;
-                file.write_all(&bytes).await?;
+                if !bytes.is_empty() {
+                    let file = file.clone();
+                    // The chunk moves into the write, so its bytes aren't copied again on the way to the disk.
+                    let wrote = tokio::task::spawn_blocking(move || write_whole_at(&file, &bytes, at));
+                    wrote.await.map_err(std::io::Error::other)??;
+                }
             }
             Sink::Stream { sent, chunks } => {
                 let mut turn = sent.subscribe();
@@ -641,6 +644,41 @@ impl Sink {
         }
         Ok(written)
     }
+}
+
+/// Writes all of `bytes` at byte `at` of `file`, wherever its cursor is.
+#[cfg(unix)]
+fn write_whole_at(file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
+
+#[cfg(windows)]
+fn write_whole_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        match file.seek_write(bytes, at) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+// No positional write here, so a cursor takes one chunk at a time. The lock is one for the process, not one per file:
+// these targets are rare enough that a second sink type isn't worth it, so downloads to different files queue too.
+#[cfg(not(any(unix, windows)))]
+fn write_whole_at(mut file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    static CURSOR: Mutex<()> = Mutex::new(());
+    // The lock guards no data, so a panic elsewhere while holding it leaves nothing to distrust.
+    let _one_at_a_time = CURSOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(bytes)
 }
 
 #[cfg(test)]
@@ -711,6 +749,20 @@ mod tests {
         }
         let Sink::Memory(out) = sink else { unreachable!() };
         assert_eq!(out.into_inner().unwrap(), b"abcdefgh");
+    }
+
+    #[tokio::test]
+    async fn writes_chunks_to_a_file_at_their_offsets_whatever_their_order() {
+        let dir = scratch("offsets");
+        let path = dir.join("out.bin");
+        let (sink, window) = (Sink::File(Arc::new(std::fs::File::create(&path).unwrap())), Window::ALL);
+        // The last chunk first and all three at once, as the workers of a download write them.
+        let chunks = [(6, &b"gh"[..]), (0, b"abc"), (3, b"def")];
+        let writes = chunks.map(|(offset, chunk)| sink.write_at(&window, offset, chunk.to_vec()));
+        assert_eq!(try_join_all(writes.into_iter()).await.unwrap(), [2, 3, 3]);
+        drop(sink);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdefgh");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -1452,23 +1504,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_user_account_keeps_4_chunks_in_flight_unpaced() {
+    async fn a_user_account_keeps_2_chunks_in_flight_on_each_of_4_connections_unpaced() {
         let (client, c) = (Client::offline(), CHUNK as usize);
         as_user(&client);
         let mut dc = slow_dc(&client, 8);
         let start = Instant::now();
         assert_eq!(client.download_media(document(2, 16 * c)).await.unwrap().len(), 16 * c);
         let requests = requests(&mut dc, start);
+        // The first chunk alone; once it's in, a second later, 8 at once.
         let second = Duration::from_secs(1);
-        let first: Vec<_> = requests[..5].iter().map(|r| r.1).collect();
-        assert_eq!(first, [Duration::ZERO, second, second, second, second]);
+        let at: Vec<_> = requests[..9].iter().map(|r| r.1).collect();
+        assert_eq!((at[0], &at[1..]), (Duration::ZERO, &[second; 8][..]));
+        // No connection ever has a third chunk asked for, so 8 on 4 connections are 2 on each.
+        assert_eq!(requests.iter().map(|r| r.2).max(), Some(2), "{requests:?}");
         assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_bots_download_under_8_mib_goes_as_a_users() {
+    async fn a_bots_download_under_8_mib_goes_ungated_on_4_connections_with_one_chunk_on_each() {
         let c = CHUNK as usize;
-        for bot in [true, false] {
+        // A bot keeps one chunk in flight on each connection, a user account two.
+        for (bot, last) in [(true, 2), (false, 1)] {
             let client = Client::offline();
             if !bot {
                 as_user(&client);
@@ -1477,10 +1533,11 @@ mod tests {
             let start = Instant::now();
             assert_eq!(client.download_media(document(2, 6 * c)).await.unwrap().len(), 6 * c);
             let requests = requests(&mut dc, start);
-            // The first chunk alone, 4 at once on 4 connections when it's in, and the last when one of those is.
+            // The first chunk alone, and 4 at once on 4 connections when it's in. The last goes with them on a user
+            // account, and when one of those is in on a bot.
             let second = Duration::from_secs(1);
             let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-            assert_eq!(at, [Duration::ZERO, second, second, second, second, 2 * second], "bot: {bot}");
+            assert_eq!(at, [Duration::ZERO, second, second, second, second, last * second], "bot: {bot}");
             assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4, "bot: {bot}");
         }
     }

@@ -334,13 +334,13 @@ impl ClientBuilder {
     /// How many connections a download opens to the file's DC, and to its CDN, 1 to 8. A bot's download of 8 MiB
     /// or more opens 8 by default and keeps one `upload.getFile` in flight on each, across the large downloads from
     /// that DC: measured from one bot, more than one per connection drew 27 to 78 getFile FLOOD_WAITs per 500 MiB at
-    /// any pace. That holds 4 MiB in flight per download, against 2 MiB before. A smaller download, or one of
-    /// unknown size (anything fetched by file_id, a large file too), goes as a user account's, as before: 4
-    /// connections with one chunk in flight on each, or 8 with 4 each with Premium, and one of unknown size one
-    /// chunk at a time. Running beside large ones, it adds its own requests on up to 4 of those connections, as
-    /// before; nothing is measured for those. Without this option a CDN keeps the connections it had before: 4,
-    /// 8 with Premium. Out of range fails [`start`](Self::start) and [`connect`](Self::connect) with
-    /// `Error::InvalidArgument`.
+    /// any pace. That holds 4 MiB in flight per download, against 2 MiB before. A smaller one by a bot goes as
+    /// before: 4 connections with one chunk in flight on each. Running beside large ones, it adds its own requests
+    /// on up to 4 of those connections, as before; nothing is measured for those. A user account's download opens
+    /// 4 and keeps two chunks in flight on each, 4 MiB against 2 MiB before, or 8 with 4 on each with Premium. One
+    /// of unknown size (anything fetched by file_id, a large file too) goes one chunk at a time, whatever the
+    /// account. Without this option a CDN keeps the connections it had before: 4, 8 with Premium. Out of range
+    /// fails [`start`](Self::start) and [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn download_connections(mut self, n: usize) -> Self {
         self.transfer_settings.download.connections = Some(n);
         self
@@ -350,8 +350,9 @@ impl ClientBuilder {
     /// parts in flight on each, so it holds 16 parts (8 MiB) in memory per upload: ten at once hold 80 MiB. That
     /// is 2 per connection for one upload, not across uploads: two large bot uploads at once put 4 parts on each
     /// connection, which is not measured. A smaller one goes as a user account's: 4 with 2 each, or 8 with 1 each
-    /// with Premium. Out of range fails [`start`](Self::start) and [`connect`](Self::connect) with
-    /// `Error::InvalidArgument`.
+    /// with Premium. A user account's upload of 8 MiB or more opens 8 with 1 each without Premium too, unless
+    /// the account is in DC 2 or DC 4. The connections set here carry 2 parts each, or 1 each with Premium. Out
+    /// of range fails [`start`](Self::start) and [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn upload_connections(mut self, n: usize) -> Self {
         self.transfer_settings.upload.connections = Some(n);
         self
@@ -1277,7 +1278,8 @@ impl Client {
     /// too; when that lookup failed, an account not stored as a bot counts as a user.
     pub(crate) fn transfer_plan(&self, direction: Direction, premium: bool, bytes: Option<u64>) -> Plan {
         let bot = self.0.me.lock().unwrap().is_bot;
-        self.0.transfer_settings.plan(direction, bot, premium, bytes)
+        let home = self.0.session.read().unwrap().dc_id();
+        self.0.transfer_settings.plan(direction, bot, premium, bytes, home)
     }
 
     /// The pacer the parts of transfers to `dc_id` in `direction` that go as `plan` share, `None` when unpaced.
@@ -1561,10 +1563,10 @@ mod tests {
         let builder = Client::builder("set", 1, "hash").download_connections(3).max_upload_bytes_per_sec(None);
         let settings = builder.transfer_settings;
         let large = Some(LARGE);
-        assert_eq!(settings.plan(Direction::Download, true, false, large).shape.connections, 3);
-        assert_eq!(settings.plan(Direction::Upload, true, false, large).rate, None);
+        assert_eq!(settings.plan(Direction::Download, true, false, large, 2).shape.connections, 3);
+        assert_eq!(settings.plan(Direction::Upload, true, false, large, 2).rate, None);
         let set = Client::builder("set", 1, "hash").max_download_bytes_per_sec(Some(1 << 20)).transfer_settings;
-        let rate = |bot| set.plan(Direction::Download, bot, false, large).rate;
+        let rate = |bot| set.plan(Direction::Download, bot, false, large, 2).rate;
         assert_eq!((rate(true), rate(false)), (Some(1 << 20), Some(1 << 20)));
     }
 

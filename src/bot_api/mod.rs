@@ -1,19 +1,19 @@
 //! A bot that talks to Telegram through the Bot API over HTTPS (feature `bot-api`), instead of an MTProto session.
 //!
 //! [`BotApi::invoke`] sends any method of [`raw::methods`]; the answers are the types of [`raw::types`], generated
-//! from the Bot API's specification by `tools/botapi/gen.py`.
+//! from the Bot API's specification by the `gen` command of `tools/botapi`.
 //!
 //! [`ClientBuilder::bot_api`](crate::ClientBuilder::bot_api) goes further: a whole [`Client`](crate::Client) over
 //! the Bot API, with the same friendly methods, types and handlers as over MTProto. A request it can't map yet
 //! fails with [`Unsupported`]. Its updates come from a `getUpdates` poll, or from the bot's webhook through a
 //! [`Webhook`].
 //!
-//! Experimental: part of the 0.4.0 nightlies and may change in any of them. The [`raw`] types and methods follow
+//! Experimental: it may change in any 0.4.x release. The [`raw`] types and methods follow
 //! Telegram's spec and are exempt from semver, as that module says.
 
 pub(crate) mod bridge;
 mod client;
-mod convert;
+pub(crate) mod convert;
 mod input_file;
 mod media;
 mod polling;

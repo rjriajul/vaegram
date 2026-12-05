@@ -1,5 +1,5 @@
 use crate::dispatcher::Entities;
-use crate::enums::ChatMemberStatus;
+use crate::enums::{ChatMemberStatus, MemberQuery};
 use crate::raw::base;
 use crate::types::{Chat, ChatPermissions, ChatPrivileges, User};
 use crate::utils::get_peer_id;
@@ -53,6 +53,29 @@ impl ChatMember {
             promoted_by: None,
             restricted_by: None,
             can_be_edited: false,
+        }
+    }
+
+    /// Whether this member falls in `query`. A user not in the chat on one side of a change has no `ChatMember`
+    /// there; the membership filters treat that side as [`MemberQuery::Out`] or [`MemberQuery::Raw`] of
+    /// [`ChatMemberStatus::Left`].
+    pub fn is_in(&self, query: MemberQuery) -> bool {
+        match query {
+            MemberQuery::In => self.is_member,
+            MemberQuery::Out => !self.is_member,
+            MemberQuery::Unrestricted => matches!(
+                self.status,
+                ChatMemberStatus::Owner | ChatMemberStatus::Administrator | ChatMemberStatus::Member
+            ),
+            MemberQuery::Admin => {
+                matches!(self.status, ChatMemberStatus::Owner | ChatMemberStatus::Administrator)
+            }
+            MemberQuery::NotAdmin => {
+                self.is_member && matches!(self.status, ChatMemberStatus::Member | ChatMemberStatus::Restricted)
+            }
+            MemberQuery::RestrictedMember => self.status == ChatMemberStatus::Restricted && self.is_member,
+            MemberQuery::RestrictedNonMember => self.status == ChatMemberStatus::Restricted && !self.is_member,
+            MemberQuery::Raw(status) => self.status == status,
         }
     }
 
@@ -147,7 +170,7 @@ impl ChatMember {
 mod tests {
     use super::ChatMember;
     use crate::dispatcher::Entities;
-    use crate::enums::ChatMemberStatus;
+    use crate::enums::{ChatMemberStatus, MemberQuery};
     use crate::raw::{base, types};
     use crate::types::{Chat, ChatPermissions, ChatPrivileges};
     use crate::utils::{get_channel_id, get_peer};
@@ -240,5 +263,44 @@ mod tests {
         let admin = ChatMember::parse_chat(&base::ChatParticipant::ChatParticipantAdmin(Box::new(admin)), &entities);
         assert_eq!(admin.invited_by.map(|u| u.id), Some(5));
         assert_eq!((admin.promoted_by, admin.can_be_edited), (None, false));
+    }
+
+    fn member(status: ChatMemberStatus, is_member: bool) -> ChatMember {
+        ChatMember { is_member, ..ChatMember::new(7, status, &Entities::default()) }
+    }
+
+    #[test]
+    fn queries_split_members_by_status_and_membership() {
+        use ChatMemberStatus as S;
+        const QUERIES: [MemberQuery; 7] = [
+            MemberQuery::In,
+            MemberQuery::Out,
+            MemberQuery::Unrestricted,
+            MemberQuery::Admin,
+            MemberQuery::NotAdmin,
+            MemberQuery::RestrictedMember,
+            MemberQuery::RestrictedNonMember,
+        ];
+        let cases = [
+            (S::Owner, true, [true, false, true, true, false, false, false]),
+            (S::Administrator, true, [true, false, true, true, false, false, false]),
+            (S::Member, true, [true, false, true, false, true, false, false]),
+            (S::Restricted, true, [true, false, false, false, true, true, false]),
+            (S::Restricted, false, [false, true, false, false, false, false, true]),
+            (S::Left, false, [false, true, false, false, false, false, false]),
+            (S::Banned, false, [false, true, false, false, false, false, false]),
+        ];
+        for (status, is_member, expected) in cases {
+            let member = member(status, is_member);
+            assert_eq!(QUERIES.map(|query| member.is_in(query)), expected, "{status:?} in={is_member}");
+            for raw in [S::Owner, S::Administrator, S::Member, S::Restricted, S::Left, S::Banned] {
+                assert_eq!(member.is_in(MemberQuery::Raw(raw)), status == raw, "{status:?} against {raw:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_converts_to_a_raw_query() {
+        assert_eq!(MemberQuery::from(ChatMemberStatus::Banned), MemberQuery::Raw(ChatMemberStatus::Banned));
     }
 }

@@ -42,8 +42,8 @@ async fn test_server_sends_and_resends_a_code() {
         Client::builder("target/vaegram-live-test-login", api_id, api_hash).test_mode().connect().await.unwrap();
     assert!(!client.is_authorized().await.unwrap());
 
-    // Telegram stopped making accounts for `99966` numbers in January 2026 (tdlib/td#3083), so the code it sends
-    // can't sign in; the sign-in itself is covered by `test_session_is_on_the_test_servers`.
+    // Telegram stopped making accounts for `99966` numbers in January 2026, so the code it sends can't sign in; the
+    // sign-in itself is covered by `test_session_is_on_the_test_servers`.
     let phone = test_number();
     let hash = match client.send_code(&phone).await {
         Ok(code) => code.phone_code_hash,

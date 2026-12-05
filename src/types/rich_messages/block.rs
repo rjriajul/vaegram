@@ -542,7 +542,8 @@ impl RichButton {
     /// Converts an inline keyboard button into a rich message button.
     ///
     /// Fails for a button that names a user (a profile button, or a login button naming a bot), because it
-    /// can't be written without looking the user up.
+    /// can't be written without looking the user up, and for callback data outside the 1-64 bytes Telegram allows a
+    /// rich message button.
     pub fn new(button: &InlineKeyboardButton) -> Result<Self> {
         let base::KeyboardInlineButton::KeyboardInlineButton(b) = button.write_offline()?;
         Ok(RichButton { text: b.text, kind: b.r#type, style: RichButtonStyle::Default })

@@ -23,13 +23,28 @@ pub enum ReplyMarkup {
 }
 
 impl ReplyMarkup {
+    /// Checks the markup as its own `validate` does; a keyboard removal has nothing to check.
+    pub(crate) fn validate(&self) -> Result<()> {
+        match self {
+            ReplyMarkup::Inline(m) => m.validate(),
+            ReplyMarkup::Keyboard(m) => m.validate(),
+            ReplyMarkup::Remove(_) => Ok(()),
+            ReplyMarkup::ForceReply(m) => m.validate(),
+        }
+    }
+
+    /// Checks a request's markup, if it has one, before anything is resolved or uploaded for the request.
+    pub(crate) fn validate_option(markup: Option<&ReplyMarkup>) -> Result<()> {
+        markup.map_or(Ok(()), ReplyMarkup::validate)
+    }
+
     /// Looks up the users that profile and login buttons name, which can take requests.
     pub(crate) async fn write(&self, client: &Client) -> Result<base::ReplyMarkup> {
         Ok(match self {
             ReplyMarkup::Inline(m) => m.write(client).await?,
-            ReplyMarkup::Keyboard(m) => m.write(),
+            ReplyMarkup::Keyboard(m) => m.write()?,
             ReplyMarkup::Remove(m) => m.write(),
-            ReplyMarkup::ForceReply(m) => m.write(),
+            ReplyMarkup::ForceReply(m) => m.write()?,
         })
     }
 
@@ -299,6 +314,7 @@ mod tests {
         ]);
         let inline = InlineKeyboardMarkup::new([
             vec![
+                InlineKeyboardButton::pay("pay"),
                 InlineKeyboardButton::web_app("app", WebAppInfo::new("https://a.b/app")),
                 InlineKeyboardButton::login_url(
                     "login",
@@ -315,7 +331,6 @@ mod tests {
                         .allow_channel_chats(true),
                 ),
                 InlineKeyboardButton::switch_inline_query_chosen_chat("none", SwitchInlineQueryChosenChat::new("")),
-                InlineKeyboardButton::pay("pay"),
                 InlineKeyboardButton::callback_with_password("pw", "secret-data").icon_custom_emoji_id(8),
             ],
         ]);

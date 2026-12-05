@@ -91,8 +91,10 @@ impl AnswerInlineQuery<'_> {
     }
 
     async fn send(self) -> Result<()> {
-        let mut results = Vec::with_capacity(self.results.len());
-        for r in self.results {
+        // Every keyboard is checked before the first result is written, since writing one can make requests.
+        let checked = self.results.into_iter().map(InlineQueryResult::check).collect::<Result<Vec<_>>>()?;
+        let mut results = Vec::with_capacity(checked.len());
+        for r in checked {
             results.push(r.write(self.client).await?);
         }
         let (switch_pm, switch_webview) = match self.button {

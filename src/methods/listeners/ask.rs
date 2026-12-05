@@ -197,7 +197,7 @@ mod tests {
     async fn prompt_options_reach_the_request() {
         let (client, mut requests) = Client::scripted_raw(vec![Ok(sent(9))]);
         let markup = ForceReply::new().placeholder("name");
-        let expected = markup.write().to_bytes();
+        let expected = markup.write().unwrap().to_bytes();
         let waiter = tokio::spawn({
             let client = client.clone();
             async move { client.ask("me", "Your name?").prompt(|q| q.reply_markup(markup)).await }

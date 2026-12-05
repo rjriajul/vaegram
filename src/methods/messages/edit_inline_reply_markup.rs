@@ -45,6 +45,9 @@ impl EditInlineReplyMarkup<'_> {
     }
 
     async fn send(self) -> Result<()> {
+        if let Some(markup) = &self.reply_markup {
+            markup.validate()?;
+        }
         if self.inline_message_id.is_placeholder() {
             return Err(Error::InvalidArgument("the Bot API sent an inline message id this layer can't decode"));
         }

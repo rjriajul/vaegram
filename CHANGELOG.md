@@ -3,10 +3,9 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-0.4.0 is in the `0.4.0-nightly.*` series until it is released. Each breaking change below is marked **Breaking:**
-and says how to update code written for 0.3.0.
+## [0.4.0] - 2026-12-05
 
-## [0.4.0] - unreleased
+Each breaking change below is marked **Breaking:** and says how to update code written for 0.3.0.
 
 ### Added
 
@@ -28,11 +27,11 @@ and says how to update code written for 0.3.0.
 - **Keyboard builders:** `InlineKeyboardMarkup` and `ReplyKeyboardMarkup` gain chained `button`, `buttons`,
   `callback`, `url`, `text` and `row` methods, which add to the last row or start the next one; empty rows are
   skipped when sent.
-- **Bot API mode (experimental):** feature `bot-api` adds `bot_api::BotApi`, a raw client for the HTTPS Bot API, and
-  `ClientBuilder::bot_api`, which sends the whole friendly `Client` through it. Updates come from `getUpdates` with
-  `run`, or from a webhook: `Client::webhook` builds a receiver that checks the secret token and drops a repeated
-  delivery, `delete_webhook` switches back, and `get_webhook_info` shows the webhook's state. Feature
-  `webhook-server` adds `bot_api::Webhook::serve`, a built-in HTTP server for it.
+- **Bot API mode (experimental: it may change in any 0.4.x release):** feature `bot-api` adds `bot_api::BotApi`, a
+  raw client for the HTTPS Bot API, and `ClientBuilder::bot_api`, which sends the whole friendly `Client` through it.
+  Updates come from `getUpdates` with `run`, or from a webhook: `Client::webhook` builds a receiver that checks the
+  secret token and drops a repeated delivery, `delete_webhook` switches back, and `get_webhook_info` shows the
+  webhook's state. Feature `webhook-server` adds `bot_api::Webhook::serve`, a built-in HTTP server for it.
 - **Bot API 10.5 types:** `bot_api::raw` holds the 426 types and 194 methods of Bot API 10.5, and requests that upload
   files go out as multipart. Telegram's errors come back as `Error::Rpc`, with `retry_after` on `FLOOD_WAIT`.
 - **Per-chat send limits:** `ChatRateLimits` caps what goes to any one chat (a message a second, and 20 a minute in a
@@ -71,6 +70,13 @@ and says how to update code written for 0.3.0.
   text: `CommandDescription::aliases` takes any iterator of strings, and the derive keeps its literals static.
 - Telegram API layer 234: 11 new functions, forum topics in the difference and in dialog replies, and the changed
   literals.
+- **Member filters:** `filters::member_change(old, new)` and `my_member_change` match a membership change on both
+  sides, each side a `MemberQuery` (`In`, `Out`, `Unrestricted`, `Admin`, `NotAdmin`, `RestrictedMember`,
+  `RestrictedNonMember` or a `Raw` status) or a list of them; `ChatMember::is_in` asks the same of one member.
+- `InlineKeyboardMarkup::validate`, `ReplyKeyboardMarkup::validate` and `ForceReply::validate` check a keyboard
+  against Telegram's documented limits (callback data 1-64 bytes, `pay` and game buttons first in the first row, a
+  1-64 character placeholder) and name the offending button or value in the new
+  `Error::InvalidKeyboard { row, button, text, reason }`.
 
 ### Changed
 
@@ -78,18 +84,6 @@ and says how to update code written for 0.3.0.
   `User::needs_inline_query_location`, matching Bot API 10.5; rename the field reads.
 - **Breaking:** `TransactionPartner::AffiliateProgram`'s `sponsor_user` is `Option<User>` instead of `User`: a
   commission can arrive with no sponsoring bot named, which 0.3.0 had no way to say. Match it as `Some(user)`.
-- **Breaking:** `dialogue::MemoryStorage` is `dialogue::DialogueMemoryStorage` and `dialogue::Record` is
-  `dialogue::DialogueRecord`, apart from the session `storage::MemoryStorage` and `storage::recording::Record`;
-  `test::Recorder` is `test::CallRecorder`, apart from `storage::recording::Recorder`. All three are new in 0.4.0, so
-  no released code breaks.
-- **Breaking:** `conversation::Answer` is `#[non_exhaustive]`, so an exhaustive `match` over it needs a `_` arm.
-- **Breaking:** the command help types drop their lifetime: `CommandDescription` and `CommandDescriptions` hold
-  `Cow<'static, …>` strings and slices, so `CommandDescriptions<'static>` is now `CommandDescriptions`, and neither
-  is `Copy`. `CommandDescription::aliases` is no longer `const` and takes any iterator of strings (`.aliases(["b"])`)
-  instead of a `&[&str]`; `CommandDescriptions::new` takes a `'static` slice, so a list built at run time goes
-  through `CommandDescriptions::owned`.
-- **Breaking:** `DialogueRouter::key` takes `Option<i64>` ids and returns `Option<DialogueKey>`, keyed under the
-  dialogue's `Scope`, so no `0` sentinel; steps are documented to run in registration order, first match wins.
 - `bot_api::raw` is documented as exempt from semver: a Bot API update may add or change a raw type, field or method
   in any 0.4.x release.
 - **Breaking:** the raw API (`vaegram::raw`, what `Client::invoke` sends) follows layer 234 rather than 233. The
@@ -141,27 +135,28 @@ and says how to update code written for 0.3.0.
   `stop_with_timeout` deadline is cancelled and reported with `Error::Timeout`.
 - Forum topics carried by differences, dialogs and message pages are cached, so a page of messages or a dialog no
   longer resolves the same topic again.
-- The client-passed-in handler style of `0.4.0-nightly.1` was reverted: handlers are written as `|msg|` and
-  shortcuts as `msg.reply(..)`, as in 0.3.0.
 - A packet that fails decryption or the MTProto checks now closes the connection and re-dials, as Telegram's
   security guidelines recommend; the reconnect resends the pending requests, which then complete.
 - A session string, or a session file record, whose auth key is all zero is refused when it is read, instead of
   reaching the data center and failing there with `Transport(404)`. A session with no connection (offline, Bot API
-  mode, the test kit) has no auth key: the string it exports is refused when read back, so a later client can't sign
-  in with a key everyone knows. A zero-key session saved by an earlier nightly is refused once: log in again to
-  replace it.
-- A session string exported by an offline, Bot API or test-kit client is refused when read, and a stored session
-  holding such a client's key, in any storage engine, is refused when a client would connect with it, both with
+  mode, the test kit) has no auth key: the string it exports is refused when read back, and a stored session holding
+  such a client's key, in any storage engine, is refused when a client would connect with it, both with
   `Error::InvalidSession("session string has no real auth key; log in again")`.
+- A user account without Premium uploads a file of 8 MiB or more on 8 connections with one part in flight on each,
+  instead of 4 with two on each, unless its DC is 2 or 4. The same 4 MiB is in flight either way.
+  `ClientBuilder::upload_connections` still sets the count, with two parts on each as before.
+- A download of known size by a user account without Premium keeps two chunks in flight on each of its 4 connections
+  instead of one: 4 MiB rather than 2 MiB. Premium downloads, a bot's, and those a CDN serves go as before.
+- Sending or editing a message, or answering an inline query, with a keyboard that breaks the limits `validate`
+  checks now fails with `Error::InvalidKeyboard` before any request is made, including name lookups and uploads,
+  instead of with a `400` error from Telegram. `RichButton::new` and `TextButton::action` refuse callback data
+  outside 1-64 bytes with `Error::InvalidArgument`.
 
 ### Removed
 
 - The text-only `RichBlock::expandable_blockquote(text)` constructor and the `Result`-returning
   `CallbackQuery::answer_ephemeral` are gone; use the block-based constructor and await the returned request, as
   under Changed.
-- `bot_api::ChatMigrated` is gone: a migrated group now comes back as `Error::ChatMigrated { chat_id }`, so match
-  that variant instead of `downcast_ref` on the struct, and read the id from the field instead of `chat_id()`.
-  Feature `bot-api` is new in 0.4.0, so no released user is affected.
 
 ### Fixed
 
@@ -184,5 +179,5 @@ and says how to update code written for 0.3.0.
 - The Bot API webhook receiver refuses any request that does not carry the secret token, and answers as soon as the
   update is queued so a slow handler does not cause a retry.
 
-[0.4.0]: https://github.com/rjriajul/vaegram/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/rjriajul/vaegram/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rjriajul/vaegram/releases/tag/v0.3.0

@@ -144,6 +144,20 @@ pub enum Error {
     Unexpected(&'static str),
     /// An argument or setting that can't work; the text says which and why.
     InvalidArgument(&'static str),
+    /// A keyboard Telegram would refuse, found before anything is sent for the request. `row` and `button` are
+    /// 1-based over the rows that carry a button, and `text` is the button's label; a keyboard-wide problem, such as
+    /// a reply keyboard's or forced reply's placeholder, names row and button 0 and carries the offending value.
+    #[non_exhaustive]
+    InvalidKeyboard {
+        /// The 1-based row of the button Telegram would refuse, or 0 for a keyboard-wide problem.
+        row: usize,
+        /// The 1-based button in that row, or 0 for a keyboard-wide problem.
+        button: usize,
+        /// The button's label, or the offending value (such as the placeholder) for a keyboard-wide problem.
+        text: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
     /// The session string passed to `ClientBuilder::session_string` can't be read; the text says why.
     InvalidSession(&'static str),
     /// The phone number has no Telegram account yet: create one with `sign_up`.
@@ -232,6 +246,9 @@ impl Error {
             }
             &Error::Unexpected(what) => Error::Unexpected(what),
             &Error::InvalidArgument(what) => Error::InvalidArgument(what),
+            Error::InvalidKeyboard { row, button, text, reason } => {
+                Error::InvalidKeyboard { row: *row, button: *button, text: text.clone(), reason }
+            }
             &Error::InvalidSession(why) => Error::InvalidSession(why),
             Error::SignUpRequired => Error::SignUpRequired,
             Error::FileSize { size, limit } => Error::FileSize { size: *size, limit: *limit },
@@ -350,6 +367,12 @@ impl fmt::Display for Error {
             }
             Error::Unexpected(what) => write!(f, "unexpected answer from Telegram: {what}"),
             Error::InvalidArgument(what) => write!(f, "invalid argument: {what}"),
+            Error::InvalidKeyboard { row: 0, text, reason, .. } => {
+                write!(f, "invalid keyboard: {text:?}: {reason}")
+            }
+            Error::InvalidKeyboard { row, button, text, reason } => {
+                write!(f, "invalid keyboard: row {row}, button {button} {text:?}: {reason}")
+            }
             Error::InvalidSession(why) => write!(f, "invalid session string: {why}"),
             Error::SignUpRequired => {
                 f.write_str("this phone number has no Telegram account yet; create one with sign_up")
@@ -437,6 +460,25 @@ mod tests {
         let Error::Io(copy) = io.duplicate() else { panic!("not an Io error") };
         assert_eq!((copy.kind(), copy.to_string()), (std::io::ErrorKind::TimedOut, "slow".to_owned()));
         assert_eq!(Error::other(DbError("db down")).duplicate().to_string(), "db down");
+    }
+
+    #[test]
+    fn an_invalid_keyboard_names_the_button() {
+        let error = Error::InvalidKeyboard {
+            row: 2,
+            button: 1,
+            text: "Buy".into(),
+            reason: "callback data must be 1-64 bytes",
+        };
+        assert_eq!(error.to_string(), "invalid keyboard: row 2, button 1 \"Buy\": callback data must be 1-64 bytes");
+        assert!(std::error::Error::source(&error).is_none());
+        let whole = Error::InvalidKeyboard {
+            row: 0,
+            button: 0,
+            text: String::new(),
+            reason: "the placeholder must be 1-64 characters",
+        };
+        assert_eq!(whole.to_string(), "invalid keyboard: \"\": the placeholder must be 1-64 characters");
     }
 
     #[test]

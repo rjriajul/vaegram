@@ -51,6 +51,7 @@ impl StopPoll<'_> {
     }
 
     async fn send(self) -> Result<Message> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         let chat_id = client.peer_id(self.chat_id).await?;
         let peer = client.resolve_peer(chat_id).await?;

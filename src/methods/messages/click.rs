@@ -164,7 +164,7 @@ mod tests {
     async fn reply_buttons_send_their_text() {
         let (client, mut rx) = Client::recording_raw();
         let markup = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("Yes"), KeyboardButton::new("No")]]);
-        let message = message(&client, markup.write());
+        let message = message(&client, markup.write().unwrap());
         let _ = message.click("No").await;
         let body = rx.try_recv().unwrap();
         assert_eq!(u32::from_le_bytes(body[..4].try_into().unwrap()), functions::messages::SendMessage::CONSTRUCTOR_ID);
@@ -176,7 +176,7 @@ mod tests {
         let (client, mut rx) = Client::recording_raw();
         client.set_parse_mode(ParseMode::Html);
         let label = r#"<a href="https://x.example">Yes</a>"#;
-        let message = message(&client, ReplyKeyboardMarkup::new([vec![KeyboardButton::new(label)]]).write());
+        let message = message(&client, ReplyKeyboardMarkup::new([vec![KeyboardButton::new(label)]]).write().unwrap());
         let _ = message.click(0).await;
         let body = rx.try_recv().unwrap();
         let flags = u32::from_le_bytes(body[4..8].try_into().unwrap());
@@ -193,7 +193,8 @@ mod tests {
             KeyboardButton::new("App"),
             KeyboardButton::new("Pick").request_users(KeyboardButtonRequestUsers::new(1)),
         ]])
-        .write();
+        .write()
+        .unwrap();
         if let base::ReplyMarkup::ReplyKeyboardMarkup(k) = &mut markup {
             let base::KeyboardButtonRow::KeyboardButtonRow(row) = &mut k.rows[0];
             let base::KeyboardButton::KeyboardButton(app) = &mut row.buttons[2];
