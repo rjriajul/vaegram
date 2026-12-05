@@ -103,6 +103,7 @@ impl<'a> EditEphemeralMessage<'a> {
     }
 
     async fn send(mut self) -> Result<EphemeralMessage> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         let (text, mut media) = (self.text.take(), self.media.take());
         let (message, entities, rich_message) = match (text, &mut media) {

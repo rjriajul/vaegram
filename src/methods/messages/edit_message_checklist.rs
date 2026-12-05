@@ -61,6 +61,7 @@ impl EditMessageChecklist<'_> {
     }
 
     async fn send(self) -> Result<Message> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         let (chat_id, peer) = client.resolve(&self.chat_id).await?;
         let request = functions::messages::EditMessage {

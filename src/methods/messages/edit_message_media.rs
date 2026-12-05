@@ -61,6 +61,7 @@ impl EditMessageMedia<'_> {
     }
 
     async fn send(self) -> Result<Message> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         let client = self.client;
         // Over the Bot API the file goes in the `editMessageMedia` request: nothing is uploaded first.
         #[cfg(feature = "bot-api")]

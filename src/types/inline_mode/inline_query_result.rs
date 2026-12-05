@@ -277,9 +277,25 @@ impl Stored {
     }
 }
 
+/// An inline result whose keyboard passed its check, so an answer can check every result before writing any.
+pub(crate) struct CheckedResult(&'static str, Parts);
+
 impl InlineQueryResult {
+    /// Checks the result's keyboard as [`ReplyMarkup`]'s `validate` does; nothing is sent.
+    pub(crate) fn check(self) -> Result<CheckedResult> {
+        let (kind, parts) = self.parts();
+        ReplyMarkup::validate_option(parts.reply_markup.as_ref())?;
+        Ok(CheckedResult(kind, parts))
+    }
+
     pub(crate) async fn write(self, client: &Client) -> Result<base::InputBotInlineResult> {
-        let (kind, p) = self.parts();
+        self.check()?.write(client).await
+    }
+}
+
+impl CheckedResult {
+    pub(crate) async fn write(self, client: &Client) -> Result<base::InputBotInlineResult> {
+        let CheckedResult(kind, p) = self;
         let reply_markup = ReplyMarkup::write_option(p.reply_markup.as_ref(), client).await?;
         let send_message = match p.content {
             Some(content) => content.write(client, reply_markup).await?,

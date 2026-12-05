@@ -137,7 +137,19 @@ macro_rules! send_builder {
             }
         }
 
-        into_future!($builder, $output);
+        // The keyboard is checked before `send` runs, so a bad one fails before a name is resolved or a file
+        // uploaded. Writing the keyboard checks it again, as a backstop for paths that skip this one.
+        impl<'a> ::std::future::IntoFuture for $builder<'a> {
+            type Output = $crate::Result<$output>;
+            type IntoFuture = ::std::pin::Pin<Box<dyn ::std::future::Future<Output = Self::Output> + Send + 'a>>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                if let Err(e) = $crate::types::ReplyMarkup::validate_option(self.options.reply_markup.as_ref()) {
+                    return Box::pin(::std::future::ready(Err(e)));
+                }
+                Box::pin(self.send())
+            }
+        }
     };
 }
 pub(crate) use send_builder;

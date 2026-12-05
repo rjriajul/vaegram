@@ -605,7 +605,7 @@ fn every_inline_button_kind_keeps_its_action() {
 #[test]
 fn callback_data_is_kept_exactly_as_given() {
     // Telegram documents callback data as 1-64 bytes (the `callback_data` field of `InlineKeyboardButton`); a
-    // value at that limit is kept as given. Out-of-range values have no documented error to assert.
+    // value at that limit is kept as given, and `InlineKeyboardMarkup::validate` refuses longer data.
     let longest = "x".repeat(64);
     let keyboard = InlineKeyboardMarkup::default().callback("ok", &longest);
     assert_eq!(keyboard.rows[0][0].action, InlineAction::Callback(longest));
