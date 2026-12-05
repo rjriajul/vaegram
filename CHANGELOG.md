@@ -153,6 +153,11 @@ and says how to update code written for 0.3.0.
 - A session string exported by an offline, Bot API or test-kit client is refused when read, and a stored session
   holding such a client's key, in any storage engine, is refused when a client would connect with it, both with
   `Error::InvalidSession("session string has no real auth key; log in again")`.
+- A user account without Premium uploads a file of 8 MiB or more on 8 connections with one part in flight on each,
+  instead of 4 with two on each, unless its DC is 2 or 4. The same 4 MiB is in flight either way.
+  `ClientBuilder::upload_connections` still sets the count, with two parts on each as before.
+- A download of known size by a user account without Premium keeps two chunks in flight on each of its 4 connections
+  instead of one: 4 MiB rather than 2 MiB. Premium downloads, a bot's, and those a CDN serves go as before.
 
 ### Removed
 
