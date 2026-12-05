@@ -62,11 +62,11 @@ generated from Telegram's schema.
 
 ```toml
 [dependencies]
-vaegram = "0.3"
+vaegram = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-vaegram needs Rust 1.85 or newer. The `vae` crate is the same library under a shorter name: `vae = "0.3"`, then
+vaegram needs Rust 1.85 or newer. The `vae` crate is the same library under a shorter name: `vae = "0.4"`, then
 `use vae::Client;`.
 
 Get an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org). A bot also needs a token from
@@ -141,8 +141,9 @@ file. `.in_memory()` keeps nothing on disk, `.storage_engine(..)` stores the ses
 
 ## Bot API
 
-With the `bot-api` feature (experimental in the 0.4.0 nightlies), a bot can talk to Telegram over the HTTP Bot API
-instead of MTProto. Swap `.bot_token(..)` for `.bot_api(..)`; methods, types, filters and handlers stay the same:
+With the `bot-api` feature, a bot can talk to Telegram over the HTTP Bot API instead of MTProto. The feature is
+experimental: it may change in any 0.4.x release. Swap `.bot_token(..)` for `.bot_api(..)`; methods, types, filters
+and handlers stay the same:
 
 ```rust
 let app = Client::builder("my_bot", api_id, api_hash).bot_api(token).start().await?;
