@@ -109,6 +109,7 @@ impl EditInlineText<'_> {
     }
 
     async fn send(self) -> Result<()> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
         if self.inline_message_id.is_placeholder() {
             return Err(Error::InvalidArgument("the Bot API sent an inline message id this layer can't decode"));
         }

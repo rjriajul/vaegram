@@ -128,6 +128,7 @@ pub(super) async fn edit_live_location(
     reply_markup: Option<ReplyMarkup>,
     business_connection_id: Option<&str>,
 ) -> Result<Message> {
+    ReplyMarkup::validate_option(reply_markup.as_ref())?;
     let (chat_id, peer) = client.resolve(chat_id).await?;
     let request = functions::messages::EditMessage {
         media: Some(base::InputMedia::InputMediaGeoLive(Box::new(media))),

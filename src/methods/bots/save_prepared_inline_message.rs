@@ -77,9 +77,10 @@ impl SavePreparedInlineMessage<'_> {
 
     async fn send(self) -> Result<PreparedInlineMessage> {
         let client = self.client;
+        let result = self.result.check()?;
         let user_id = client.resolve_user(&self.user_id).await?;
         let request = functions::messages::SavePreparedInlineMessage {
-            result: self.result.write(client).await?,
+            result: result.write(client).await?,
             user_id,
             peer_types: (!self.peer_types.is_empty()).then_some(self.peer_types),
         };

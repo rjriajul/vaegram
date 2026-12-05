@@ -16,8 +16,8 @@ use pred::{Pred, Prefixes};
 pub(crate) use subjects::private::Inspect;
 pub use subjects::{HasChat, HasData, HasMedia, HasSender, HasText, Subject};
 
-use crate::enums::{ChatType, MediaKind, ServiceKind};
-use crate::types::Message;
+use crate::enums::{ChatMemberStatus, ChatType, MediaKind, MemberQuery, ServiceKind};
+use crate::types::{ChatMember, ChatMemberUpdated, Message};
 
 /// A test a `T` update passes or fails, given to a `Client::on_*` registration. Combine filters with `&`, `|` and
 /// `!`. On messages and callback queries, built-in filters run before the update is parsed, so a miss costs no
@@ -105,6 +105,58 @@ impl From<&[i64]> for Ids {
 impl From<Vec<i64>> for Ids {
     fn from(ids: Vec<i64>) -> Ids {
         Ids::new(ids)
+    }
+}
+
+/// The member queries of one side of [`member_change`] or [`my_member_change`]: a single [`MemberQuery`] or
+/// [`ChatMemberStatus`] (as [`MemberQuery::Raw`]), an array of either, or an array reference, slice or `Vec` of
+/// queries. A side matches when any of its queries does, so an empty list never matches.
+pub trait MemberQueries {
+    /// The queries, in the form a filter keeps them.
+    fn queries(self) -> Box<[MemberQuery]>;
+}
+
+impl MemberQueries for MemberQuery {
+    fn queries(self) -> Box<[MemberQuery]> {
+        let queries: Box<[MemberQuery]> = Box::new([self]);
+        queries
+    }
+}
+
+impl MemberQueries for ChatMemberStatus {
+    fn queries(self) -> Box<[MemberQuery]> {
+        MemberQuery::from(self).queries()
+    }
+}
+
+impl<const N: usize> MemberQueries for [MemberQuery; N] {
+    fn queries(self) -> Box<[MemberQuery]> {
+        let queries: Box<[MemberQuery]> = Box::new(self);
+        queries
+    }
+}
+
+impl<const N: usize> MemberQueries for [ChatMemberStatus; N] {
+    fn queries(self) -> Box<[MemberQuery]> {
+        self.into_iter().map(MemberQuery::from).collect()
+    }
+}
+
+impl<const N: usize> MemberQueries for &[MemberQuery; N] {
+    fn queries(self) -> Box<[MemberQuery]> {
+        self.as_slice().queries()
+    }
+}
+
+impl MemberQueries for &[MemberQuery] {
+    fn queries(self) -> Box<[MemberQuery]> {
+        self.to_vec().into_boxed_slice()
+    }
+}
+
+impl MemberQueries for Vec<MemberQuery> {
+    fn queries(self) -> Box<[MemberQuery]> {
+        self.into_boxed_slice()
     }
 }
 
@@ -489,6 +541,48 @@ pub fn user<T: HasSender>(ids: impl Into<Ids>) -> Filter<T> {
     Filter(Pred::Users(ids.into().0))
 }
 
+/// A change in another member's standing: the old member matches `old` and the new one `new`.
+///
+/// Each side is tested on its own, and both must match: `member_change(MemberQuery::Out, MemberQuery::In)` is a
+/// join and `member_change(MemberQuery::In, MemberQuery::Out)` a leave. An absent side, meaning the user wasn't in
+/// the chat on that side of the change, matches [`MemberQuery::Out`] and [`MemberQuery::Raw`] of
+/// [`ChatMemberStatus::Left`], and no query for a member in the chat.
+///
+/// ```
+/// use vaegram::enums::MemberQuery;
+/// use vaegram::filters;
+///
+/// let joined = filters::member_change(MemberQuery::Out, MemberQuery::In);
+/// ```
+pub fn member_change(old: impl MemberQueries, new: impl MemberQueries) -> Filter<ChatMemberUpdated> {
+    let (old, new) = (old.queries(), new.queries());
+    create(move |update: &ChatMemberUpdated| {
+        side_matches(update.old_chat_member.as_ref(), &old) && side_matches(update.new_chat_member.as_ref(), &new)
+    })
+}
+
+/// Whether one side of a change, `None` when the user was not in the chat, matches any of `queries`.
+fn side_matches(member: Option<&ChatMember>, queries: &[MemberQuery]) -> bool {
+    match member {
+        Some(member) => queries.iter().any(|&query| member.is_in(query)),
+        None => {
+            queries.iter().any(|&query| matches!(query, MemberQuery::Out | MemberQuery::Raw(ChatMemberStatus::Left)))
+        }
+    }
+}
+
+/// Like [`member_change`], for this account's own membership: register it with
+/// [`Client::on_my_chat_member`](crate::Client::on_my_chat_member), which picks those updates out of the stream.
+/// An absent side matches [`MemberQuery::Out`] and [`MemberQuery::Raw`] of [`ChatMemberStatus::Left`], and no
+/// query for a member in the chat.
+///
+/// In a private chat, Telegram reports a user blocking the bot as `Member` to `Banned` and unblocking it as `Banned`
+/// to `Member`, so `my_member_change(MemberQuery::Out, MemberQuery::In)` also matches an unblock. Add
+/// `& !filters::private()` to match only being added to a group or channel.
+pub fn my_member_change(old: impl MemberQueries, new: impl MemberQueries) -> Filter<ChatMemberUpdated> {
+    member_change(old, new)
+}
+
 /// Callback data equal to `value`, byte for byte.
 pub fn data<T: HasData>(value: impl AsRef<[u8]>) -> Filter<T> {
     Filter(Pred::Data(value.as_ref().into()))
@@ -822,5 +916,145 @@ mod tests {
         let (private, channel, chat): (Filter<Story>, Filter<Story>, Filter<Story>) = (private(), channel(), chat(8));
         assert_eq!((private.check(&story), channel.check(&story), chat.check(&story)), (true, false, true));
         assert!(!outgoing::<Story>().check(&story));
+    }
+}
+
+#[cfg(test)]
+mod member_tests {
+    use super::{member_change, my_member_change};
+    use crate::Client;
+    use crate::dispatcher::Entities;
+    use crate::enums::{ChatMemberStatus, MemberQuery};
+    use crate::raw::{base, types};
+    use crate::types::{ChatMemberUpdated, ChatPermissions};
+
+    fn participant(user_id: i64) -> base::ChatParticipant {
+        let raw = types::ChatParticipant { user_id, inviter_id: 1, date: 50, rank: None };
+        base::ChatParticipant::ChatParticipant(Box::new(raw))
+    }
+
+    fn administrator(user_id: i64) -> base::ChatParticipant {
+        let raw = types::ChatParticipantAdmin { user_id, inviter_id: 1, date: 50, rank: None };
+        base::ChatParticipant::ChatParticipantAdmin(Box::new(raw))
+    }
+
+    fn change(old: Option<base::ChatParticipant>, new: Option<base::ChatParticipant>) -> ChatMemberUpdated {
+        let raw = types::UpdateChatParticipant {
+            chat_id: 42,
+            date: 100,
+            actor_id: 1,
+            user_id: 7,
+            prev_participant: old,
+            new_participant: new,
+            invite: None,
+            qts: 1,
+        };
+        ChatMemberUpdated::parse_chat(&Client::offline(), raw, &Entities::default())
+    }
+
+    #[test]
+    fn joins_and_leaves_match_the_change() {
+        let join = change(None, Some(participant(7)));
+        assert!(member_change(MemberQuery::Out, MemberQuery::In).check(&join));
+        assert!(my_member_change(MemberQuery::Out, MemberQuery::In).check(&join));
+        assert!(!member_change(MemberQuery::In, MemberQuery::Out).check(&join));
+        assert!(!member_change(MemberQuery::Out, MemberQuery::Out).check(&join));
+
+        let leave = change(Some(participant(7)), None);
+        assert!(member_change(MemberQuery::In, MemberQuery::Out).check(&leave));
+        assert!(my_member_change(ChatMemberStatus::Member, ChatMemberStatus::Left).check(&leave));
+        assert!(!member_change(MemberQuery::In, MemberQuery::In).check(&leave));
+    }
+
+    #[test]
+    fn promotions_need_both_sides() {
+        let promote = change(Some(participant(7)), Some(administrator(7)));
+        assert!(member_change(MemberQuery::Unrestricted, MemberQuery::Admin).check(&promote));
+        assert!(member_change(MemberQuery::NotAdmin, MemberQuery::Admin).check(&promote));
+        assert!(member_change(MemberQuery::In, MemberQuery::In).check(&promote));
+        assert!(!member_change(MemberQuery::Admin, MemberQuery::Admin).check(&promote));
+        assert!(!member_change(MemberQuery::Unrestricted, MemberQuery::NotAdmin).check(&promote));
+    }
+
+    #[test]
+    fn an_absent_side_is_only_out_or_left() {
+        let join = change(None, Some(participant(7)));
+        let match_old = |query| member_change(query, MemberQuery::In).check(&join);
+        assert!(match_old(MemberQuery::Out));
+        assert!(match_old(MemberQuery::Raw(ChatMemberStatus::Left)));
+        assert!(!match_old(MemberQuery::In));
+        assert!(!match_old(MemberQuery::Unrestricted));
+        assert!(!match_old(MemberQuery::Admin));
+        assert!(!match_old(MemberQuery::NotAdmin));
+        assert!(!match_old(MemberQuery::RestrictedMember));
+        assert!(!match_old(MemberQuery::RestrictedNonMember));
+        assert!(!match_old(MemberQuery::Raw(ChatMemberStatus::Banned)));
+    }
+
+    #[test]
+    fn list_queries_match_any_entry() {
+        let join = change(None, Some(participant(7)));
+        let old: &[MemberQuery] = &[MemberQuery::Admin, MemberQuery::Out];
+        assert!(member_change(old, MemberQuery::In).check(&join));
+        let pair: &[MemberQuery; 2] = &[MemberQuery::In, MemberQuery::Out];
+        assert!(member_change(pair, [MemberQuery::In, MemberQuery::Admin]).check(&join));
+        assert!(member_change([ChatMemberStatus::Banned, ChatMemberStatus::Left], MemberQuery::In).check(&join));
+        assert!(!member_change([ChatMemberStatus::Banned], MemberQuery::In).check(&join));
+        assert!(member_change(vec![MemberQuery::Out], vec![MemberQuery::Unrestricted]).check(&join));
+        assert!(!member_change(vec![MemberQuery::In], vec![MemberQuery::Out]).check(&join));
+        assert!(!member_change([MemberQuery::Unrestricted; 2], [MemberQuery::In; 1]).check(&join));
+        // An empty list names no standing, so its side never matches.
+        assert!(!member_change(Vec::<MemberQuery>::new(), MemberQuery::In).check(&join));
+    }
+
+    fn channel_member() -> base::ChannelParticipant {
+        let raw = types::ChannelParticipant { user_id: 7, date: 50, subscription_until_date: None, rank: None };
+        base::ChannelParticipant::ChannelParticipant(Box::new(raw))
+    }
+
+    /// A supergroup restriction; with `view_messages` the user is banned rather than restricted.
+    fn channel_banned(left: bool, view_messages: bool) -> base::ChannelParticipant {
+        let mut rights = ChatPermissions::new().can_send_messages(true).write(0);
+        rights.view_messages = view_messages;
+        base::ChannelParticipant::ChannelParticipantBanned(Box::new(types::ChannelParticipantBanned {
+            left,
+            peer: base::Peer::PeerUser(types::PeerUser { user_id: 7 }),
+            kicked_by: 1,
+            date: 100,
+            banned_rights: base::ChatBannedRights::ChatBannedRights(Box::new(rights)),
+            rank: None,
+        }))
+    }
+
+    fn channel_change(old: base::ChannelParticipant, new: base::ChannelParticipant) -> ChatMemberUpdated {
+        let raw = types::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: 42,
+            date: 100,
+            actor_id: 1,
+            user_id: 7,
+            prev_participant: Some(old),
+            new_participant: Some(new),
+            invite: None,
+            qts: 1,
+        };
+        ChatMemberUpdated::parse_channel(&Client::offline(), raw, &Entities::default())
+    }
+
+    #[test]
+    fn a_supergroup_ban_is_a_leave() {
+        let banned = channel_change(channel_member(), channel_banned(true, true));
+        assert!(member_change(MemberQuery::In, MemberQuery::Out).check(&banned));
+        assert!(member_change(MemberQuery::NotAdmin, ChatMemberStatus::Banned).check(&banned));
+        assert!(!member_change(MemberQuery::Out, MemberQuery::In).check(&banned));
+    }
+
+    #[test]
+    fn a_restricted_member_who_leaves_stays_restricted() {
+        let left = channel_change(channel_banned(false, false), channel_banned(true, false));
+        assert!(member_change(MemberQuery::RestrictedMember, MemberQuery::RestrictedNonMember).check(&left));
+        assert!(member_change(MemberQuery::In, MemberQuery::Out).check(&left));
+        assert!(!member_change(MemberQuery::Out, MemberQuery::In).check(&left));
+        assert!(!member_change(MemberQuery::RestrictedNonMember, MemberQuery::RestrictedMember).check(&left));
     }
 }

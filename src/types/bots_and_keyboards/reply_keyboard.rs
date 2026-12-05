@@ -1,4 +1,5 @@
 use super::inline_keyboard::{append_buttons, start_row};
+use crate::errors::{Error, Result};
 use crate::raw::{base, types};
 use crate::types::{
     ButtonStyle, KeyboardButtonPollType, KeyboardButtonRequestChat, KeyboardButtonRequestUsers, WebAppInfo,
@@ -145,7 +146,24 @@ impl ReplyKeyboardMarkup {
         }
     }
 
-    pub(crate) fn write(&self) -> base::ReplyMarkup {
+    /// Checks the keyboard against what Telegram accepts. Only the placeholder is checked here: the rows and the
+    /// request fields are Telegram's to judge. Nothing is sent, so calling this inside a handler fails a bad
+    /// keyboard early instead of on the send.
+    ///
+    /// The placeholder, when set, must be 1-64 characters.
+    ///
+    /// ```
+    /// use vaegram::types::ReplyKeyboardMarkup;
+    ///
+    /// assert!(ReplyKeyboardMarkup::default().text("Yes").placeholder("Pick one").validate().is_ok());
+    /// assert!(ReplyKeyboardMarkup::default().text("Yes").placeholder("x".repeat(65)).validate().is_err());
+    /// ```
+    pub fn validate(&self) -> Result<()> {
+        check_placeholder(self.placeholder.as_deref())
+    }
+
+    pub(crate) fn write(&self) -> Result<base::ReplyMarkup> {
+        self.validate()?;
         let rows = self
             .rows
             .iter()
@@ -155,7 +173,7 @@ impl ReplyKeyboardMarkup {
                 base::KeyboardButtonRow::KeyboardButtonRow(Box::new(types::KeyboardButtonRow { buttons }))
             })
             .collect();
-        base::ReplyMarkup::ReplyKeyboardMarkup(Box::new(types::ReplyKeyboardMarkup {
+        Ok(base::ReplyMarkup::ReplyKeyboardMarkup(Box::new(types::ReplyKeyboardMarkup {
             resize: self.resize,
             single_use: self.one_time,
             selective: self.selective,
@@ -163,8 +181,22 @@ impl ReplyKeyboardMarkup {
             force_reply: self.force_reply,
             rows,
             placeholder: self.placeholder.clone(),
-        }))
+        })))
     }
+}
+
+/// The input field placeholder of a reply keyboard or a forced reply, when set, must be 1-64 characters.
+fn check_placeholder(placeholder: Option<&str>) -> Result<()> {
+    let Some(placeholder) = placeholder else { return Ok(()) };
+    if (1..=64).contains(&placeholder.chars().count()) {
+        return Ok(());
+    }
+    Err(Error::InvalidKeyboard {
+        row: 0,
+        button: 0,
+        text: placeholder.to_owned(),
+        reason: "the placeholder must be 1-64 characters",
+    })
 }
 
 /// A reply keyboard button.
@@ -474,12 +506,25 @@ impl ForceReply {
         ForceReply { selective: raw.selective, placeholder: raw.placeholder.clone() }
     }
 
-    pub(crate) fn write(&self) -> base::ReplyMarkup {
-        base::ReplyMarkup::ReplyKeyboardForceReply(Box::new(types::ReplyKeyboardForceReply {
+    /// Checks the placeholder against what Telegram accepts: when set, it must be 1-64 characters. Nothing is sent.
+    ///
+    /// ```
+    /// use vaegram::types::ForceReply;
+    ///
+    /// assert!(ForceReply::new().placeholder("Your name").validate().is_ok());
+    /// assert!(ForceReply::new().placeholder("x".repeat(65)).validate().is_err());
+    /// ```
+    pub fn validate(&self) -> Result<()> {
+        check_placeholder(self.placeholder.as_deref())
+    }
+
+    pub(crate) fn write(&self) -> Result<base::ReplyMarkup> {
+        self.validate()?;
+        Ok(base::ReplyMarkup::ReplyKeyboardForceReply(Box::new(types::ReplyKeyboardForceReply {
             single_use: false,
             selective: self.selective,
             placeholder: self.placeholder.clone(),
-        }))
+        })))
     }
 }
 
@@ -499,8 +544,8 @@ mod tests {
     #[test]
     fn force_reply_maps_to_raw_flag() {
         let plain = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("a")]]);
-        assert!(!keyboard(plain.write()).force_reply);
-        let raw = plain.force_reply(true).write();
+        assert!(!keyboard(plain.write().unwrap()).force_reply);
+        let raw = plain.force_reply(true).write().unwrap();
         assert!(keyboard(raw.clone()).force_reply);
         let bytes = raw.to_bytes();
         assert_eq!(bytes[..4], 0x85dd99d1u32.to_le_bytes());
@@ -561,9 +606,9 @@ mod tests {
     #[test]
     fn keyboard_setters_override_new() {
         let markup = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("a")]]);
-        let plain = keyboard(markup.write());
+        let plain = keyboard(markup.write().unwrap());
         assert!(plain.resize && !plain.persistent && !plain.selective && !plain.single_use);
-        let set = keyboard(markup.resize(false).persistent(true).selective(true).write());
+        let set = keyboard(markup.resize(false).persistent(true).selective(true).write().unwrap());
         assert!(!set.resize && set.persistent && set.selective && !set.single_use);
     }
 
@@ -576,8 +621,8 @@ mod tests {
             vec![KeyboardButton::new("c")],
         ]);
         assert_eq!(built.rows.len(), 3);
-        assert_eq!(keyboard(built.write()), keyboard(expected.write()));
-        assert!(keyboard(built.write()).resize);
+        assert_eq!(keyboard(built.write().unwrap()), keyboard(expected.write().unwrap()));
+        assert!(keyboard(built.write().unwrap()).resize);
     }
 
     #[test]
@@ -599,9 +644,31 @@ mod tests {
             panic!("expected replyKeyboardHide");
         };
         assert!(hide.selective);
-        let base::ReplyMarkup::ReplyKeyboardForceReply(reply) = ForceReply::new().placeholder("why?").write() else {
+        let force_reply = ForceReply::new().placeholder("why?").write().unwrap();
+        let base::ReplyMarkup::ReplyKeyboardForceReply(reply) = force_reply else {
             panic!("expected replyKeyboardForceReply");
         };
         assert_eq!((reply.selective, reply.placeholder.as_deref()), (false, Some("why?")));
+    }
+
+    #[test]
+    fn placeholder_must_be_1_to_64_characters() {
+        let keyboard = |placeholder: &str| ReplyKeyboardMarkup::default().placeholder(placeholder);
+        assert!(keyboard(&"x".repeat(64)).validate().is_ok());
+        assert!(keyboard(&"x".repeat(65)).validate().is_err());
+        assert!(keyboard("").validate().is_err());
+        // Characters, not bytes: 64 two-byte characters still fit.
+        assert!(keyboard(&"é".repeat(64)).validate().is_ok());
+        // Without a placeholder there is nothing to check.
+        assert!(ReplyKeyboardMarkup::default().validate().is_ok());
+        // The write path refuses it too.
+        assert!(keyboard(&"x".repeat(65)).write().is_err());
+
+        // A forced reply's placeholder has the same limit.
+        let force_reply = |placeholder: &str| ForceReply::new().placeholder(placeholder);
+        assert!(force_reply(&"x".repeat(64)).write().is_ok());
+        assert!(matches!(force_reply(&"x".repeat(65)).write(), Err(Error::InvalidKeyboard { row: 0, .. })));
+        assert!(force_reply("").validate().is_err());
+        assert!(ForceReply::new().validate().is_ok());
     }
 }
