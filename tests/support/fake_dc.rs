@@ -170,6 +170,12 @@ async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
             // A 4-byte negative payload is the server refusing the connection: transport error 404.
             let _ = writer.write_all(&4u32.to_le_bytes()).await;
             let _ = writer.write_all(&(-404i32).to_le_bytes()).await;
+            // Closing a socket that holds unread bytes from the client (a keepalive, an ack) makes Windows reset the
+            // link, and the reset can throw away the 404 before the client reads it; the client then reconnects as
+            // after any lost link. So the server stops writing and reads until the client hangs up.
+            let _ = writer.shutdown().await;
+            let mut rest = [0u8; 1024];
+            while matches!(reader.read(&mut rest).await, Ok(n) if n > 0) {}
             return;
         }
         if conn.close {
