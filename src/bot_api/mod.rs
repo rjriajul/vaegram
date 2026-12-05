@@ -1,7 +1,7 @@
 //! A bot that talks to Telegram through the Bot API over HTTPS (feature `bot-api`), instead of an MTProto session.
 //!
 //! [`BotApi::invoke`] sends any method of [`raw::methods`]; the answers are the types of [`raw::types`], generated
-//! from the Bot API's specification by `tools/botapi/gen.py`.
+//! from the Bot API's specification by the `gen` command of `tools/botapi`.
 //!
 //! [`ClientBuilder::bot_api`](crate::ClientBuilder::bot_api) goes further: a whole [`Client`](crate::Client) over
 //! the Bot API, with the same friendly methods, types and handlers as over MTProto. A request it can't map yet

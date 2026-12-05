@@ -1,4 +1,5 @@
 /target
+/tools/botapi/target
 *.session
 *.session.tmp
 *.session.lock

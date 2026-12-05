@@ -1,0 +1,15 @@
+[package]
+name = "botapi"
+description = "Writes vaegram's Bot API layer from the vendored spec and lists the Bot API's methods and types"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+regex = "1.12"
+# Keeps spec.json's key order, which decides the order of everything the tool writes.
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+# Its own workspace, so the root package's workspace leaves it out.
+[workspace]

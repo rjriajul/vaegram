@@ -1,6 +1,7 @@
 # Bot API method -> vaegram Client method, checked by tests/botapi_coverage.rs against botapi.txt and src/methods.
 # `name` is merged, `todo name` is planned, `n/a: reason` has no MTProto counterpart.
-# Refresh botapi.txt: `python tools/botapi/scrape.py`. Score: `cargo test --test botapi_coverage -- --nocapture`.
+# Refresh botapi.txt: `cargo run --manifest-path tools/botapi/Cargo.toml -- scrape`.
+# Score: `cargo test --test botapi_coverage -- --nocapture`.
 
 ## Getting updates
 getUpdates                         n/a: updates arrive over the MTProto session; run() hands them to the on_* handlers
