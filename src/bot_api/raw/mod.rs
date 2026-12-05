@@ -1,4 +1,4 @@
-//! The Bot API's types and methods, generated from its published spec by `tools/botapi/gen.py`.
+//! The Bot API's types and methods, generated from its published spec by the `gen` command of `tools/botapi`.
 //!
 //! They follow the specification as Telegram publishes it, so a Bot API update may add or change a field, a type or
 //! a method in any 0.4.x release: this module is exempt from semver, and its items may change in a patch release.
