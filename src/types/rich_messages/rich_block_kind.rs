@@ -559,7 +559,12 @@ impl RichTableCell {
 impl RichButton {
     pub(super) fn read(button: &base::PageButton) -> RichButton {
         let base::PageButton::PageButton(b) = button;
-        RichButton { text: text(&b.text).text(), kind: b.r#type.clone(), style: read_style(b.style.as_ref()) }
+        RichButton {
+            text: text(&b.text).text(),
+            label: b.text.clone(),
+            kind: b.r#type.clone(),
+            style: read_style(b.style.as_ref()),
+        }
     }
 
     /// Returns the button label.

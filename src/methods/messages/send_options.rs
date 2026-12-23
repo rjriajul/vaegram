@@ -5,6 +5,11 @@ use crate::errors::Result;
 use crate::raw::{base, functions, types};
 use crate::types::{Message, PeerRef, ReplyMarkup, ReplyParameters, RichMessage, SuggestedPostParameters, Text};
 
+/// What a chosen `random_id` grows by from one message of a call to the next: an odd number, so no two messages share
+/// an id, and a large one, so calls numbered 1, 2, 3 don't run into each other's messages. The setter's docs name it,
+/// and a repeat after an update relies on it: never change it.
+const RANDOM_ID_STEP: i64 = 0x9E37_79B9_7F4A_7C15_u64 as i64;
+
 #[derive(Clone, Default)]
 pub(crate) struct SendOptions {
     pub(crate) reply_to: Option<ReplyParameters>,
@@ -20,6 +25,7 @@ pub(crate) struct SendOptions {
     pub(crate) suggested_post_parameters: Option<SuggestedPostParameters>,
     pub(crate) schedule_date: Option<i32>,
     pub(crate) schedule_repeat_period: Option<i32>,
+    pub(crate) random_id: Option<i64>,
     pub(crate) no_webpage: bool,
     pub(crate) invert_media: bool,
 }
@@ -129,6 +135,23 @@ macro_rules! send_builder {
                 self.options.schedule_repeat_period = Some(seconds);
                 self
             }
+
+            /// Sends under this `random_id`, so a send whose answer was lost, such as one that timed out, can be
+            /// repeated without posting twice. Without it every call gets a new random id.
+            ///
+            /// Telegram keeps the ids an account used in a chat for good. A repeat under the same id returns the
+            /// message already sent, or fails with `RANDOM_ID_DUPLICATE` while the first send is still running. So
+            /// keep the id for repeats of the same send only, and take a new one, other than 0, for anything else.
+            ///
+            /// In a call that sends several messages (an album, a batch of forwards or copies) the first one takes
+            /// `random_id`, and each later one the id before it plus `0x9E3779B97F4A7C15`, wrapping around. Repeat
+            /// such a call with the same messages in the same order.
+            ///
+            /// The Bot API has no such field: a client in Bot API mode fails with `bot_api::Unsupported`.
+            pub fn random_id(mut self, random_id: i64) -> Self {
+                self.options.random_id = Some(random_id);
+                self
+            }
         }
 
         impl $crate::methods::Routable for $builder<'_> {
@@ -137,14 +160,14 @@ macro_rules! send_builder {
             }
         }
 
-        // The keyboard is checked before `send` runs, so a bad one fails before a name is resolved or a file
+        // The options are checked before `send` runs, so a bad one fails before a name is resolved or a file
         // uploaded. Writing the keyboard checks it again, as a backstop for paths that skip this one.
         impl<'a> ::std::future::IntoFuture for $builder<'a> {
             type Output = $crate::Result<$output>;
             type IntoFuture = ::std::pin::Pin<Box<dyn ::std::future::Future<Output = Self::Output> + Send + 'a>>;
 
             fn into_future(self) -> Self::IntoFuture {
-                if let Err(e) = $crate::types::ReplyMarkup::validate_option(self.options.reply_markup.as_ref()) {
+                if let Err(e) = self.options.validate(self.client) {
                     return Box::pin(::std::future::ready(Err(e)));
                 }
                 Box::pin(self.send())
@@ -209,6 +232,28 @@ macro_rules! send_media {
 pub(crate) use send_media;
 
 impl SendOptions {
+    /// Refuses the options no send through `client` can carry.
+    pub(crate) fn validate(&self, client: &Client) -> Result<()> {
+        ReplyMarkup::validate_option(self.reply_markup.as_ref())?;
+        // Checked here because the bridge can't: every TL request carries a random_id, chosen or not.
+        #[cfg(feature = "bot-api")]
+        if self.random_id.is_some() && client.0.bot_api.is_some() {
+            return Err(crate::bot_api::bridge::unsupported("setting a message's random_id"));
+        }
+        #[cfg(not(feature = "bot-api"))]
+        let _ = client;
+        Ok(())
+    }
+
+    /// The `random_id` of the message at `position` of the call, counted from 0. Telegram drops a second message
+    /// with the same one, so retries can't double-send.
+    pub(crate) fn random_id(&self, position: usize) -> i64 {
+        match self.random_id {
+            Some(first) => first.wrapping_add(RANDOM_ID_STEP.wrapping_mul(position as i64)),
+            None => i64::from_le_bytes(random()),
+        }
+    }
+
     /// The forum topic to name. Per messages.sendMessage, the General topic (id 1) never is.
     pub(crate) fn thread(&self) -> Option<i32> {
         self.message_thread_id.filter(|&id| id != 1)
@@ -235,8 +280,13 @@ impl SendOptions {
         };
         // inputReplyToStory has no topic or direct-messages field, so a story reply goes out as written.
         let base::InputReplyTo::InputReplyToMessage(mut reply) = reply else { return Ok(Some(reply)) };
-        // top_msg_id is set only when replying to another message in the topic.
-        reply.top_msg_id = thread.filter(|&id| id != reply.reply_to_msg_id);
+        // top_msg_id is set only when replying to another message in the topic. The Bot API bridge can't tell a
+        // private chat's topic from a reply otherwise, so there a send into one names it in both fields.
+        #[cfg(feature = "bot-api")]
+        let private_topic = chat_id > 0 && self.reply_to.is_none() && client.0.bot_api.is_some();
+        #[cfg(not(feature = "bot-api"))]
+        let private_topic = false;
+        reply.top_msg_id = thread.filter(|&id| private_topic || id != reply.reply_to_msg_id);
         reply.monoforum_peer_id = monoforum_peer_id;
         Ok(Some(base::InputReplyTo::InputReplyToMessage(reply)))
     }
@@ -267,8 +317,7 @@ impl Client {
         let (chat_id, peer) = self.resolve(&chat_id.into()).await?;
         let in_topic = options.thread().is_some();
         let reply_to = options.input_reply_to(self, chat_id, options.thread()).await?;
-        // Telegram drops a second message with the same random_id, so retries can't double-send.
-        let random_id = i64::from_le_bytes(random());
+        let random_id = options.random_id(0);
         let reply_markup = ReplyMarkup::write_option(options.reply_markup.as_ref(), self).await?;
         let suggested_post = options.suggested_post_parameters.map(SuggestedPostParameters::write);
         let connection_id = options.business_connection_id;
@@ -524,6 +573,58 @@ mod tests {
         };
         let query = CallbackQuery::parse(&client, &press, &Entities::default());
         check(&query.message().await.unwrap().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_repeated_send_keeps_the_chosen_random_id() {
+        let (client, mut rx) = Client::recording_raw();
+        let peer = || base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: 5 });
+        let expected = functions::messages::SendMessage::new(peer(), "hi".into(), 42).to_bytes();
+        for _ in 0..2 {
+            let _ = client.send_message(GROUP, "hi").random_id(42).await;
+            assert_eq!(rx.try_recv().expect("no request sent"), expected);
+        }
+
+        let _ = client.send_dice(GROUP).random_id(-1).await;
+        let dice = types::InputMediaDice { emoticon: "🎲".into() };
+        let dice = base::InputMedia::InputMediaDice(Box::new(dice));
+        let expected = functions::messages::SendMedia::new(peer(), dice, String::new(), -1).to_bytes();
+        assert_eq!(rx.try_recv().expect("no request sent"), expected);
+    }
+
+    #[cfg(feature = "bot-api")]
+    #[tokio::test]
+    async fn a_chosen_random_id_is_refused_over_the_bot_api() {
+        use crate::bot_api::{BotApi, Transport, Unsupported};
+        let (mut client, _rx) = Client::recording_raw();
+        let (updates, _updates_rx) = tokio::sync::mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").build().unwrap(), updates, client.0.events.clone());
+        Arc::get_mut(&mut client.0).unwrap().bot_api = Some(Arc::new(transport));
+        let error = client.send_message(GROUP, "hi").random_id(42).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<Unsupported>().map(Unsupported::what), Some("setting a message's random_id"));
+    }
+
+    #[cfg(feature = "bot-api")]
+    #[tokio::test]
+    async fn a_private_chat_s_topic_is_told_apart_from_a_reply_for_the_bot_api() {
+        use crate::bot_api::{BotApi, Transport};
+        use crate::types::ReplyParameters;
+        let (mut client, _rx) = Client::recording_raw();
+        let ids = async |client: &Client, chat_id: i64, reply_to: Option<ReplyParameters>| {
+            let options = crate::methods::SendOptions { reply_to, ..Default::default() };
+            let reply = options.input_reply_to(client, chat_id, Some(50)).await.unwrap();
+            let Some(base::InputReplyTo::InputReplyToMessage(reply)) = reply else { panic!("no message named") };
+            (reply.reply_to_msg_id, reply.top_msg_id)
+        };
+        assert_eq!(ids(&client, 7, None).await, (50, None), "over MTProto the topic goes as a reply");
+
+        let (updates, _updates_rx) = tokio::sync::mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").build().unwrap(), updates, client.0.events.clone());
+        Arc::get_mut(&mut client.0).unwrap().bot_api = Some(Arc::new(transport));
+        assert_eq!(ids(&client, 7, None).await, (50, Some(50)), "a topic of a private chat");
+        assert_eq!(ids(&client, 7, Some(ReplyParameters::new(50))).await, (50, None), "a reply to message 50");
+        assert_eq!(ids(&client, 7, Some(ReplyParameters::new(51))).await, (51, Some(50)), "a reply in the topic");
+        assert_eq!(ids(&client, GROUP, None).await, (50, None), "a topic of a group");
     }
 
     #[tokio::test]

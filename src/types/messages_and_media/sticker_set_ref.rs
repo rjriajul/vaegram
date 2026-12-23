@@ -1,11 +1,11 @@
 use crate::raw::{base, types};
 
-/// A sticker set to look up: by its short name, or by the id and access hash a [`Sticker`](crate::types::Sticker)
-/// or [`StickerSet`](crate::types::StickerSet) carries.
+/// A sticker set to look up: by its short name, by the id and access hash a [`Sticker`](crate::types::Sticker)
+/// or [`StickerSet`](crate::types::StickerSet) carries, or by the emoji of an animated dice.
 ///
-/// Make one from a short name (`"cats_by_bot".into()`), with [`Sticker::set_ref`](crate::types::Sticker::set_ref)
-/// or with [`StickerSet::set_ref`](crate::types::StickerSet::set_ref). A set's access hash belongs to the account
-/// that was given it, so a reference from one client may be refused by another.
+/// Make one from a short name (`"cats_by_bot".into()`), with [`Sticker::set_ref`](crate::types::Sticker::set_ref),
+/// with [`StickerSet::set_ref`](crate::types::StickerSet::set_ref) or with [`dice`](Self::dice). A set's access hash
+/// belongs to the account that was given it, so a reference from one client may be refused by another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct StickerSetRef(Kind);
@@ -15,6 +15,7 @@ pub struct StickerSetRef(Kind);
 enum Kind {
     Id { id: i64, access_hash: i64 },
     Name(String),
+    Dice(String),
 }
 
 impl StickerSetRef {
@@ -22,18 +23,35 @@ impl StickerSetRef {
         StickerSetRef(Kind::Id { id, access_hash })
     }
 
-    /// Telegram's id of the set, or `None` for a reference by short name.
+    /// Telegram's own set of animations for a dice emoji, such as `"🎲"`, `"🎯"` or `"🎰"`; the emoji
+    /// [`Dice::emoji`](crate::types::Dice::emoji) holds.
+    ///
+    /// The first sticker is the preview, and the one at index [`Dice::value`](crate::types::Dice::value) shows that
+    /// throw. The slot machine `"🎰"` is different: its stickers are the parts its picture is put together from.
+    ///
+    /// ```no_run
+    /// use vaegram::types::StickerSetRef;
+    ///
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let darts = client.get_sticker_set(StickerSetRef::dice("🎯")).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn dice(emoji: impl Into<String>) -> Self {
+        StickerSetRef(Kind::Dice(emoji.into()))
+    }
+
+    /// Telegram's id of the set, or `None` for a reference by short name or dice emoji.
     pub fn id(&self) -> Option<i64> {
         match self.0 {
             Kind::Id { id, .. } => Some(id),
-            Kind::Name(_) => None,
+            Kind::Name(_) | Kind::Dice(_) => None,
         }
     }
 
-    /// The set's short name, or `None` for a reference by id.
+    /// The set's short name, or `None` for a reference by id or dice emoji.
     pub fn name(&self) -> Option<&str> {
         match &self.0 {
-            Kind::Id { .. } => None,
+            Kind::Id { .. } | Kind::Dice(_) => None,
             Kind::Name(name) => Some(name),
         }
     }
@@ -45,6 +63,10 @@ impl StickerSetRef {
                 base::InputStickerSet::InputStickerSetID(Box::new(id))
             }
             Kind::Name(name) => crate::utils::input_sticker_set(name),
+            Kind::Dice(emoji) => {
+                let dice = types::InputStickerSetDice { emoticon: emoji.clone() };
+                base::InputStickerSet::InputStickerSetDice(Box::new(dice))
+            }
         }
     }
 }

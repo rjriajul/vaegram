@@ -19,6 +19,32 @@ impl InlineMessageId {
         }
     }
 
+    /// Returns the id of the message's owner, as Telegram sent it. `None` for the older, 32-bit form of the id, which
+    /// packs the owner and the message into one number.
+    pub fn owner_id(&self) -> Option<i64> {
+        match &self.0 {
+            base::InputBotInlineMessageID::InputBotInlineMessageID(_) => None,
+            base::InputBotInlineMessageID::InputBotInlineMessageID64(m) => Some(m.owner_id),
+        }
+    }
+
+    /// Returns the id of the message. `None` for the older, 32-bit form of the id, as with
+    /// [`owner_id`](Self::owner_id).
+    pub fn message_id(&self) -> Option<i32> {
+        match &self.0 {
+            base::InputBotInlineMessageID::InputBotInlineMessageID(_) => None,
+            base::InputBotInlineMessageID::InputBotInlineMessageID64(m) => Some(m.id),
+        }
+    }
+
+    /// Returns the access hash that lets the bot edit the message. Both forms of the id have one.
+    pub fn access_hash(&self) -> i64 {
+        match &self.0 {
+            base::InputBotInlineMessageID::InputBotInlineMessageID(m) => m.access_hash,
+            base::InputBotInlineMessageID::InputBotInlineMessageID64(m) => m.access_hash,
+        }
+    }
+
     /// Whether this is the zeroed id the Bot API layer builds for an `inline_message_id` it can't decode, which
     /// names no message and can't be edited.
     pub(crate) fn is_placeholder(&self) -> bool {
@@ -107,6 +133,16 @@ mod tests {
 
         assert!("BAAA".parse::<InlineMessageId>().is_err());
         assert!("not base64!".parse::<InlineMessageId>().is_err());
+    }
+
+    #[test]
+    fn getters_read_the_parts_each_form_has() {
+        let parts = |s: &str| {
+            let id: InlineMessageId = s.parse().unwrap();
+            (id.dc_id(), id.owner_id(), id.message_id(), id.access_hash())
+        };
+        assert_eq!(parts("AgAAABXNWwcAAAAAKgAAAE-XIcX_____"), (2, Some(123456789), Some(42), -987654321));
+        assert_eq!(parts("BAAAAPv_________BwAAAAAAAAA"), (4, None, None, 7));
     }
 
     #[cfg(feature = "serde")]

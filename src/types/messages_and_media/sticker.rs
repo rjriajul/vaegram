@@ -50,6 +50,8 @@ pub struct Sticker {
     /// The short name of the set the sticker is from: filled when it comes from a set's own listing, or when the
     /// client's `fetch_stickers` option looked it up. `None` otherwise, and for stickers in no set.
     pub set_name: Option<String>,
+    /// The display title of that set. Filled along with `set_name` when Telegram's answer brought the set.
+    pub set_title: Option<String>,
     // The set the sticker names, as id and access hash, for looking its name up.
     pub(crate) set: Option<(i64, i64)>,
     pub(crate) location: FileLocation,
@@ -140,6 +142,7 @@ impl Sticker {
             is_premium,
             thumbs,
             set_name: None,
+            set_title: None,
             set,
             location,
         })

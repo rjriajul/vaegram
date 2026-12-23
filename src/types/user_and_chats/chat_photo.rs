@@ -1,7 +1,7 @@
 use crate::enums::FileType;
 use crate::file_id::{FileId, ThumbnailSource, unique_id};
-use crate::raw::types;
-use crate::types::{AnimatedChatPhoto, ChatPhotoSticker};
+use crate::raw::{base, types};
+use crate::types::{AnimatedChatPhoto, ChatPhotoSticker, StrippedThumbnail};
 
 /// The current photo of a user or chat. Pass a file id to `download_media`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub struct ChatPhoto {
     pub animation: Option<Box<AnimatedChatPhoto>>,
     /// The sticker or emoji the photo was made from. Only full chat info, as from `get_chat`, fills it.
     pub sticker: Option<Box<ChatPhotoSticker>>,
+    pub(crate) stripped_thumbnail: Option<StrippedThumbnail>,
     pub(crate) peer_id: i64,
     pub(crate) access_hash: i64,
     pub(crate) photo_id: i64,
@@ -31,19 +32,46 @@ impl ChatPhoto {
         has_animation: bool,
         is_personal: bool,
     ) -> ChatPhoto {
-        ChatPhoto { has_animation, is_personal, animation: None, sticker: None, peer_id, access_hash, photo_id, dc_id }
+        ChatPhoto {
+            has_animation,
+            is_personal,
+            animation: None,
+            sticker: None,
+            stripped_thumbnail: None,
+            peer_id,
+            access_hash,
+            photo_id,
+            dc_id,
+        }
     }
 
-    /// Adds the video and sticker the full photo carries; a photo with another id is left as it is.
+    /// Adds the `stripped_thumb` a user or chat carries with its photo.
+    pub(crate) fn with_stripped(self, bytes: Option<&[u8]>) -> ChatPhoto {
+        ChatPhoto { stripped_thumbnail: bytes.map(|data| StrippedThumbnail { data: data.to_vec() }), ..self }
+    }
+
+    /// Adds the video and sticker the full photo carries, and its stripped thumbnail if there's none yet; a photo
+    /// with another id is left as it is.
     pub(crate) fn with_full(self, photo: &types::Photo) -> ChatPhoto {
         if photo.id != self.photo_id {
             return self;
         }
+        let stripped = |size: &base::PhotoSize| match size {
+            base::PhotoSize::PhotoStrippedSize(s) => Some(StrippedThumbnail { data: s.bytes.clone() }),
+            _ => None,
+        };
         ChatPhoto {
             animation: AnimatedChatPhoto::parse(photo).map(Box::new),
             sticker: ChatPhotoSticker::parse(photo).map(Box::new),
+            stripped_thumbnail: self.stripped_thumbnail.or_else(|| photo.sizes.iter().find_map(stripped)),
             ..self
         }
+    }
+
+    /// The tiny blurred preview Telegram sends along with the user or chat, to show before the photo is downloaded:
+    /// [`to_jpeg`](StrippedThumbnail::to_jpeg) makes an image of it without a request. `None` if Telegram sent none.
+    pub fn stripped_thumbnail(&self) -> Option<&StrippedThumbnail> {
+        self.stripped_thumbnail.as_ref()
     }
 
     /// Returns the file id of the 160x160 version.
@@ -133,6 +161,20 @@ mod tests {
         let animation = full.animation.expect("an animation");
         assert_eq!((animation.length, animation.file_size, animation.main_frame_timestamp), (800, 20, Some(1.5)));
         assert!(full.sticker.is_none());
+    }
+
+    #[test]
+    fn the_full_photo_fills_a_missing_stripped_thumbnail() {
+        let size = types::PhotoStrippedSize { r#type: "i".into(), bytes: vec![1, 0x0e, 0x28, 0xa3] };
+        let mut raw = photo(123, None);
+        raw.sizes = vec![base::PhotoSize::PhotoStrippedSize(Box::new(size))];
+        let data = |photo: &ChatPhoto| photo.stripped_thumbnail().map(|t| t.data.clone());
+
+        let bare = ChatPhoto::new(5, 77, 123, 2, false, false);
+        assert_eq!(data(&bare), None);
+        assert_eq!(data(&bare.clone().with_full(&raw)), Some(vec![1, 0x0e, 0x28, 0xa3]));
+        let own = bare.with_stripped(Some(&[1, 2, 3, 4])).with_full(&raw);
+        assert_eq!(data(&own), Some(vec![1, 2, 3, 4]));
     }
 
     #[test]

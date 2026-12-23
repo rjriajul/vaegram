@@ -91,6 +91,7 @@ mod tests {
 
     use super::*;
     use crate::bot_api::bridge::{Unsupported, reply_parameters};
+    use crate::bot_api::test_api::{TestApi, ok};
     use crate::errors::Error;
     use crate::raw::Serializable;
 
@@ -139,5 +140,61 @@ mod tests {
         assert_eq!(what(reply(rich)), Some("rich quotes in replies"));
         let topic = |r: &mut types::InputReplyToMessage| r.monoforum_peer_id = Some(base::InputPeer::InputPeerSelf);
         assert_eq!(what(reply(topic)), Some("sends in direct messages topics"));
+    }
+
+    #[test]
+    fn a_send_into_a_private_chat_s_topic_names_the_topic() {
+        let body = |chat_id: i64, top_msg_id: Option<i32>, quote: Option<&str>| {
+            let mut r = types::InputReplyToMessage::new(9);
+            r.top_msg_id = top_msg_id;
+            r.quote_text = quote.map(Into::into);
+            let mut body = Map::new();
+            body.insert("chat_id".into(), chat_id.into());
+            reply_parameters(&mut body, &base::InputReplyTo::InputReplyToMessage(Box::new(r)), 99).unwrap();
+            Value::Object(body)
+        };
+        assert_eq!(body(7, Some(9), None), json!({ "chat_id": 7, "message_thread_id": 9 }));
+        // Replies keep their body, with a quote even when the topic is the message replied to.
+        assert_eq!(body(7, None, None), json!({ "chat_id": 7, "reply_parameters": { "message_id": 9 } }));
+        assert_eq!(
+            body(7, Some(4), None),
+            json!({ "chat_id": 7, "message_thread_id": 4, "reply_parameters": { "message_id": 9 } })
+        );
+        let quoted = json!({ "message_id": 9, "quote": "hi" });
+        assert_eq!(
+            body(7, Some(9), Some("hi")),
+            json!({ "chat_id": 7, "message_thread_id": 9, "reply_parameters": quoted })
+        );
+        // So does a send into a forum supergroup's topic.
+        let forum = -1_000_000_000_123;
+        assert_eq!(body(forum, None, None), json!({ "chat_id": forum, "reply_parameters": { "message_id": 9 } }));
+    }
+
+    #[tokio::test]
+    async fn a_rich_edit_goes_out_as_edit_message_text() {
+        let chat = json!({ "id": 7, "type": "private", "first_name": "Ann" });
+        let mut api = TestApi::start(vec![ok(json!({ "message_id": 5, "date": 1, "chat": chat }))]).await;
+        let transport = api.transport();
+        let html = types::InputRichMessageHTML { rtl: false, noautolink: false, html: "<b>hi</b>".into(), files: None };
+        let peer = base::InputPeer::InputPeerUser(Box::new(types::InputPeerUser { user_id: 7, access_hash: 0 }));
+        let mut edit = f::messages::EditMessage::new(peer, 5);
+        edit.rich_message = Some(base::InputRichMessage::InputRichMessageHTML(Box::new(html)));
+
+        let edited = transport.answer("messages.editMessage", &edit.to_bytes()).await.unwrap();
+        let body = json!({ "chat_id": 7, "message_id": 5, "rich_message": { "html": "<b>hi</b>" } });
+        assert_eq!(api.call().await, ("editMessageText".to_owned(), body));
+        let base::Updates::Updates(edited) = base::Updates::from_bytes(&edited).unwrap() else { panic!("no updates") };
+        let [base::Update::UpdateEditMessage(update)] = &edited.updates[..] else { panic!("{:?}", edited.updates) };
+        let base::Message::Message(message) = &update.message else { panic!("{:?}", update.message) };
+        assert_eq!((message.id, message.message.as_str()), (5, "hi"));
+
+        // Scheduled and quick reply edits have no Bot API counterpart, rich or not.
+        let scheduled = f::messages::EditMessage { schedule_date: Some(1), ..edit.clone() };
+        let quick_reply = f::messages::EditMessage { quick_reply_shortcut_id: Some(1), ..edit };
+        for refused in [scheduled, quick_reply] {
+            let error = transport.answer("messages.editMessage", &refused.to_bytes()).await.unwrap_err();
+            let what = error.downcast_ref::<Unsupported>().map(Unsupported::what);
+            assert_eq!(what, Some("editing scheduled or quick reply messages"));
+        }
     }
 }

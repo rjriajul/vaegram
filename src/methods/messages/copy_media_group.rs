@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use super::copy_message::{input_entities, input_media};
 use super::send_options::{SendOptions, caption_setters, send_builder};
 use crate::Client;
-use crate::crypto::random;
 use crate::enums::ParseMode;
 use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
@@ -91,7 +90,7 @@ impl CopyMediaGroup<'_> {
                 }
                 None => (source.message, input_entities(client, source.entities).await?),
             };
-            let random_id = i64::from_le_bytes(random());
+            let random_id = self.options.random_id(position);
             let single = types::InputSingleMedia { media, random_id, message, entities };
             multi_media.push(base::InputSingleMedia::InputSingleMedia(Box::new(single)));
         }
@@ -126,3 +125,48 @@ impl CopyMediaGroup<'_> {
 
 caption_setters!(CopyMediaGroup);
 send_builder!(CopyMediaGroup, Vec<Message>);
+
+#[cfg(test)]
+pub(super) mod tests {
+    use crate::Client;
+    use crate::raw::{Serializable, base, functions, types};
+    use crate::types::Message;
+    use crate::types::messages_and_media::media::tests::document_media;
+    use crate::utils::get_peer;
+
+    /// What `messages.getMessages` answers for an album of two documents, messages 8 and 9 of chat -6.
+    pub(in crate::methods::messages) fn album() -> Vec<u8> {
+        let message = |id| {
+            let media = Some(document_media("application/pdf", Vec::new()));
+            let message = types::Message { grouped_id: Some(1), media, ..Message::bare(id, get_peer(-6), 0) };
+            base::Message::Message(Box::new(message))
+        };
+        let messages = types::messages::Messages {
+            messages: vec![message(8), message(9)],
+            topics: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        base::messages::Messages::Messages(Box::new(messages)).to_bytes()
+    }
+
+    #[tokio::test]
+    async fn copied_album_items_take_ids_counted_from_the_chosen_one() {
+        let (client, mut rx) = Client::scripted_raw(vec![Ok(album())]);
+        let _ = client.copy_media_group(-5, -6, 8).random_id(42).await;
+        rx.try_recv().expect("the album wasn't read");
+
+        let item = |random_id| {
+            let document = types::InputDocument { id: 1, access_hash: 2, file_reference: vec![3] };
+            let document = base::InputDocument::InputDocument(Box::new(document));
+            let media = base::InputMedia::InputMediaDocument(Box::new(types::InputMediaDocument::new(document)));
+            let single = types::InputSingleMedia::new(media, random_id, String::new());
+            base::InputSingleMedia::InputSingleMedia(Box::new(single))
+        };
+        let peer = base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: 5 });
+        // 42, then 42 + 0x9E3779B97F4A7C15.
+        let items = vec![item(42), item(0x9E37_79B9_7F4A_7C3F_u64 as i64)];
+        let expected = functions::messages::SendMultiMedia::new(peer, items);
+        assert_eq!(rx.try_recv().expect("no request sent"), expected.to_bytes());
+    }
+}

@@ -17,7 +17,7 @@ use crate::methods::SendOptions;
 use crate::raw::{Serializable, base, functions as f, types};
 use crate::session::internals::now;
 use crate::types::{FileSource, InputMedia, Message, PeerRef, ReplyMarkup, RichMessage, Text};
-use crate::utils::get_peer;
+use crate::utils::{get_peer, get_peer_id};
 
 /// Why a checklist without a business connection fails before any request.
 pub(super) const CHECKLISTS: &str =
@@ -314,7 +314,8 @@ impl Transport {
 
     /// `ephemeral.sendMessage`: `sendMessage` with `ephemeral_message_parameters`, or `sendRichMessage` when the
     /// message is a rich one, which has no `text` field. Without a chat, the message is in the private chat with its
-    /// receiver. Its answer is read back as the ephemeral message it sent.
+    /// receiver; without a receiver either, it answers the press of a button on an inline or guest message, and
+    /// Telegram takes both from the press. Its answer is read back as the ephemeral message it sent.
     pub(super) async fn send_ephemeral(&self, r: f::ephemeral::SendMessage, business: Option<&str>) -> Result<Vec<u8>> {
         if r.welcome {
             return Err(unsupported("welcome messages"));
@@ -323,13 +324,21 @@ impl Transport {
             return Err(unsupported("ephemeral messages with media"));
         }
         let me = self.me();
-        let receiver = convert::input_user_id(&r.receiver_id, me).ok_or(Error::InvalidArgument("no such user"))?;
+        let receiver = match (&r.peer, &r.receiver_id, r.query_id) {
+            (None, base::InputUser::InputUserEmpty, Some(_)) => None,
+            (_, user, _) => Some(convert::input_user_id(user, me).ok_or(Error::InvalidArgument("no such user"))?),
+        };
+        // An answer to a press that names no chat names no receiver either: Telegram takes them from the press, and
+        // refuses such a request that does name them with PEER_ID_INVALID.
+        let named = receiver.filter(|_| r.peer.is_some() || r.query_id.is_none());
         let chat_id = match &r.peer {
-            Some(peer) => self.chat_id(peer)?,
-            None => receiver,
+            Some(peer) => Some(self.chat_id(peer)?),
+            None => named,
         };
         let mut body = Map::new();
-        body.insert("chat_id".into(), chat_id.into());
+        if let Some(chat_id) = chat_id {
+            body.insert("chat_id".into(), chat_id.into());
+        }
         if let Some(connection) = business {
             body.insert("business_connection_id".into(), connection.into());
         }
@@ -354,7 +363,9 @@ impl Transport {
             None => {}
         }
         let mut parameters = Map::new();
-        parameters.insert("receiver_user_id".into(), receiver.into());
+        if let Some(receiver) = named {
+            parameters.insert("receiver_user_id".into(), receiver.into());
+        }
         if let Some(query_id) = r.query_id {
             parameters.insert("callback_query_id".into(), query_id.to_string().into());
         }
@@ -363,18 +374,23 @@ impl Transport {
         }
         body.insert("ephemeral_message_parameters".into(), Value::Object(parameters));
         let sent = self.call(method, Value::Object(body)).await?;
+        // An ephemeral message's `message_id` is 0; edits and deletes name it by this one.
+        let id = sent["ephemeral_message_id"].as_i64().map(int);
+        let receiver = receiver.or_else(|| sent["receiver_user"]["id"].as_i64());
         let mut peers = Peers::new(me);
         let raw = self.sent_message(sent, &mut peers)?;
+        let chat_id = get_peer_id(&raw.peer_id);
         let message = types::EphemeralMessage {
             out: true,
             welcome_template: false,
             invert_media: r.invert_media,
             noforwards: r.noforwards,
             transcribed: false,
-            id: raw.id,
+            id: id.unwrap_or(raw.id),
             from_id: get_peer(me),
-            peer_id: Some(get_peer(chat_id)),
-            receiver_id: receiver,
+            peer_id: Some(raw.peer_id),
+            // An answer that doesn't say who received it still tells in a private chat; 0 is nobody.
+            receiver_id: receiver.unwrap_or(chat_id.max(0)),
             top_msg_id: None,
             date: raw.date,
             message: raw.message,
@@ -591,6 +607,94 @@ mod tests {
 
     use super::*;
     use crate::bot_api::bridge::Unsupported;
+    use crate::bot_api::test_api::{TestApi, ok};
+    use crate::raw::Deserializable;
+    use crate::utils::get_channel_id;
+
+    fn ephemeral(peer: Option<base::InputPeer>, receiver_id: base::InputUser) -> f::ephemeral::SendMessage {
+        f::ephemeral::SendMessage {
+            invert_media: false,
+            welcome: false,
+            anchor: true,
+            noforwards: false,
+            transcribed: false,
+            peer,
+            receiver_id,
+            query_id: Some(1),
+            message: "hi".into(),
+            transcription_timestamps: None,
+            entities: None,
+            media: None,
+            reply_markup: None,
+            rich_message: None,
+            random_id: 0,
+            reply_to: None,
+        }
+    }
+
+    /// The Bot API's answer to an ephemeral send in the supergroup 42, without who received it.
+    fn ephemeral_answer() -> Value {
+        let chat = json!({ "id": get_channel_id(42), "type": "supergroup", "title": "Guests" });
+        json!({ "message_id": 0, "ephemeral_message_id": 31, "date": 1, "chat": chat, "text": "hi" })
+    }
+
+    fn sent_ephemeral(answer: &[u8]) -> types::EphemeralMessage {
+        let base::Updates::Updates(updates) = base::Updates::from_bytes(answer).unwrap() else { panic!("no updates") };
+        let Some(base::Update::UpdateNewEphemeralMessage(update)) = updates.updates.into_iter().next() else {
+            panic!("no ephemeral message")
+        };
+        let base::EphemeralMessage::EphemeralMessage(message) = update.message;
+        *message
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_answer_to_an_inline_press_names_no_chat_or_receiver() {
+        let mut known = ephemeral_answer();
+        known["receiver_user"] = json!({ "id": 7, "is_bot": false, "first_name": "Ann" });
+        let mut api = TestApi::start(vec![ok(known), ok(ephemeral_answer())]).await;
+        let transport = api.transport();
+        // The Bot API may leave the receiver out of its answer.
+        for receiver in [7, 0] {
+            let request = ephemeral(None, base::InputUser::InputUserEmpty);
+            let sent = sent_ephemeral(&transport.send_ephemeral(request, None).await.unwrap());
+            let parameters = json!({ "callback_query_id": "1", "replace_callback_query_message": true });
+            let body = json!({ "text": "hi", "ephemeral_message_parameters": parameters });
+            assert_eq!(api.call().await, ("sendMessage".to_owned(), body));
+            assert_eq!((sent.peer_id, sent.receiver_id), (Some(get_peer(get_channel_id(42))), receiver));
+        }
+        // With no press to answer, nobody would receive it.
+        let nobody = f::ephemeral::SendMessage { query_id: None, ..ephemeral(None, base::InputUser::InputUserEmpty) };
+        let error = transport.send_ephemeral(nobody, None).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument("no such user")), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_answer_without_a_chat_names_no_receiver() {
+        let mut api = TestApi::start(vec![ok(ephemeral_answer())]).await;
+        let user = base::InputUser::InputUser(Box::new(types::InputUser { user_id: 7, access_hash: 0 }));
+        let request = f::ephemeral::SendMessage { anchor: false, ..ephemeral(None, user) };
+        let sent = sent_ephemeral(&api.transport().send_ephemeral(request, None).await.unwrap());
+        let parameters = json!({ "callback_query_id": "1" });
+        let body = json!({ "text": "hi", "ephemeral_message_parameters": parameters });
+        assert_eq!(api.call().await, ("sendMessage".to_owned(), body));
+        assert_eq!((sent.id, sent.receiver_id), (31, 7));
+    }
+
+    #[tokio::test]
+    async fn a_sent_ephemeral_message_has_its_ephemeral_id() {
+        let mut api = TestApi::start(vec![ok(ephemeral_answer())]).await;
+        let channel = types::InputPeerChannel { channel_id: 42, access_hash: 0 };
+        let user = types::InputUser { user_id: 7, access_hash: 0 };
+        let request = ephemeral(
+            Some(base::InputPeer::InputPeerChannel(Box::new(channel))),
+            base::InputUser::InputUser(Box::new(user)),
+        );
+        let sent = sent_ephemeral(&api.transport().send_ephemeral(request, None).await.unwrap());
+        assert_eq!((sent.id, sent.receiver_id), (31, 7));
+        let body = api.call().await.1;
+        assert_eq!(body["chat_id"], json!(get_channel_id(42)));
+        assert_eq!(body["ephemeral_message_parameters"]["receiver_user_id"], json!(7));
+    }
 
     fn text(text: &str) -> base::TextWithEntities {
         let text = types::TextWithEntities { text: text.into(), entities: Vec::new() };

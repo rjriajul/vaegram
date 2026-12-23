@@ -30,6 +30,8 @@ pub(super) mod messages;
 const SEEN_CHATS: usize = 4096;
 /// How many replied messages the bridge keeps, as the Bot API sent them along with the messages replying to them.
 const CARRIED_REPLIES: usize = 1024;
+/// How many button presses in a topic the bridge keeps the topic of.
+const PRESSED_TOPICS: usize = 1024;
 
 const WITHOUT_UPDATES: u32 = <f::InvokeWithoutUpdates<()> as Identifiable>::CONSTRUCTOR_ID;
 const WITH_BUSINESS: u32 = <f::InvokeWithBusinessConnection<()> as Identifiable>::CONSTRUCTOR_ID;
@@ -95,6 +97,8 @@ pub(crate) struct Transport {
     me: AtomicI64,
     chats: Mutex<SeenChats>,
     replies: Mutex<Replies>,
+    /// The query id and topic of the last button presses in a topic, oldest first.
+    pressed: Mutex<VecDeque<(i64, i32)>>,
 }
 
 /// A replied message the Bot API sent along with the message replying to it, converted as an update's message is,
@@ -133,6 +137,7 @@ impl Transport {
             me: AtomicI64::new(0),
             chats: Mutex::default(),
             replies: Mutex::default(),
+            pressed: Mutex::default(),
         }
     }
 
@@ -183,6 +188,26 @@ impl Transport {
     /// The replied message kept for message `id` of `chat_id`, if the Bot API sent one along with it.
     pub(crate) fn carried(&self, chat_id: i64, id: i32) -> Option<Arc<Carried>> {
         self.replies.lock().unwrap_or_else(PoisonError::into_inner).by_reply.get(&(chat_id, id)).cloned()
+    }
+
+    /// Keeps the topic of the message a button was pressed on, for `message_thread_id()` of the press: the TL update
+    /// has no field for it.
+    pub(crate) fn press(&self, q: &bot::CallbackQuery) {
+        let Some(bot::MaybeInaccessibleMessage::Message(m)) = &q.message else { return };
+        // A reply thread of a supergroup has an id too, without being a topic.
+        let topic = m.message_thread_id.filter(|_| m.is_topic_message.unwrap_or(false));
+        let (Some(topic), Ok(id)) = (topic, q.id.parse::<i64>()) else { return };
+        let mut pressed = self.pressed.lock().unwrap_or_else(PoisonError::into_inner);
+        if pressed.len() == PRESSED_TOPICS {
+            pressed.pop_front();
+        }
+        pressed.push_back((id, int(topic)));
+    }
+
+    /// The topic kept for the button press with this query id, if it was in one.
+    pub(crate) fn pressed_topic(&self, query_id: i64) -> Option<i32> {
+        let pressed = self.pressed.lock().unwrap_or_else(PoisonError::into_inner);
+        pressed.iter().rev().find(|(id, _)| *id == query_id).map(|&(_, topic)| topic)
     }
 
     async fn call(&self, method: &str, body: Value) -> Result<Value> {
@@ -500,13 +525,17 @@ impl Transport {
 
     /// No text and no media is `editMessageReplyMarkup`; text is `editMessageText`, or `editMessageCaption` when
     /// the message turns out to be a media one, as the Bot API keeps the two apart. Media other than a link preview
-    /// goes to [`edit_media`](Self::edit_media): live locations, checklists and closed polls.
-    async fn edit_message(&self, r: f::messages::EditMessage, business: Option<&str>) -> Result<Vec<u8>> {
+    /// goes to [`edit_media`](Self::edit_media): live locations, checklists and closed polls. A rich message goes to
+    /// [`edit_rich`](Self::edit_rich).
+    async fn edit_message(&self, mut r: f::messages::EditMessage, business: Option<&str>) -> Result<Vec<u8>> {
         if r.media.as_ref().is_some_and(|media| !matches!(media, base::InputMedia::InputMediaWebPage(_))) {
             return Ok(self.edit_media(r, business).await?.to_bytes());
         }
-        if r.schedule_date.is_some() || r.quick_reply_shortcut_id.is_some() || r.rich_message.is_some() {
-            return Err(unsupported("editing scheduled, quick reply or rich messages"));
+        if r.schedule_date.is_some() || r.quick_reply_shortcut_id.is_some() {
+            return Err(unsupported("editing scheduled or quick reply messages"));
+        }
+        if let Some(rich) = r.rich_message.take() {
+            return self.edit_rich(r, rich, business).await;
         }
         let me = self.me();
         let mut body = Map::new();
@@ -884,6 +913,10 @@ pub(super) fn options(body: &mut Map<String, Value>, silent: bool, protect: bool
 /// A plain send to a topic comes as a reply to the topic's id with no `top_msg_id`, which is how MTProto posts in a
 /// topic, and goes out as `reply_parameters.message_id` = the topic id: the reply lands in the topic, as it does over
 /// MTProto. Only a reply to another message in the topic names the topic as `message_thread_id`.
+///
+/// A private chat's topic is the exception: Telegram refuses a reply to its id with "message to be replied not
+/// found", so a send to it goes out as `message_thread_id` alone. Its id and a replied message's look the same here,
+/// so the request marks the topic by naming it as `top_msg_id` too. `body` must hold the `chat_id` by now.
 pub(super) fn reply_parameters(body: &mut Map<String, Value>, reply: &base::InputReplyTo, me: i64) -> Result<()> {
     let mut parameters = Map::new();
     match reply {
@@ -917,6 +950,11 @@ pub(super) fn reply_parameters(body: &mut Map<String, Value>, reply: &base::Inpu
             }
             if let Some(top) = r.top_msg_id {
                 body.insert("message_thread_id".into(), top.into());
+                let private = body.get("chat_id").and_then(Value::as_i64).is_some_and(|id| id > 0);
+                // With a quote or anything else beside the id, it is a reply.
+                if private && top == r.reply_to_msg_id && parameters.len() == 1 {
+                    return Ok(());
+                }
             }
         }
         // A reply to an ephemeral message names the ephemeral id instead, and must itself be ephemeral.

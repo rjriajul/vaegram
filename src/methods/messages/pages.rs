@@ -14,6 +14,8 @@ pub(super) struct Pages {
     entities: Entities,
     // The page parsed ahead of time, when a fetch option needs whole messages; `pop` takes from it first.
     prefetched: Option<std::vec::IntoIter<Message>>,
+    // Off when the caller turned the client's fetch options off for this request.
+    pub(super) fetch_extras: bool,
     pub(super) remaining: usize,
     by_rate: bool,
     // Oldest first: `offset_id` is then the lowest id the next page may hold, not the last one seen.
@@ -36,6 +38,7 @@ impl Pages {
             buffer: Vec::new().into_iter(),
             entities: Entities::default(),
             prefetched: None,
+            fetch_extras: true,
             remaining: usize::MAX,
             by_rate: false,
             reverse: false,
@@ -104,7 +107,7 @@ impl Pages {
     /// Right after `fill`: with a fetch option on, parses the page now and fills what the options ask for in one
     /// batch for the whole page.
     pub(super) async fn prefetch(&mut self, client: &Client) {
-        if !client.0.fetch.any() {
+        if !self.fetch_extras || !client.0.fetch.any() {
             return;
         }
         let raw = std::mem::take(&mut self.buffer);

@@ -46,6 +46,7 @@ mod get_poll_statistics;
 mod get_recommended_channels;
 mod get_send_as_chats;
 mod get_similar_channels;
+mod get_slow_mode;
 mod get_statistical_graph;
 mod get_story_statistics;
 mod get_suitable_discussion_chats;

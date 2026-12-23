@@ -43,7 +43,13 @@ impl Client {
     /// A request that times out is forgotten: the server is asked not to send its answer, and the connection
     /// carries on. After a failure the client's retry policy decides whether the request goes out again, each try
     /// with the full `timeout`: by default FLOOD_WAITs up to a minute are slept off, five times, and the next
-    /// one goes to the caller. `tokio::time::timeout` around the call bounds the whole wait.
+    /// one goes to the caller. A message send that fails with a 500 `INTERDC_*` error, trouble between Telegram's own
+    /// data centers, goes again up to three times by default, after 1, 2 and 4 seconds; any other request hands that
+    /// error over at once. Every try sends the same bytes, so a message keeps its `random_id` and isn't sent twice,
+    /// though the call can fail with `RANDOM_ID_DUPLICATE` if an earlier try did go through. In Bot API mode, where a
+    /// message has no `random_id`, that error goes to the caller at once too.
+    /// [`AutoSleep`](crate::session::AutoSleep) lists the requests. `tokio::time::timeout` around the call bounds the
+    /// whole wait.
     ///
     /// ```no_run
     /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
@@ -700,6 +706,135 @@ mod tests {
 
     fn with_policy(policy: impl RetryPolicy) -> Options {
         Options::new().retry(Retry::new(policy))
+    }
+
+    fn interdc() -> Result<Vec<u8>> {
+        Err(Error::Rpc(RpcError::parse(500, "INTERDC_1_CALL_RICH_ERROR")))
+    }
+
+    fn sent_ok() -> Result<Vec<u8>> {
+        Ok(base::Updates::UpdatesTooLong.to_bytes())
+    }
+
+    fn message() -> functions::messages::SendMessage {
+        functions::messages::SendMessage::new(base::InputPeer::InputPeerSelf, "hi".into(), 7)
+    }
+
+    fn bodies(sent: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| sent.try_recv().ok()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_between_data_centers_sends_the_same_bytes_again() {
+        let message = message();
+        let (client, mut sent) = Client::scripted_raw(vec![interdc(), interdc(), interdc(), sent_ok()]);
+        let start = Instant::now();
+        assert!(client.invoke(&message).await.is_ok());
+        assert_eq!(start.elapsed(), Duration::from_secs(1 + 2 + 4));
+        assert_eq!(bodies(&mut sent), vec![message.to_bytes(); 4]);
+
+        // The error of the last try goes to the caller.
+        let (client, mut sent) = Client::scripted_raw((0..5).map(|_| interdc()).collect());
+        let result = client.invoke(&message).await;
+        assert!(matches!(&result, Err(e) if e.is("INTERDC_1_CALL_RICH_ERROR")), "{result:?}");
+        assert_eq!(bodies(&mut sent), vec![message.to_bytes(); 4]);
+
+        // A caller's own policy decides instead.
+        let (mut client, mut sent) = Client::scripted_raw(vec![interdc(), sent_ok()]);
+        client.set_options(with_policy(NoRetries));
+        let result = client.invoke(&message).await;
+        assert!(matches!(&result, Err(e) if e.is("INTERDC_1_CALL_RICH_ERROR")), "{result:?}");
+        assert_eq!(count(&mut sent), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_between_data_centers_fails_any_other_request_at_once() {
+        async fn sent_once<R: RemoteCall>(request: R) {
+            let (client, mut sent) = Client::scripted_raw(vec![interdc(), sent_ok()]);
+            let error = client.invoke(&request).await.err();
+            assert!(error.is_some_and(|e| e.is("INTERDC_1_CALL_RICH_ERROR")), "{}", R::NAME);
+            assert_eq!(count(&mut sent), 1, "{}", R::NAME);
+        }
+        let peer = base::InputPeer::InputPeerSelf;
+        sent_once(functions::messages::CreateForumTopic::new(peer, "topic".into(), 7)).await;
+        sent_once(functions::channels::CreateChannel::new("title".into(), "about".into())).await;
+        // A wrapper made by hand is asked about under its own name.
+        sent_once(functions::InvokeWithBusinessConnection { connection_id: "c".into(), query: message() }).await;
+    }
+
+    /// A client in Bot API mode under `policy`, or the default one, whose server gives `answers` once it's started.
+    #[cfg(feature = "bot-api")]
+    async fn over_bot_api(
+        policy: Option<AutoSleep>,
+        mut answers: Vec<serde_json::Value>,
+    ) -> (Client, crate::bot_api::test_api::TestApi) {
+        use crate::bot_api::test_api::{TestApi, ok};
+        answers.insert(0, ok(serde_json::json!({ "id": 99, "is_bot": true, "first_name": "Bot" })));
+        let mut api = TestApi::start(answers).await;
+        let mut builder = Client::builder("interdc", 1, "hash").bot_api("1:token").bot_api_url(&api.url);
+        if let Some(policy) = policy {
+            builder = builder.retry_policy(policy);
+        }
+        let client = builder.start().await.unwrap();
+        assert_eq!(api.call().await.0, "getMe");
+        (client, api)
+    }
+
+    // The Bot API has no `random_id`, so a second POST would be a second message.
+    #[cfg(feature = "bot-api")]
+    #[tokio::test]
+    async fn an_error_between_data_centers_posts_nothing_again_over_the_bot_api() {
+        use serde_json::json;
+
+        use crate::bot_api::test_api::ok;
+        let failed =
+            || json!({ "ok": false, "error_code": 500, "description": "Internal Server Error: INTERDC_1_CALL_ERROR" });
+        let chat = json!({ "id": -5, "type": "group", "title": "Group" });
+        let posted = |id| ok(json!({ "message_id": id, "date": 1, "chat": chat, "text": "hi" }));
+
+        for policy in [None, Some(AutoSleep::new())] {
+            let (client, mut api) = over_bot_api(policy, vec![failed(), ok(json!(true))]).await;
+            let error = client.send_message(-5, "hi").await.err();
+            assert!(error.is_some_and(|e| e.is("INTERDC_1_CALL_ERROR")));
+            assert_eq!(api.call().await.0, "sendMessage");
+            // The next request is this one, so the message was posted once.
+            client.set_bot_settings().can_join_groups(false).await.unwrap();
+            assert_eq!(api.call().await.0, "setMySettings");
+        }
+
+        // The first message went through, and isn't forwarded again for the second one's error.
+        let (client, mut api) = over_bot_api(None, vec![posted(7), failed(), ok(json!(true))]).await;
+        let error = client.forward_messages(-5, -6, &[1, 2]).await.err();
+        assert!(error.is_some_and(|e| e.is("INTERDC_1_CALL_ERROR")));
+        for id in [1, 2] {
+            let (method, body) = api.call().await;
+            assert_eq!((method.as_str(), &body["message_id"]), ("forwardMessage", &json!(id)));
+        }
+        client.set_bot_settings().can_join_groups(false).await.unwrap();
+        assert_eq!(api.call().await.0, "setMySettings");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_between_data_centers_sends_a_business_message_again() {
+        // At home, plainly and with updates off, then on the connection's own DC.
+        let (client, mut sent) = Client::scripted_raw(vec![interdc(), sent_ok()]);
+        client.0.caches.know_business("c", 7, 2);
+        client.invoke_business(Some("c"), message()).await.unwrap();
+        let call = functions::InvokeWithBusinessConnection { connection_id: "c".into(), query: message() };
+        assert_eq!(bodies(&mut sent), vec![call.to_bytes(); 2]);
+
+        let (mut client, mut sent) = Client::scripted_raw(vec![interdc(), sent_ok()]);
+        client.set_options(Options::new().no_updates(true));
+        client.0.caches.know_business("c", 7, 2);
+        client.invoke_business(Some("c"), message()).await.unwrap();
+        let query = functions::InvokeWithoutUpdates { query: message() };
+        let quiet = functions::InvokeWithBusinessConnection { connection_id: "c".into(), query };
+        assert_eq!(bodies(&mut sent), vec![quiet.to_bytes(); 2]);
+
+        let (client, _home, mut away, _foreign) = with_foreign(Vec::new(), vec![interdc(), sent_ok()]);
+        client.0.caches.know_business("c", 7, FOREIGN_DC);
+        client.invoke_business(Some("c"), message()).await.unwrap();
+        assert_eq!(bodies(&mut away), vec![on_file_connection(&client, call); 2]);
     }
 
     #[tokio::test(start_paused = true)]

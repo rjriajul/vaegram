@@ -79,9 +79,12 @@ impl BotApi {
     /// A request holding an [`InputFile::Upload`](super::InputFile::Upload) goes as `multipart/form-data`,
     /// others as JSON. Telegram's errors come back as [`Error::Rpc`]; a `retry_after` becomes `420 FLOOD_WAIT_<n>`,
     /// so [`Error::flood_wait`] works as for MTProto, and a `migrate_to_chat_id` becomes
-    /// [`Error::ChatMigrated`]. A JSON request may take the builder's [`timeout`](BotApiBuilder::timeout) in all; an
-    /// upload isn't bounded as a whole, as a big file on a slow link takes as long as it takes, but each piece of it
-    /// may take the timeout at most to go, and so may the answer after the last.
+    /// [`Error::ChatMigrated`]. Common errors get their MTProto name, so `message is not modified` is
+    /// `MESSAGE_NOT_MODIFIED` and [`Error::is_message_not_modified`] works too; any other is named after its
+    /// description, as `CHAT_NOT_FOUND` for `chat not found`. A JSON request may take the builder's
+    /// [`timeout`](BotApiBuilder::timeout) in all; an upload isn't bounded as a whole, as a big file on a slow link
+    /// takes as long as it takes, but each piece of it may take the timeout at most to go, and so may the answer
+    /// after the last.
     pub async fn invoke<R: Request>(&self, request: &R) -> Result<R::Response> {
         let (json, uploads) = input_file::collect(request).map_err(invalid)?;
         self.call_with_files(R::NAME, json, uploads).await
@@ -361,16 +364,41 @@ impl Envelope {
     }
 }
 
-/// `Bad Request: chat not found` -> `CHAT_NOT_FOUND`, so names read like MTProto's.
-// shortcut: the Bot API's descriptions aren't a stable list; map them to MTProto names when a caller needs to match.
+/// The MTProto name of a common error, else its description in the same form: `Bad Request: chat not found` ->
+/// `CHAT_NOT_FOUND`.
 fn error_name(description: &str) -> String {
     let text = description.split_once(": ").map_or(description, |(_, rest)| rest);
+    if let Some(name) = mtproto_name(text) {
+        return name.to_owned();
+    }
     let mut name: String =
         text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
     while name.contains("__") {
         name = name.replace("__", "_");
     }
     name.trim_matches('_').to_owned()
+}
+
+/// The MTProto name of the error `text` describes, for the errors [`Error`]'s `is_*` helpers name. The texts are the
+/// ones in the source of Telegram's Bot API server, which words these names itself or finds the problem before asking
+/// Telegram.
+fn mtproto_name(text: &str) -> Option<&'static str> {
+    Some(match text {
+        _ if text.starts_with("message is not modified") => "MESSAGE_NOT_MODIFIED",
+        "bot was blocked by the user" => "USER_IS_BLOCKED",
+        "query is too old and response timeout expired or query ID is invalid" => "QUERY_ID_INVALID",
+        "message to edit not found"
+        | "message to delete not found"
+        | "message to forward not found"
+        | "message to copy not found"
+        | "message to react not found"
+        | "message to pin not found"
+        | "message to unpin not found" => "MESSAGE_ID_INVALID",
+        "have no write access to the chat" => "CHAT_WRITE_FORBIDDEN",
+        "need administrator rights in the channel chat" => "CHAT_ADMIN_REQUIRED",
+        "bot was kicked from the supergroup chat" | "bot was kicked from the channel chat" => "CHANNEL_PRIVATE",
+        _ => return None,
+    })
 }
 
 /// Sends `request` and reads the envelope Telegram answers with.
@@ -433,9 +461,36 @@ mod tests {
 
     #[test]
     fn error_names_read_like_mtproto() {
-        assert_eq!(error_name("Forbidden: bot was blocked by the user"), "BOT_WAS_BLOCKED_BY_THE_USER");
         assert_eq!(error_name("Bad Request: PEER_ID_INVALID"), "PEER_ID_INVALID");
         assert_eq!(error_name("Unauthorized"), "UNAUTHORIZED");
+        // No MTProto name says the same, so these are named after their text.
+        assert_eq!(error_name("Bad Request: message to be replied not found"), "MESSAGE_TO_BE_REPLIED_NOT_FOUND");
+        assert_eq!(
+            error_name("Forbidden: bot is not a member of the channel chat"),
+            "BOT_IS_NOT_A_MEMBER_OF_THE_CHANNEL_CHAT"
+        );
+    }
+
+    #[test]
+    fn common_errors_get_the_name_their_helper_checks() {
+        let unchanged = envelope(
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message"}"#,
+        );
+        let error = unchanged.into_result::<bool>().unwrap_err();
+        assert!(error.is_message_not_modified(), "{error}");
+
+        let named = [
+            ("Forbidden: bot was blocked by the user", "USER_IS_BLOCKED"),
+            ("Bad Request: query is too old and response timeout expired or query ID is invalid", "QUERY_ID_INVALID"),
+            ("Bad Request: message to edit not found", "MESSAGE_ID_INVALID"),
+            ("Bad Request: message to delete not found", "MESSAGE_ID_INVALID"),
+            ("Bad Request: have no write access to the chat", "CHAT_WRITE_FORBIDDEN"),
+            ("Bad Request: need administrator rights in the channel chat", "CHAT_ADMIN_REQUIRED"),
+            ("Forbidden: bot was kicked from the supergroup chat", "CHANNEL_PRIVATE"),
+        ];
+        for (description, name) in named {
+            assert_eq!(error_name(description), name, "{description}");
+        }
     }
 
     #[test]

@@ -164,7 +164,7 @@ mod tests {
     use crate::raw::functions::messages;
     use crate::raw::functions::upload::{SaveBigFilePart, SaveFilePart};
     use crate::raw::{Identifiable, Serializable, base, types};
-    use crate::types::{InlineMessageId, InputMedia, UploadedFile};
+    use crate::types::{InputMedia, UploadedFile};
 
     const PHOTO: &str = "AgACAgIAAxkBAAIENGfeY4AfRquwTL2LpDrzqvFMVNt_AAIG9DEbXX3wSq3oI7t_PqQGAQADAgADbQADNgQ";
     const DOCUMENT: &str = "BQACAgQAAxkBAAIENGfeY4AfRquwTL2LpDrzqvFMVNt_AAL6C87kooIPtf__________HgQ";
@@ -306,12 +306,6 @@ mod tests {
         assert_eq!(bodies[0][..4], messages::UploadMedia::CONSTRUCTOR_ID.to_le_bytes());
         let save_parts = [SaveFilePart::CONSTRUCTOR_ID, SaveBigFilePart::CONSTRUCTOR_ID].map(u32::to_le_bytes);
         assert!(bodies.iter().all(|b| !save_parts.contains(&b[..4].try_into().unwrap())));
-
-        let id = types::InputBotInlineMessageID { dc_id: 2, id: 1, access_hash: 1 };
-        let id = InlineMessageId(base::InputBotInlineMessageID::InputBotInlineMessageID(Box::new(id)));
-        let e = client.edit_inline_media(id, InputMedia::photo(&file)).await.err();
-        assert!(matches!(e, Some(Error::InvalidArgument(_))), "{e:?}");
-        assert!(sent.try_recv().is_err());
     }
 
     fn contains(body: &[u8], part: &[u8]) -> bool {

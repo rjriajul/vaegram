@@ -1,5 +1,5 @@
 use super::send_message_draft::DraftOptions;
-use super::stream_message::{Kind, MessageStream};
+use super::stream_message::{Kind, MessageStream, StreamOptions, stream_setters};
 use crate::Client;
 use crate::errors::Result;
 use crate::types::{Message, PeerRef};
@@ -11,6 +11,7 @@ pub struct StreamRichMessage<'a> {
     chat_id: PeerRef,
     html: bool,
     options: DraftOptions,
+    stream: StreamOptions,
 }
 
 /// A running stream of rich drafts. [`finish`](RichMessageStream::finish) sends the message.
@@ -39,7 +40,13 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub fn stream_rich_message(&self, chat_id: impl Into<PeerRef>) -> StreamRichMessage<'_> {
-        StreamRichMessage { client: self, chat_id: chat_id.into(), html: false, options: DraftOptions::default() }
+        StreamRichMessage {
+            client: self,
+            chat_id: chat_id.into(),
+            html: false,
+            options: DraftOptions::default(),
+            stream: StreamOptions::default(),
+        }
     }
 }
 
@@ -48,7 +55,7 @@ impl StreamRichMessage<'_> {
     /// Nothing is sent until it is called.
     pub fn start(self) -> RichMessageStream {
         let kind = Kind::Rich { html: self.html };
-        RichMessageStream(MessageStream::spawn(self.client, self.chat_id, self.options, kind))
+        RichMessageStream(MessageStream::spawn(self.client, self.chat_id, self.options, self.stream, kind))
     }
 
     /// Reads the pushed source as HTML.
@@ -87,6 +94,8 @@ impl StreamRichMessage<'_> {
     }
 }
 
+stream_setters!(StreamRichMessage);
+
 impl RichMessageStream {
     /// Appends source text without waiting for the network.
     ///
@@ -116,10 +125,12 @@ mod tests {
     use std::time::Duration;
 
     use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::time::Instant;
 
     use crate::Client;
     use crate::errors::{Error, RpcError};
     use crate::raw::{Identifiable, Serializable, base, functions, types};
+    use crate::types::InlineKeyboardMarkup;
 
     fn markdown(source: &str) -> Vec<u8> {
         let markdown =
@@ -174,6 +185,30 @@ mod tests {
         assert_ne!(flags & 1 << 23, 0);
         assert!(body.ends_with(&markdown(&source)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drafts_keep_the_interval_and_the_message_gets_the_markup() {
+        let accepted = || Ok(true.to_bytes());
+        let (client, mut rx) = Client::scripted_raw(vec![accepted(), accepted(), Ok(sent())]);
+        let keyboard = InlineKeyboardMarkup::default().callback("Again", "again");
+        let markup = keyboard.write(&client).await.unwrap().to_bytes();
+        let start = Instant::now();
+        let stream =
+            client.stream_rich_message("me").reply_markup(keyboard).min_interval(Duration::from_secs(3)).start();
+        assert!(stream.push("**a**"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "**a**"));
+        assert!(stream.push(" b"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "**a** b"));
+        let second = start.elapsed();
+        assert!((Duration::from_secs(3)..Duration::from_secs(4)).contains(&second), "{second:?}");
+        assert!(stream.push(" c"));
+        assert_eq!(stream.finish().await.unwrap().map(|m| m.id), Some(9));
+        assert!(start.elapsed() < Duration::from_secs(4), "finish waited for the interval");
+        let body = rx.recv().await.unwrap();
+        assert_eq!(body[..4], functions::messages::SendMessage::CONSTRUCTOR_ID.to_le_bytes());
+        assert!(body.ends_with(&markdown("**a** b c")));
+        assert!(body.windows(markup.len()).any(|w| w == markup));
     }
 
     #[tokio::test]

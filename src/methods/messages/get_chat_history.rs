@@ -94,6 +94,15 @@ impl GetChatHistory<'_> {
         self
     }
 
+    /// Whether to look up what the client's fetch options ask for (`fetch_replies`, `fetch_topics`, `fetch_stories`
+    /// and `fetch_stickers` of [`ClientBuilder`](crate::ClientBuilder)), which costs extra requests for each page.
+    /// `true` by default; with `false` the walk only sends the history requests, and helpers such as
+    /// [`reply_to_message`](Message::reply_to_message) ask Telegram when called.
+    pub fn fetch_extras(mut self, enabled: bool) -> Self {
+        self.pages.fetch_extras = enabled;
+        self
+    }
+
     /// How many messages the chat has, whatever `limit` says: the count Telegram gave with the last page, or,
     /// before any page, from one request for a single message. Either way it's asked for once.
     pub async fn total(&mut self) -> Result<i32> {

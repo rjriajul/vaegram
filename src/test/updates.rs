@@ -242,6 +242,36 @@ pub struct TestMessage {
     thread_id: Option<i32>,
     out: bool,
     date: Option<i32>,
+    payment: Option<Payment>,
+}
+
+/// The payment a service message reports.
+#[derive(Clone, Debug)]
+struct Payment {
+    refunded: bool,
+    currency: String,
+    total_amount: i64,
+    payload: String,
+    charge_id: String,
+}
+
+impl Payment {
+    /// The service action Telegram sends the bot `bot_id` for it.
+    fn action(&self, bot_id: i64) -> base::MessageAction {
+        let charge = types::PaymentCharge { id: self.charge_id.clone(), provider_charge_id: String::new() };
+        let charge = base::PaymentCharge::PaymentCharge(Box::new(charge));
+        let (currency, payload) = (self.currency.clone(), self.payload.clone().into_bytes());
+        if self.refunded {
+            let refund = types::MessageActionPaymentRefunded {
+                payload: Some(payload),
+                ..types::MessageActionPaymentRefunded::new(get_peer(bot_id), currency, self.total_amount, charge)
+            };
+            base::MessageAction::MessageActionPaymentRefunded(Box::new(refund))
+        } else {
+            let paid = types::MessageActionPaymentSentMe::new(currency, self.total_amount, payload, charge);
+            base::MessageAction::MessageActionPaymentSentMe(Box::new(paid))
+        }
+    }
 }
 
 impl TestMessage {
@@ -261,7 +291,39 @@ impl TestMessage {
             thread_id: None,
             out: false,
             date: None,
+            payment: None,
         }
+    }
+
+    /// The service message that the user `user_id` paid an invoice, in the private chat with them:
+    /// [`ServiceAction::SuccessfulPayment`](crate::types::ServiceAction::SuccessfulPayment). `total_amount` is in the
+    /// smallest units of `currency` (`"XTR"` for Telegram Stars), `payload` is the one the bot set on the invoice,
+    /// and `charge_id` is Telegram's id of the payment; the payment provider's id is empty.
+    pub fn successful_payment(
+        user_id: i64,
+        currency: impl Into<String>,
+        total_amount: i64,
+        payload: impl Into<String>,
+        charge_id: impl Into<String>,
+    ) -> Self {
+        let (currency, payload, charge_id) = (currency.into(), payload.into(), charge_id.into());
+        let payment = Payment { refunded: false, currency, total_amount, payload, charge_id };
+        TestMessage { payment: Some(payment), ..TestMessage::private(user_id, "") }
+    }
+
+    /// The service message that a payment of the user `user_id` was refunded, in the private chat with them:
+    /// [`ServiceAction::RefundedPayment`](crate::types::ServiceAction::RefundedPayment). The arguments are those of
+    /// [`successful_payment`](Self::successful_payment), `charge_id` naming the payment refunded.
+    pub fn refunded_payment(
+        user_id: i64,
+        currency: impl Into<String>,
+        total_amount: i64,
+        payload: impl Into<String>,
+        charge_id: impl Into<String>,
+    ) -> Self {
+        let (currency, payload, charge_id) = (currency.into(), payload.into(), charge_id.into());
+        let payment = Payment { refunded: true, currency, total_amount, payload, charge_id };
+        TestMessage { payment: Some(payment), ..TestMessage::private(user_id, "") }
     }
 
     /// Sets the message id; later messages without one come after it.
@@ -346,6 +408,17 @@ impl TestMessage {
                 Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(header)))
             }
         };
+        if let Some(payment) = &self.payment {
+            let action = payment.action(state.me.id);
+            let service = types::MessageService {
+                out: self.out,
+                post,
+                from_id: from_id.map(get_peer),
+                reply_to,
+                ..types::MessageService::new(id, get_peer(self.chat.id), date, action)
+            };
+            return base::Message::MessageService(Box::new(service));
+        }
         let message = types::Message {
             message: self.text.clone(),
             out: self.out,
@@ -432,6 +505,57 @@ impl TestCallbackQuery {
     }
 }
 
+/// A buyer's final confirmation before paying an invoice, which a bot approves or declines. Without
+/// [`query_id`](Self::query_id) it takes the next id from 1 up.
+///
+/// The answer goes out as `messages.setBotPrecheckoutResults`, which has no default answer: give a handler that sends
+/// one a [`Script`](super::Script) that answers it.
+#[derive(Clone, Debug)]
+pub struct TestPreCheckoutQuery {
+    from: TestUser,
+    currency: String,
+    total_amount: i64,
+    payload: String,
+    shipping_option_id: Option<String>,
+    query_id: Option<i64>,
+}
+
+impl TestPreCheckoutQuery {
+    /// The user `user_id` about to pay `total_amount`, in the smallest units of `currency` (`"XTR"` for Telegram
+    /// Stars), for the invoice the bot made with `payload`.
+    pub fn new(user_id: i64, currency: impl Into<String>, total_amount: i64, payload: impl Into<String>) -> Self {
+        TestPreCheckoutQuery {
+            from: TestUser::new(user_id),
+            currency: currency.into(),
+            total_amount,
+            payload: payload.into(),
+            shipping_option_id: None,
+            query_id: None,
+        }
+    }
+
+    /// Sets the query id, which the answer names.
+    #[must_use]
+    pub fn query_id(mut self, id: i64) -> Self {
+        self.query_id = Some(id);
+        self
+    }
+
+    /// Sets the user paying.
+    #[must_use]
+    pub fn from(mut self, user: TestUser) -> Self {
+        self.from = user;
+        self
+    }
+
+    /// Sets the shipping option the user chose.
+    #[must_use]
+    pub fn shipping_option_id(mut self, id: impl Into<String>) -> Self {
+        self.shipping_option_id = Some(id.into());
+        self
+    }
+}
+
 /// One update for [`CallRecorder::feed`](super::CallRecorder::feed), [`dispatch`](super::CallRecorder::dispatch) or
 /// [`push_stream`](super::CallRecorder::push_stream).
 #[derive(Clone, Debug)]
@@ -443,6 +567,8 @@ pub enum TestUpdate {
     EditedMessage(TestMessage),
     /// A press of an inline keyboard button.
     CallbackQuery(TestCallbackQuery),
+    /// A buyer's confirmation before a payment.
+    PreCheckoutQuery(TestPreCheckoutQuery),
     /// These TL updates as they are, entities included. `feed` and `dispatch` take `updates`, `updatesCombined`
     /// and `updateShort`, and drop the short message forms and `updatesTooLong`, which only the tracker reads:
     /// push those with `push_stream`.
@@ -464,7 +590,24 @@ impl From<TestCallbackQuery> for TestUpdate {
     }
 }
 
+impl From<TestPreCheckoutQuery> for TestUpdate {
+    fn from(query: TestPreCheckoutQuery) -> Self {
+        TestUpdate::PreCheckoutQuery(query)
+    }
+}
+
 impl TestUpdate {
+    /// A buyer's confirmation before a payment, as [`TestPreCheckoutQuery::new`] makes it; build that one to set
+    /// the query id, the user or the shipping option.
+    pub fn pre_checkout_query(
+        user_id: i64,
+        currency: impl Into<String>,
+        total_amount: i64,
+        payload: impl Into<String>,
+    ) -> Self {
+        TestPreCheckoutQuery::new(user_id, currency, total_amount, payload).into()
+    }
+
     /// The TL updates, with the users and chats they name; message ids and `pts` come from `state`, the `pts`
     /// moved on when `counted` (see [`TestMessage::update`]).
     pub(crate) fn into_raw(self, state: &State, counted: bool) -> base::Updates {
@@ -489,6 +632,21 @@ impl TestUpdate {
                 }
                 (base::Update::UpdateBotCallbackQuery(Box::new(update)), users, q.chat)
             }
+            TestUpdate::PreCheckoutQuery(q) => {
+                let query_id = q.query_id.unwrap_or_else(|| state.next_query_id());
+                let update = types::UpdateBotPrecheckoutQuery {
+                    shipping_option_id: q.shipping_option_id,
+                    ..types::UpdateBotPrecheckoutQuery::new(
+                        query_id,
+                        q.from.id,
+                        q.payload.into_bytes(),
+                        q.currency,
+                        q.total_amount,
+                    )
+                };
+                let update = base::Update::UpdateBotPrecheckoutQuery(Box::new(update));
+                (update, vec![q.from.raw()], TestChat::private(q.from.id))
+            }
             #[cfg(feature = "unstable-raw")]
             TestUpdate::Raw(updates) => return updates,
         };
@@ -505,7 +663,62 @@ impl TestUpdate {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::enums::ServiceKind;
+    use crate::types::ServiceAction;
+    use crate::{Client, filters};
+
+    #[tokio::test]
+    async fn payment_updates_reach_their_handlers() {
+        let (client, recorder) = Client::recording();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        client.on_pre_checkout_query(filters::all(), move |q| {
+            let log = log.clone();
+            async move {
+                let shipping = q.shipping_option_id.unwrap_or_default();
+                let line = format!("{} {} {} {} {shipping}", q.id, q.from_user.id, q.currency, q.total_amount);
+                log.lock().unwrap().push(format!("{line} {}", q.invoice_payload));
+                Ok(())
+            }
+        });
+        let log = seen.clone();
+        let payments = filters::service_kind([ServiceKind::SuccessfulPayment, ServiceKind::RefundedPayment]);
+        client.on_message(payments, move |msg| {
+            let log = log.clone();
+            async move {
+                let from = msg.from_user.as_ref().map_or(0, |u| u.id);
+                let line = match &msg.service {
+                    Some(ServiceAction::SuccessfulPayment(p)) => {
+                        format!("paid {} {} {}", p.total_amount, p.invoice_payload, p.telegram_payment_charge_id)
+                    }
+                    Some(ServiceAction::RefundedPayment(p)) => {
+                        format!("refunded {} {} {}", p.total_amount, p.invoice_payload, p.telegram_payment_charge_id)
+                    }
+                    other => format!("{other:?}"),
+                };
+                log.lock().unwrap().push(format!("{from} {line}"));
+                Ok(())
+            }
+        });
+
+        recorder.feed(TestUpdate::pre_checkout_query(42, "XTR", 5, "order-1")).await;
+        let query = TestPreCheckoutQuery::new(42, "USD", 145, "order-2").query_id(99).shipping_option_id("fast");
+        recorder.feed(query).await;
+        recorder.feed(TestMessage::successful_payment(42, "XTR", 5, "order-1", "charge-1")).await;
+        recorder.feed(TestMessage::refunded_payment(42, "XTR", 5, "order-1", "charge-1")).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "1 42 XTR 5  order-1",
+                "99 42 USD 145 fast order-2",
+                "42 paid 5 order-1 charge-1",
+                "42 refunded 5 order-1 charge-1",
+            ]
+        );
+    }
 
     #[test]
     fn chats_take_bot_api_ids() {

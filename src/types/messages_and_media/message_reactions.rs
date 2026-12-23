@@ -1,6 +1,6 @@
 use crate::dispatcher::Entities;
 use crate::raw::base;
-use crate::types::{PaidReactor, ReactionCount};
+use crate::types::{PaidReactor, PeerReaction, ReactionCount};
 
 /// The reactions on a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,10 +13,13 @@ pub struct MessageReactions {
     pub are_tags: bool,
     /// The top senders of paid reactions.
     pub paid_reactors: Vec<PaidReactor>,
+    /// Who reacted last, and with what. Only the few Telegram sent along, and empty where it sent none;
+    /// [`get_message_reactions_list`](crate::Client::get_message_reactions_list) reads them all.
+    pub recent_reactions: Vec<PeerReaction>,
     /// The list of who reacted with what can be fetched.
     pub can_get_added_reactions: bool,
-    /// Telegram left out the account's own reactions, as it does in some updates: [`ReactionCount::chosen_order`]
-    /// and [`PaidReactor::is_me`] are then unset even where the account reacted.
+    /// Telegram left out the account's own reactions, as it does in some updates: [`ReactionCount::chosen_order`],
+    /// [`PaidReactor::is_me`] and [`PeerReaction::is_mine`] are then unset even where the account reacted.
     pub is_partial: bool,
 }
 
@@ -27,6 +30,7 @@ impl MessageReactions {
             reactions: r.results.iter().filter_map(ReactionCount::parse).collect(),
             are_tags: r.reactions_as_tags,
             paid_reactors: r.top_reactors.iter().flatten().map(|p| PaidReactor::parse(p, entities)).collect(),
+            recent_reactions: r.recent_reactions.iter().flatten().filter_map(PeerReaction::parse).collect(),
             can_get_added_reactions: r.can_see_list,
             is_partial: r.min,
         }
@@ -64,6 +68,30 @@ mod tests {
         assert!(parsed.is_partial);
         let counts: Vec<_> = parsed.reactions.iter().map(|r| (r.kind.clone(), r.total_count)).collect();
         assert_eq!(counts, [(ReactionType::Emoji("👍".into()), 2)]);
+    }
+
+    #[test]
+    fn reads_who_reacted_last() {
+        let recent = |peer_id, emoticon: &str, my: bool| {
+            let reaction = base::Reaction::ReactionEmoji(Box::new(types::ReactionEmoji { emoticon: emoticon.into() }));
+            let peer_id = crate::utils::get_peer(peer_id);
+            let raw = types::MessagePeerReaction { big: false, unread: !my, my, peer_id, date: 9, reaction };
+            base::MessagePeerReaction::MessagePeerReaction(Box::new(raw))
+        };
+        let raw = types::MessageReactions {
+            min: false,
+            can_see_list: true,
+            reactions_as_tags: false,
+            results: vec![count("👍", 1), count("🔥", 1)],
+            recent_reactions: Some(vec![recent(7, "👍", true), recent(-5, "🔥", false)]),
+            top_reactors: None,
+        };
+        let parsed = reactions(raw);
+        let recent: Vec<_> =
+            parsed.recent_reactions.iter().map(|r| (r.peer_id, r.reaction.clone(), r.is_mine, r.is_unread)).collect();
+        let expected =
+            [(7, ReactionType::Emoji("👍".into()), true, false), (-5, ReactionType::Emoji("🔥".into()), false, true)];
+        assert_eq!(recent, expected);
     }
 
     #[test]

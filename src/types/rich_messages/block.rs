@@ -82,6 +82,8 @@ pub struct RichTableCell(pub(super) base::PageTableCell);
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichButton {
     pub(super) text: String,
+    // What is sent: `text` with its formatting and custom emoji.
+    pub(super) label: base::RichText,
     pub(super) kind: base::InlineButtonType,
     pub(super) style: RichButtonStyle,
 }
@@ -544,9 +546,15 @@ impl RichButton {
     /// Fails for a button that names a user (a profile button, or a login button naming a bot), because it
     /// can't be written without looking the user up, and for callback data outside the 1-64 bytes Telegram allows a
     /// rich message button.
+    ///
+    /// A rich message button has no icon of its own, so an
+    /// [`icon_custom_emoji_id`](InlineKeyboardButton::icon_custom_emoji_id) goes into the label, before the text, with
+    /// ⭐ as the emoji shown where custom emoji aren't. [`text`](Self::text) leaves it out until the button is read
+    /// back from a message.
     pub fn new(button: &InlineKeyboardButton) -> Result<Self> {
         let base::KeyboardInlineButton::KeyboardInlineButton(b) = button.write_offline()?;
-        Ok(RichButton { text: b.text, kind: b.r#type, style: RichButtonStyle::Default })
+        let label = button_label(button.icon_custom_emoji_id, &b.text);
+        Ok(RichButton { text: b.text, label, kind: b.r#type, style: RichButtonStyle::Default })
     }
 
     /// Changes the button's color style. [`RichButtonStyle::Default`] sends no style.
@@ -558,8 +566,20 @@ impl RichButton {
 
     fn write(self) -> base::PageButton {
         let style = self.style.write();
-        base::PageButton::PageButton(Box::new(types::PageButton { text: text(self.text), r#type: self.kind, style }))
+        base::PageButton::PageButton(Box::new(types::PageButton { text: self.label, r#type: self.kind, style }))
     }
+}
+
+/// The label of a button: `text`, after the custom emoji `icon` if there is one.
+fn button_label(icon: Option<i64>, text: &str) -> base::RichText {
+    let Some(document_id) = icon else { return self::text(text) };
+    let icon = types::TextCustomEmoji { document_id, alt: "⭐".into() };
+    let icon = base::RichText::TextCustomEmoji(Box::new(icon));
+    if text.is_empty() {
+        return icon;
+    }
+    let texts = vec![icon, self::text(format!(" {text}"))];
+    base::RichText::TextConcat(Box::new(types::TextConcat { texts }))
 }
 
 pub(crate) fn caption() -> base::PageCaption {
@@ -762,5 +782,30 @@ mod tests {
         let base::PageBlock::PageBlockDetails(d) = details.block else { panic!("expected details") };
         assert!(d.open);
         assert!(matches!(RichBlock::heading(9, "h").block, base::PageBlock::PageBlockHeading6(_)));
+    }
+
+    #[test]
+    fn a_button_keeps_its_custom_emoji_icon() {
+        let icon = || {
+            let icon = types::TextCustomEmoji { document_id: 5368, alt: "⭐".into() };
+            base::RichText::TextCustomEmoji(Box::new(icon))
+        };
+        let button = RichButton::new(&InlineKeyboardButton::callback("Buy", "buy").icon_custom_emoji_id(5368)).unwrap();
+        assert_eq!(button.text(), "Buy");
+        let raw = button.write();
+        let texts = vec![icon(), RichText::from(" Buy").0];
+        let data = types::InlineButtonTypeCallback { requires_password: false, data: b"buy".to_vec() };
+        let expected = types::PageButton {
+            text: base::RichText::TextConcat(Box::new(types::TextConcat { texts })),
+            r#type: base::InlineButtonType::InlineButtonTypeCallback(Box::new(data)),
+            style: None,
+        };
+        assert_eq!(raw, base::PageButton::PageButton(Box::new(expected)));
+        // A button read from a message and sent again keeps it too.
+        assert_eq!(RichButton::read(&raw).write(), raw);
+
+        let bare = RichButton::new(&InlineKeyboardButton::callback("", "buy").icon_custom_emoji_id(5368)).unwrap();
+        let base::PageButton::PageButton(bare) = bare.write();
+        assert_eq!(bare.text, icon());
     }
 }

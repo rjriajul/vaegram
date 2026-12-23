@@ -35,7 +35,29 @@ impl Photo {
         full_size(&p.sizes).is_some_and(|size| !size.0.is_empty())
     }
 
+    /// Reads a photo from its TL object, such as one in the answer to a raw `invoke`. `None` for an empty photo and
+    /// for one with no size to download.
+    ///
+    /// ```
+    /// use vaegram::raw::{base, types};
+    /// use vaegram::types::Photo;
+    ///
+    /// let empty = base::Photo::PhotoEmpty(types::PhotoEmpty { id: 7 });
+    /// assert!(Photo::parse(&empty).is_none());
+    /// ```
+    ///
+    /// Experimental (`unstable-raw`): may change or go away in any release.
+    #[cfg(feature = "unstable-raw")]
+    pub fn parse(photo: &base::Photo) -> Option<Photo> {
+        Photo::parse_photo(photo)
+    }
+
+    #[cfg(not(feature = "unstable-raw"))]
     pub(crate) fn parse(photo: &base::Photo) -> Option<Photo> {
+        Photo::parse_photo(photo)
+    }
+
+    fn parse_photo(photo: &base::Photo) -> Option<Photo> {
         let base::Photo::Photo(p) = photo else { return None };
         let (thumb_size, width, height, file_size) = full_size(&p.sizes)?;
         let source = ThumbnailSource::Thumbnail { file_type: FileType::Photo, size: thumb_size.chars().next()? };
@@ -61,6 +83,22 @@ impl Photo {
 mod tests {
     use super::Photo;
     use crate::raw::{base, types};
+
+    #[test]
+    fn a_photo_without_a_size_to_download_is_none() {
+        let stripped = types::PhotoStrippedSize { r#type: "i".into(), bytes: vec![1, 2, 3] };
+        let unnamed = types::PhotoSize { r#type: String::new(), w: 1, h: 1, size: 1 };
+        let sizes = [
+            Vec::new(),
+            vec![base::PhotoSize::PhotoStrippedSize(Box::new(stripped))],
+            vec![base::PhotoSize::PhotoSize(Box::new(unnamed))],
+        ];
+        for sizes in sizes {
+            let raw = types::Photo::new(7, 8, Vec::new(), 0, sizes, 2);
+            assert_eq!(Photo::parse(&base::Photo::Photo(Box::new(raw))), None);
+        }
+        assert_eq!(Photo::parse(&base::Photo::PhotoEmpty(types::PhotoEmpty { id: 7 })), None);
+    }
 
     #[test]
     fn parses_thumbs() {

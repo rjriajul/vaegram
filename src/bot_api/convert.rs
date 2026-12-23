@@ -1613,9 +1613,7 @@ fn business_connection(c: bot::BusinessConnection, peers: &mut Peers) -> base::U
 /// to. `None` without a connection, which the Bot API always names.
 fn business_message(mut m: bot::Message, peers: &mut Peers, edit: bool) -> Option<base::Update> {
     let connection_id = m.business_connection_id.take()?;
-    let reply_to_message =
-        m.reply_to_message.clone().map(|reply| base::Message::Message(Box::new(message(*reply, peers))));
-    let raw = base::Message::Message(Box::new(message(m, peers)));
+    let (raw, reply_to_message) = with_reply(m, peers);
     Some(if edit {
         let update = types::UpdateBotEditBusinessMessage { connection_id, message: raw, reply_to_message, qts: 0 };
         base::Update::UpdateBotEditBusinessMessage(Box::new(update))
@@ -1625,8 +1623,14 @@ fn business_message(mut m: bot::Message, peers: &mut Peers, edit: bool) -> Optio
     })
 }
 
-/// `None` when the query or chat instance id isn't a number, as the Bot API always sends them, or the message is
-/// of a kind this layer doesn't know.
+/// A message and the one it replies to, as the updates of a business account's chats carry them.
+fn with_reply(m: bot::Message, peers: &mut Peers) -> (base::Message, Option<base::Message>) {
+    let reply = m.reply_to_message.clone().map(|reply| base::Message::Message(Box::new(message(*reply, peers))));
+    (base::Message::Message(Box::new(message(m, peers))), reply)
+}
+
+/// A press on a business account's message comes with the message and its connection, as over MTProto. `None` when
+/// the query id isn't a number, as the Bot API always sends it, or the message is of a kind this layer doesn't know.
 pub(crate) fn callback_query(q: bot::CallbackQuery, peers: &mut Peers) -> Option<base::Update> {
     let query_id = q.id.parse().ok()?;
     let chat_instance = q.chat_instance.parse().unwrap_or(0);
@@ -1647,7 +1651,20 @@ pub(crate) fn callback_query(q: bot::CallbackQuery, peers: &mut Peers) -> Option
         return Some(base::Update::UpdateInlineBotCallbackQuery(Box::new(update)));
     }
     let (chat, message_id) = match q.message? {
-        bot::MaybeInaccessibleMessage::Message(m) => {
+        bot::MaybeInaccessibleMessage::Message(mut m) => {
+            if let Some(connection_id) = m.business_connection_id.take() {
+                let (message, reply_to_message) = with_reply(*m, peers);
+                let update = types::UpdateBusinessBotCallbackQuery {
+                    query_id,
+                    user_id: q.from.id,
+                    connection_id,
+                    message,
+                    reply_to_message,
+                    chat_instance,
+                    data,
+                };
+                return Some(base::Update::UpdateBusinessBotCallbackQuery(Box::new(update)));
+            }
             peers.chat(&m.chat);
             (m.chat.id, m.message_id)
         }
@@ -2620,6 +2637,32 @@ mod tests {
         assert_eq!((update.query_id, update.user_id, update.msg_id), (-4242, 7, 15));
         assert_eq!((update.peer.clone(), update.chat_instance), (get_peer(7), 123_456_789));
         assert_eq!(update.data.as_deref(), Some(&b"go"[..]));
+    }
+
+    #[test]
+    fn a_press_on_a_business_message_names_its_connection() {
+        let chat = json!({ "id": 7, "type": "private", "first_name": "Ann" });
+        let query: bot::CallbackQuery = serde_json::from_value(json!({
+            "id": "1",
+            "from": user_json(7),
+            "message": {
+                "message_id": 15, "date": 9, "chat": chat, "text": "pick", "business_connection_id": "conn",
+                "reply_to_message": { "message_id": 14, "date": 8, "chat": chat, "text": "menu?" }
+            },
+            "chat_instance": "3",
+            "data": "go"
+        }))
+        .unwrap();
+        let mut peers = Peers::new(99);
+        let Some(base::Update::UpdateBusinessBotCallbackQuery(update)) = callback_query(query, &mut peers) else {
+            panic!("not a business callback query")
+        };
+        assert_eq!((update.query_id, update.user_id, update.chat_instance), (1, 7, 3));
+        assert_eq!((update.connection_id.as_str(), update.data.as_deref()), ("conn", Some(&b"go"[..])));
+        let base::Message::Message(message) = &update.message else { panic!("no message") };
+        assert_eq!((message.id, message.message.as_str(), &message.peer_id), (15, "pick", &get_peer(7)));
+        let Some(base::Message::Message(reply)) = &update.reply_to_message else { panic!("no replied message") };
+        assert_eq!((reply.id, reply.message.as_str()), (14, "menu?"));
     }
 
     #[test]

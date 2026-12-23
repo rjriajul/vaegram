@@ -1,6 +1,5 @@
 use super::send_options::{SendOptions, send_builder};
 use crate::Client;
-use crate::crypto::random;
 use crate::errors::{Error, Result};
 use crate::raw::{base, functions};
 use crate::types::{Message, PeerRef, SuggestedPostParameters};
@@ -100,7 +99,7 @@ pub(super) fn request(
         from_peer,
         id: ids.to_vec(),
         // One random_id per message, so Telegram can drop duplicates when the request is resent.
-        random_id: ids.iter().map(|_| i64::from_le_bytes(random())).collect(),
+        random_id: (0..ids.len()).map(|i| options.random_id(i)).collect(),
         to_peer,
         top_msg_id: options.thread(),
         reply_to,
@@ -117,6 +116,7 @@ pub(super) fn request(
 
 #[cfg(test)]
 mod tests {
+    use super::super::copy_media_group::tests::album;
     use super::*;
     use crate::raw::Serializable;
 
@@ -128,6 +128,28 @@ mod tests {
         assert_eq!(request.id, ids);
         assert_eq!(request.random_id.len(), ids.len());
         assert!(request.random_id.iter().enumerate().all(|(i, r)| !request.random_id[..i].contains(r)));
+    }
+
+    #[tokio::test]
+    async fn forwards_and_copies_take_ids_counted_from_the_chosen_one() {
+        let chat = |chat_id| base::InputPeer::InputPeerChat(crate::raw::types::InputPeerChat { chat_id });
+        // 42, then 42 + 0x9E3779B97F4A7C15.
+        let random_ids = || vec![42, 0x9E37_79B9_7F4A_7C3F_u64 as i64];
+        let expected =
+            |ids: &[i32]| functions::messages::ForwardMessages::new(chat(6), ids.to_vec(), random_ids(), chat(5));
+        let (client, mut rx) = Client::scripted_raw(vec![Ok(album())]);
+
+        // The album is read first, which takes the only answer there is.
+        let _ = client.forward_media_group(-5, -6, 8).random_id(42).await;
+        rx.try_recv().expect("the album wasn't read");
+        assert_eq!(rx.try_recv().expect("no request sent"), expected(&[8, 9]).to_bytes());
+
+        let _ = client.forward_messages(-5, -6, &[3, 1]).random_id(42).await;
+        assert_eq!(rx.try_recv().expect("no request sent"), expected(&[3, 1]).to_bytes());
+
+        let _ = client.copy_messages(-5, -6, &[3, 1]).random_id(42).await;
+        let copies = functions::messages::ForwardMessages { drop_author: true, ..expected(&[3, 1]) };
+        assert_eq!(rx.try_recv().expect("no request sent"), copies.to_bytes());
     }
 
     #[test]

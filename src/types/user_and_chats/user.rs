@@ -233,9 +233,10 @@ impl User {
                     restrictions: u.restriction_reason.iter().flatten().map(RestrictionReason::parse).collect(),
                     usernames,
                     dc_id: profile_photo.map(|p| p.dc_id),
-                    photo: profile_photo
-                        .zip(u.access_hash)
-                        .map(|(p, hash)| ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, p.personal)),
+                    photo: profile_photo.zip(u.access_hash).map(|(p, hash)| {
+                        ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, p.personal)
+                            .with_stripped(p.stripped_thumb.as_deref())
+                    }),
                     reply_color: u.color.as_ref().and_then(ChatColor::parse),
                     profile_color: u.profile_color.as_ref().and_then(ChatColor::parse),
                     ..User::empty().parse_status(u.status.as_ref())
@@ -461,6 +462,23 @@ mod tests {
         let parsed = parse(user);
         assert_eq!(parsed.photo, Some(ChatPhoto::new(7, 99, 123, 4, true, false)));
         assert_eq!(parsed.dc_id, Some(4));
+    }
+
+    #[test]
+    fn a_photo_keeps_its_stripped_thumbnail() {
+        let data = vec![1, 0x0e, 0x28, 0xa3];
+        let p = types::UserProfilePhoto {
+            has_video: false,
+            personal: false,
+            photo_id: 123,
+            stripped_thumb: Some(data.clone()),
+            dc_id: 4,
+        };
+        let mut user = raw(7);
+        user.access_hash = Some(99);
+        user.photo = Some(base::UserProfilePhoto::UserProfilePhoto(p.into()));
+        let photo = parse(user).photo.expect("a photo");
+        assert_eq!(photo.stripped_thumbnail().map(|t| &t.data), Some(&data));
     }
 
     #[test]
