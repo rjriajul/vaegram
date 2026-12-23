@@ -32,6 +32,8 @@ const SEEN_CHATS: usize = 4096;
 const CARRIED_REPLIES: usize = 1024;
 /// How many button presses in a topic the bridge keeps the topic of.
 const PRESSED_TOPICS: usize = 1024;
+/// How many forwards that failed partway the bridge keeps, for the retry to go on with.
+const PARTIAL_FORWARDS: usize = 64;
 
 const WITHOUT_UPDATES: u32 = <f::InvokeWithoutUpdates<()> as Identifiable>::CONSTRUCTOR_ID;
 const WITH_BUSINESS: u32 = <f::InvokeWithBusinessConnection<()> as Identifiable>::CONSTRUCTOR_ID;
@@ -99,6 +101,16 @@ pub(crate) struct Transport {
     replies: Mutex<Replies>,
     /// The query id and topic of the last button presses in a topic, oldest first.
     pressed: Mutex<VecDeque<(i64, i32)>>,
+    /// The forwards that failed partway, oldest first.
+    partial: Mutex<VecDeque<PartialForward>>,
+}
+
+/// What a forward of several messages had sent when one of them failed. The Bot API takes them one by one, so a retry
+/// of the request, known by its first `random_id`, goes on after these instead of sending them again.
+struct PartialForward {
+    random_id: i64,
+    updates: Vec<base::Update>,
+    peers: Peers,
 }
 
 /// A replied message the Bot API sent along with the message replying to it, converted as an update's message is,
@@ -138,6 +150,7 @@ impl Transport {
             chats: Mutex::default(),
             replies: Mutex::default(),
             pressed: Mutex::default(),
+            partial: Mutex::default(),
         }
     }
 
@@ -658,28 +671,63 @@ impl Transport {
         if let Some(effect) = r.effect {
             common.insert("message_effect_id".into(), effect.to_string().into());
         }
-        let mut peers = Peers::new(me);
-        let mut updates = Vec::with_capacity(r.id.len());
-        for &id in &r.id {
+        if r.drop_author && r.drop_media_captions {
+            common.insert("remove_caption".into(), true.into());
+        }
+        let random_id = r.random_id.first().copied().unwrap_or_default();
+        let (mut updates, mut peers) = match self.take_partial(random_id) {
+            Some(partial) => (partial.updates, partial.peers),
+            None => (Vec::with_capacity(r.id.len()), Peers::new(me)),
+        };
+        for &id in r.id.iter().skip(updates.len()) {
             let mut body = common.clone();
             body.insert("message_id".into(), id.into());
-            let raw = if r.drop_author {
-                if r.drop_media_captions {
-                    body.insert("remove_caption".into(), true.into());
+            let raw = match self.forward_message(to, body, r.drop_author, &mut peers).await {
+                Ok(raw) => raw,
+                Err(error) => {
+                    if !updates.is_empty() {
+                        self.keep_partial(PartialForward { random_id, updates, peers });
+                    }
+                    return Err(error);
                 }
-                let copied = self.call("copyMessage", Value::Object(body)).await?;
-                let copied = bot::MessageId::deserialize(&copied).map_err(invalid)?;
-                let mut raw = types::Message::new(int(copied.message_id), get_peer(to), int(now()), String::new());
-                raw.out = true;
-                raw
-            } else {
-                let forwarded = self.call("forwardMessage", Value::Object(body)).await?;
-                convert::message(bot::Message::deserialize(&forwarded).map_err(invalid)?, &mut peers)
             };
             self.saw(&raw);
             updates.push(convert::message_update(raw, false));
         }
         Ok(updates_bytes(updates, peers))
+    }
+
+    /// Forwards one message, or copies it.
+    async fn forward_message(
+        &self,
+        to: i64,
+        body: Map<String, Value>,
+        copy: bool,
+        peers: &mut Peers,
+    ) -> Result<types::Message> {
+        if !copy {
+            let forwarded = self.call("forwardMessage", Value::Object(body)).await?;
+            return Ok(convert::message(bot::Message::deserialize(&forwarded).map_err(invalid)?, peers));
+        }
+        let copied = self.call("copyMessage", Value::Object(body)).await?;
+        let copied = bot::MessageId::deserialize(&copied).map_err(invalid)?;
+        let mut raw = types::Message::new(int(copied.message_id), get_peer(to), int(now()), String::new());
+        raw.out = true;
+        Ok(raw)
+    }
+
+    fn keep_partial(&self, forward: PartialForward) {
+        let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+        if partial.len() == PARTIAL_FORWARDS {
+            partial.pop_front();
+        }
+        partial.push_back(forward);
+    }
+
+    fn take_partial(&self, random_id: i64) -> Option<PartialForward> {
+        let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = partial.iter().position(|p| p.random_id == random_id)?;
+        partial.remove(at)
     }
 
     async fn answer_callback_query(&self, r: f::messages::SetBotCallbackAnswer) -> Result<Vec<u8>> {

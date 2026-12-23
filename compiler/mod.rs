@@ -475,6 +475,13 @@ fn gen_enum(out: &mut String, ty: &str, ctors: &[&Def], recursive: bool) {
         let bind = if c.fields.is_empty() { "" } else { "(_)" };
         writeln!(out, "            Self::{v}{bind} => {:#010x},", c.id).unwrap();
     }
+    writeln!(out, "        }}\n    }}").unwrap();
+    writeln!(out, "    /// The name of this value's variant, such as `MessageMediaPhoto`.").unwrap();
+    writeln!(out, "    pub fn variant_name(&self) -> &'static str {{\n        match self {{").unwrap();
+    for (c, v) in ctors.iter().zip(&variants) {
+        let bind = if c.fields.is_empty() { "" } else { "(_)" };
+        writeln!(out, "            Self::{v}{bind} => {v:?},").unwrap();
+    }
     writeln!(out, "        }}\n    }}\n}}").unwrap();
 
     writeln!(out, "impl crate::raw::Serializable for {name} {{").unwrap();

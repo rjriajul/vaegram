@@ -77,15 +77,10 @@ impl Entities {
     }
 
     pub(crate) fn new(client: &Client, users: Vec<base::User>, chats: Vec<base::Chat>) -> Entities {
-        let mut peers = client.0.peers.lock().unwrap();
+        remember_peers(client, &users, &chats);
         let mut entities = Entities::default();
         for user in users {
             if let base::User::User(u) = &user {
-                // A min user's hash is only good for the message that carried it.
-                if let (false, Some(access_hash)) = (u.min, u.access_hash) {
-                    let names = active(&u.username, &u.usernames);
-                    peers.remember(u.id, access_hash, &names, u.phone.as_deref());
-                }
                 entities.users.insert(u.id, user);
             }
         }
@@ -99,33 +94,11 @@ impl Entities {
                     Some(id) => id,
                     None => continue,
                 },
-                base::Chat::Channel(c) => {
-                    let id = get_channel_id(c.id);
-                    if let (false, Some(access_hash)) = (c.min, c.access_hash) {
-                        peers.remember(id, access_hash, &active(&c.username, &c.usernames), None);
-                    }
-                    id
-                }
-                base::Chat::ChannelForbidden(c) => {
-                    let id = get_channel_id(c.id);
-                    peers.remember(id, c.access_hash, &[], None);
-                    id
-                }
+                base::Chat::Channel(c) => get_channel_id(c.id),
+                base::Chat::ChannelForbidden(c) => get_channel_id(c.id),
                 // Communities are addressed like channels.
-                base::Chat::Community(c) => {
-                    let id = get_channel_id(c.id);
-                    if let (false, Some(access_hash)) = (c.min, c.access_hash) {
-                        peers.remember(id, access_hash, &[], None);
-                    }
-                    id
-                }
-                base::Chat::CommunityForbidden(c) => {
-                    let id = get_channel_id(c.id);
-                    if let Some(access_hash) = c.access_hash {
-                        peers.remember(id, access_hash, &[], None);
-                    }
-                    id
-                }
+                base::Chat::Community(c) => get_channel_id(c.id),
+                base::Chat::CommunityForbidden(c) => get_channel_id(c.id),
                 _ => continue,
             };
             entities.chats.insert(id, chat);
@@ -225,6 +198,39 @@ fn named_peers(message: &base::Message, mut f: impl FnMut(i64)) {
             }
         }
         base::Message::MessageEmpty(_) => {}
+    }
+}
+
+/// Keeps the access hashes, usernames and phone numbers of `users` and `chats` for later requests.
+pub(crate) fn remember_peers(client: &Client, users: &[base::User], chats: &[base::Chat]) {
+    let mut peers = client.0.peers.lock().unwrap();
+    for user in users {
+        let base::User::User(u) = user else { continue };
+        // A min user's hash is only good for the message that carried it.
+        if let (false, Some(access_hash)) = (u.min, u.access_hash) {
+            peers.remember(u.id, access_hash, &active(&u.username, &u.usernames), u.phone.as_deref());
+        }
+    }
+    for chat in chats {
+        match chat {
+            base::Chat::Channel(c) => {
+                if let (false, Some(access_hash)) = (c.min, c.access_hash) {
+                    peers.remember(get_channel_id(c.id), access_hash, &active(&c.username, &c.usernames), None);
+                }
+            }
+            base::Chat::ChannelForbidden(c) => peers.remember(get_channel_id(c.id), c.access_hash, &[], None),
+            base::Chat::Community(c) => {
+                if let (false, Some(access_hash)) = (c.min, c.access_hash) {
+                    peers.remember(get_channel_id(c.id), access_hash, &[], None);
+                }
+            }
+            base::Chat::CommunityForbidden(c) => {
+                if let Some(access_hash) = c.access_hash {
+                    peers.remember(get_channel_id(c.id), access_hash, &[], None);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

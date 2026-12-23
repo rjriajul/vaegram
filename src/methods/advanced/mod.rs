@@ -1,6 +1,7 @@
 mod invoke;
 mod rate_limiter;
 mod recover_gaps;
+mod remember_peers;
 mod resolve_peer;
 mod resolve_phone;
 mod resolve_username;

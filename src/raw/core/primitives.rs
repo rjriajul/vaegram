@@ -163,6 +163,14 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_is_named_with_and_without_fields() {
+        use crate::raw::{base, types};
+        let link = types::InlineButtonTypeUrl { url: "https://t.me".into() };
+        assert_eq!(base::InlineButtonType::InlineButtonTypeUrl(Box::new(link)).variant_name(), "InlineButtonTypeUrl");
+        assert_eq!(base::InputPeer::InputPeerSelf.variant_name(), "InputPeerSelf");
+    }
+
+    #[test]
     fn try_to_bytes_refuses_a_16_mib_field_without_panicking() {
         use crate::errors::Error;
         use crate::raw::Serializable;

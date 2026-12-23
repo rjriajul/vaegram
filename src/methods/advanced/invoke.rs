@@ -27,7 +27,9 @@ impl Client {
     /// Sends a raw request and returns its decoded answer.
     ///
     /// Uses the client's `request_timeout`. The request waits on the rate limiter and follows the retry policy
-    /// described at [`invoke_with_timeout`](Client::invoke_with_timeout).
+    /// described at [`invoke_with_timeout`](Client::invoke_with_timeout). The client doesn't look at the users and
+    /// chats in the answer: hand them to `Client::remember_peers` (feature `unstable-raw`) to use them by id
+    /// afterwards.
     ///
     /// ```no_run
     /// # async fn f<R: vaegram::raw::RemoteCall>(client: &vaegram::Client, request: &R) -> vaegram::Result<()> {
@@ -812,6 +814,33 @@ mod tests {
         }
         client.set_bot_settings().can_join_groups(false).await.unwrap();
         assert_eq!(api.call().await.0, "setMySettings");
+    }
+
+    // The Bot API forwards messages one by one, and the ones before the FLOOD_WAIT are in the chat already.
+    #[cfg(feature = "bot-api")]
+    #[tokio::test]
+    async fn a_forward_goes_on_after_a_flood_wait_over_the_bot_api() {
+        use serde_json::json;
+
+        use crate::bot_api::test_api::ok;
+        let flood = || {
+            let parameters = json!({ "retry_after": 1 });
+            let description = "Too Many Requests: retry after 1";
+            json!({ "ok": false, "error_code": 429, "description": description, "parameters": parameters })
+        };
+        let chat = json!({ "id": -5, "type": "group", "title": "Group" });
+        let posted = |id| ok(json!({ "message_id": id, "date": 1, "chat": chat, "text": "hi" }));
+
+        let answers = vec![posted(7), flood(), posted(8), flood(), posted(9), posted(10)];
+        let (client, mut api) = over_bot_api(None, answers).await;
+        let sent = client.forward_messages(-5, -6, &[1, 2, 3]).await.unwrap();
+        assert_eq!(sent.iter().map(|m| m.id).collect::<Vec<_>>(), [7, 8, 9]);
+        // Another forward of the same message starts afresh.
+        client.forward_messages(-5, -6, &[1]).await.unwrap();
+        for id in [1, 2, 2, 3, 3, 1] {
+            let (method, body) = api.call().await;
+            assert_eq!((method.as_str(), &body["message_id"]), ("forwardMessage", &json!(id)));
+        }
     }
 
     #[tokio::test(start_paused = true)]

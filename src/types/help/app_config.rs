@@ -31,6 +31,20 @@ impl AppConfig {
         self.json.get(key)
     }
 
+    /// Returns the limit called `name` for an account with or without Telegram Premium: the number under
+    /// `<name>_limit_premium` or `<name>_limit_default`, such as `caption_length`, `dialogs_pinned` or `channels`.
+    /// `None` if the configuration has no such number.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let longest_caption = client.get_app_config().await?.limit("caption_length", true);
+    /// # Ok(()) }
+    /// ```
+    pub fn limit(&self, name: &str, premium: bool) -> Option<i64> {
+        let account = if premium { "premium" } else { "default" };
+        self.get(&format!("{name}_limit_{account}"))?.as_i64()
+    }
+
     /// Returns the whole configuration, a JSON object.
     pub fn json(&self) -> &Json {
         &self.json

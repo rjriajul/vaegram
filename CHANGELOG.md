@@ -32,6 +32,10 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Test kit: `TestUpdate::pre_checkout_query` with its builder `TestPreCheckoutQuery`, `TestMessage::successful_payment`
   and `refunded_payment`.
 - `Photo::parse` (`unstable-raw`).
+- `Client::remember_peers` (`unstable-raw`) keeps the users and chats of a raw answer, so later calls can name them by
+  id.
+- `variant_name` on every raw enum: the variant's name, such as `MessageMediaPhoto`, without matching each one.
+- `AppConfig::limit`: a limit for accounts with or without Premium, by name.
 
 ### Changed
 
@@ -53,6 +57,8 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Fixed
 
 - Bot API mode: a text message into a private chat's topic lands in the topic; Telegram refused it before.
+- Bot API mode: a forward or copy of several messages that meets a FLOOD_WAIT goes on after it; it sent the ones before
+  it again.
 - Bot API mode: a message can be edited into a rich message.
 - Bot API mode: `get_star_transactions` marks refunds.
 - Bot API mode: a sent ephemeral message has its own id; it was always 0.
