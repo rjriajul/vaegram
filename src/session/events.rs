@@ -5,10 +5,16 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::Notify;
 
 use crate::enums::ClientEvent;
+#[cfg(feature = "plugins")]
+use crate::handlers::HandlerError;
 use crate::raw::{base, types};
 
 type Listener = Arc<dyn Fn(ClientEvent) + Send + Sync>;
 type LinkListener = Arc<dyn Fn(bool) + Send + Sync>;
+#[cfg(feature = "plugins")]
+pub(crate) type Watcher = Arc<dyn Fn(&ClientEvent) + Send + Sync>;
+#[cfg(feature = "plugins")]
+pub(crate) type ErrorWatcher = Arc<dyn Fn(&HandlerError) + Send + Sync>;
 
 /// Where sessions report what happens below the requests (reconnects, dropped packets or updates, failed storage
 /// calls) for `Client::on_event`. The sessions of one client share one. A new one has no listener, so warnings go
@@ -18,6 +24,12 @@ type LinkListener = Arc<dyn Fn(bool) + Send + Sync>;
 #[derive(Default)]
 pub struct Events {
     listener: RwLock<Option<Listener>>,
+    // The plugins', beside the listener: they don't keep a warning from stderr.
+    #[cfg(feature = "plugins")]
+    watchers: RwLock<Vec<Watcher>>,
+    // The plugins', shown each error once, whether it goes to `on_error` or out as `HandlerFailed`.
+    #[cfg(feature = "plugins")]
+    error_watchers: RwLock<Vec<ErrorWatcher>>,
     // Told when the main connection goes down (false) or comes back (true).
     link: RwLock<Option<LinkListener>>,
     // Dropped batches in the low half, the unrecoverable ones among them in the high half.
@@ -62,7 +74,31 @@ impl Events {
         *self.listener.write().unwrap() = Some(listener);
     }
 
+    #[cfg(feature = "plugins")]
+    pub(crate) fn watch(&self, watchers: Vec<Watcher>, errors: Vec<ErrorWatcher>) {
+        self.watchers.write().unwrap().extend(watchers);
+        self.error_watchers.write().unwrap().extend(errors);
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn show_error(&self, error: &HandlerError) {
+        let watchers = self.error_watchers.read().unwrap().clone();
+        for watcher in watchers {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watcher(error)));
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    fn show(&self, event: &ClientEvent) {
+        let watchers = self.watchers.read().unwrap().clone();
+        for watcher in watchers {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watcher(event)));
+        }
+    }
+
     pub(crate) fn emit(&self, event: ClientEvent) {
+        #[cfg(feature = "plugins")]
+        self.show(&event);
         let listener = self.listener.read().unwrap().clone();
         if let Some(listener) = listener {
             call(&listener, event);
@@ -73,6 +109,8 @@ impl Events {
     /// stderr, so an app that never listens still sees it. Apart from the interactive login, the only place the
     /// crate writes to the terminal.
     pub(crate) fn warn(&self, event: ClientEvent) {
+        #[cfg(feature = "plugins")]
+        self.show(&event);
         let listener = self.listener.read().unwrap().clone();
         match listener {
             Some(listener) => call(&listener, event),

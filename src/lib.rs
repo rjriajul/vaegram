@@ -57,6 +57,8 @@
 //!   The `bot_api::raw` types and methods follow Telegram's spec and are exempt from semver; see `bot_api::raw`.
 //! - `webhook-server`: a built-in HTTP server for that webhook (`bot_api::Webhook::serve`).
 //! - `macros`: `#[derive(BotCommands)]`, which writes `commands::BotCommands` for an enum.
+//! - `plugins`: `Client::plugin`, which adds a ready-made feature to a bot in one line, and the plugins in the
+//!   `plugins` module. Beta: may change in any release.
 
 #![warn(missing_docs)]
 #![warn(clippy::return_self_not_must_use)]
@@ -126,6 +128,8 @@ pub mod handlers;
 pub mod methods;
 pub mod observe;
 pub(crate) mod parser;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 /// The items most bots and user clients use, to bring in with `use vaegram::prelude::*;`: [`Client`] and
 /// [`ClientBuilder`], [`Result`] and [`Error`], the [`filters`] module and [`Filter`](filters::Filter), the update
 /// types ([`Message`](types::Message), [`CallbackQuery`](types::CallbackQuery),

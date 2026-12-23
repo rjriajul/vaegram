@@ -115,6 +115,7 @@ pub struct TestBuilder {
     username: Option<String>,
     ordered: bool,
     max_concurrent_handlers: Option<usize>,
+    fetch_replies: bool,
     parse_mode: ParseMode,
     retry: Retry,
 }
@@ -141,6 +142,7 @@ impl TestBuilder {
             username: None,
             ordered: false,
             max_concurrent_handlers: None,
+            fetch_replies: false,
             parse_mode: ParseMode::Disabled,
             retry: Retry::new(NoRetries),
         }
@@ -169,6 +171,12 @@ impl TestBuilder {
     /// As [`ClientBuilder::max_concurrent_handlers`](crate::ClientBuilder::max_concurrent_handlers).
     pub fn max_concurrent_handlers(mut self, n: usize) -> Self {
         self.max_concurrent_handlers = Some(n);
+        self
+    }
+
+    /// As [`ClientBuilder::fetch_replies`](crate::ClientBuilder::fetch_replies).
+    pub fn fetch_replies(mut self, enabled: bool) -> Self {
+        self.fetch_replies = enabled;
         self
     }
 
@@ -227,11 +235,13 @@ impl TestBuilder {
         let username = me.username.as_deref().map(Arc::from);
         let me = Me { id: me.id, is_bot: me.bot, premium: Some(me.premium), username };
         let (ordered, handlers, parse_mode) = (self.ordered, self.max_concurrent_handlers, self.parse_mode);
+        let fetch_replies = self.fetch_replies;
         let mut stream = None;
         let client = Client::local(session, options, |inner| {
             *inner.me.get_mut().unwrap_or_else(PoisonError::into_inner) = me;
             *inner.parse_mode.get_mut().unwrap_or_else(PoisonError::into_inner) = parse_mode;
             inner.ordered = ordered;
+            inner.fetch.replies = fetch_replies;
             inner.handler_permits = handlers.map(permits);
             // The stream `run` reads, which `CallRecorder::push_stream` fills.
             let (tx, rx) = UpdatesRx::channel_with(inner.events.clone());

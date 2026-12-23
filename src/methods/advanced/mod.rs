@@ -1,4 +1,6 @@
 mod invoke;
+#[cfg(feature = "plugins")]
+mod plugin;
 mod rate_limiter;
 mod recover_gaps;
 mod remember_peers;

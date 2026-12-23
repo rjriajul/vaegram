@@ -23,6 +23,8 @@ use crate::types::{
 
 pub use self::builtins::{CallbackAnswer, answer_callback_queries, chat_action};
 pub use self::di::{Data, Dep, FromContext, Handler, MissingDependency};
+#[cfg(feature = "plugins")]
+pub(crate) use self::middleware::middleware;
 pub(crate) use self::middleware::{Mw, Terminal, chain};
 pub use self::middleware::{Next, UpdateContext};
 pub use self::router::{Observer, RouteRef, Router};
@@ -87,6 +89,13 @@ impl HandlerError {
     /// A failure with no update behind it: a raw handler's or a lifecycle hook's.
     pub(crate) fn bare(kind: UpdateKind, error: Error) -> Self {
         HandlerError { kind, chat_id: None, message_id: None, user_id: None, query_id: None, error }
+    }
+
+    /// A failure of a handler of `kind` on `item`.
+    #[cfg(feature = "plugins")]
+    pub(crate) fn about(kind: UpdateKind, item: &impl Routed, error: Error) -> Self {
+        let (chat_id, message_id) = (item.chat_id(), item.message_id());
+        HandlerError { kind, chat_id, message_id, user_id: item.user_id(), query_id: item.query_id(), error }
     }
 
     /// A failure of a handler of `kind` with `error`, for tests and mocks: the ids start as `None` and can be set

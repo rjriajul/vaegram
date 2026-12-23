@@ -104,6 +104,11 @@ pub(crate) async fn resume<T: Routed + Subject + Inspect>(
     let data = client.0.handlers.current().layer.data.clone();
     let events = client.0.events.clone();
     let scope = Scope { client, kind, data, inner: Vec::new(), events };
+    // The plugins' middleware goes around the whole walk, which then starts here: nothing matched before the task.
+    let outer: Vec<Mw> = handlers.outer.iter().map(|(_, mw)| mw.clone()).collect();
+    if !outer.is_empty() {
+        return around(&outer, handlers, item, scope, whole).await;
+    }
     walk(handlers, at, group, item, scope).await
 }
 
@@ -176,7 +181,7 @@ fn enter<T: Routed + Subject + Inspect>(mount: &Mount<T>, item: T, parent: &Scop
         let flow = if outer.is_empty() {
             walk(handlers, 0, None, item, scope).await
         } else {
-            around(&outer, handlers, item, scope).await
+            around(&outer, handlers, item, scope, |handlers, item, scope| walk(handlers, 0, None, item, scope)).await
         };
         match (flow, on_error) {
             (Err(error), Some(on_error)) => {
@@ -194,13 +199,52 @@ const PASSED: u8 = 1;
 const HANDLED: u8 = 2;
 const STOPPED: u8 = 3;
 
-/// Runs a router's outer middleware around its routes. A middleware that returns without running `next` keeps the
-/// update; one that runs it when nothing inside matched lets it through.
+/// The client's whole list inside the plugins' middleware: what `Handlers::scan`, `Handlers::finish` and the update's
+/// task do without one, in the same order. The plain handlers before the first route that needs the walk are all
+/// chosen before any of them runs. The fetch options are served after that, so an update that the middleware kept, or
+/// that no handler wants, costs no request.
+fn whole<T: Routed + Subject + Inspect>(handlers: Handlers<T>, item: T, scope: Scope) -> Walk {
+    Box::pin(async move {
+        let mut matched = Vec::new();
+        let rest = {
+            let me = scope.client.0.me.lock().unwrap().clone();
+            let facts = item.facts(&me);
+            let rest = handlers.walk(0, &mut matched, |route| route.decide(&facts));
+            rest.and_then(|start| {
+                handlers.walk(start, &mut matched, |route| match &route.target {
+                    Target::Call(_) => Some(scope.test(&route.filter, &item)),
+                    Target::Handle(_) | Target::Router(_) => None,
+                })
+            })
+        };
+        if matched.is_empty() && rest.is_none() {
+            return Ok(Flow::Unhandled);
+        }
+        let item = item.prepare().await;
+        let mut flow = Flow::Unhandled;
+        for &at in &matched {
+            if let Target::Call(callback) = &handlers.routes[at].target {
+                callback(item.clone()).await?;
+                flow = Flow::Handled;
+            }
+        }
+        let Some(at) = rest else { return Ok(flow) };
+        let group = matched.last().map(|&at| handlers.routes[at].group);
+        Ok(match walk(handlers, at, group, item, scope).await? {
+            Flow::Unhandled => flow,
+            rest => rest,
+        })
+    })
+}
+
+/// Runs outer middleware around `inside`, which walks the routes. A middleware that returns without running `next`
+/// keeps the update; one that runs it when nothing inside matched lets it through.
 async fn around<T: Routed + Subject + Inspect>(
     outer: &[Mw],
     handlers: Handlers<T>,
     item: T,
     scope: Scope,
+    inside: fn(Handlers<T>, T, Scope) -> Walk,
 ) -> Result<Flow> {
     let state = Arc::new(AtomicU8::new(KEPT));
     let seen = state.clone();
@@ -209,9 +253,10 @@ async fn around<T: Routed + Subject + Inspect>(
         let item = ctx.take::<T>();
         // What the middleware provided reaches the routes inside.
         let scope = Scope { data: ctx.into_data(), ..scope };
-        seen.store(PASSED, Ordering::Relaxed);
+        // Until the walk ends: a middleware that drops `next` halfway may have cut a handler short.
+        seen.store(HANDLED, Ordering::Relaxed);
         Box::pin(async move {
-            let flow = walk(handlers, 0, None, item, scope).await;
+            let flow = inside(handlers, item, scope).await;
             let state = match &flow {
                 Ok(Flow::Unhandled) => PASSED,
                 Ok(Flow::Stop) => STOPPED,

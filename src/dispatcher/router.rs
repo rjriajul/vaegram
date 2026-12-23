@@ -6,12 +6,16 @@ use super::Entities;
 use super::listeners::{Listeners, Offer};
 use super::nested::{self, Flow, Layer};
 pub(crate) use super::tasks::run_hook;
+#[cfg(feature = "plugins")]
+pub(crate) use super::tasks::run_reported;
+#[cfg(feature = "plugins")]
+pub(crate) use super::tasks::run_reported_about;
 use super::tasks::{Tasks, guard, report};
 use crate::Client;
 use crate::client::Me;
 use crate::filters::{Facts, Filter, Inspect, PeerKinds, Subject};
 use crate::handlers::{
-    BoxFuture, Callback, Endpoint, ErrorCallback, HandlerError, HandlerId, HandlerInfo, RawCallback, Registered,
+    BoxFuture, Callback, Endpoint, ErrorCallback, HandlerError, HandlerId, HandlerInfo, Mw, RawCallback, Registered,
     Routed, callback,
 };
 use crate::raw::base;
@@ -118,7 +122,7 @@ impl<T: Routed + Subject + Inspect> Mount<T> {
 
 impl<T: Routed + Subject + Inspect> Route<T> {
     /// The route's verdict on the raw update's facts, for the walk before parsing.
-    fn decide(&self, facts: &Facts<'_>) -> Option<bool> {
+    pub(super) fn decide(&self, facts: &Facts<'_>) -> Option<bool> {
         match &self.target {
             Target::Call(_) => self.filter.decide(facts),
             // A match needs the parsed update, since the handler only runs in the update's task.
@@ -133,23 +137,27 @@ pub(crate) struct Handlers<T> {
     /// A router's own filter for this kind, which an update must pass before the router's routes see it. Only
     /// included routers have one.
     pub(crate) filter: Option<Filter<T>>,
+    /// The plugins' middleware around the whole list, the first one outermost, each with whether it was added for
+    /// this kind alone, which makes the client take part in the kind even without a route for it. Only the client's
+    /// own lists have any.
+    pub(crate) outer: Vec<(bool, Mw)>,
 }
 
 impl<T> Default for Handlers<T> {
     fn default() -> Self {
-        Handlers { routes: Arc::default(), filter: None }
+        Handlers { routes: Arc::default(), filter: None, outer: Vec::new() }
     }
 }
 
 impl<T> Clone for Handlers<T> {
     fn clone(&self) -> Self {
-        Handlers { routes: self.routes.clone(), filter: self.filter.clone() }
+        Handlers { routes: self.routes.clone(), filter: self.filter.clone(), outer: self.outer.clone() }
     }
 }
 
 impl<T> Handlers<T> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.routes.is_empty()
+        self.routes.is_empty() && !self.outer.iter().any(|(scoped, _)| *scoped)
     }
 
     fn remove(&mut self, id: u32) -> bool {
@@ -222,7 +230,14 @@ impl<T> Handlers<T> {
 }
 
 impl<T: Routed + Subject + Inspect> Handlers<T> {
-    fn walk(&self, start: usize, matched: &mut Vec<usize>, test: impl Fn(&Route<T>) -> Option<bool>) -> Option<usize> {
+    /// Adds to `matched` the routes from `start` on that `test` takes, up to the first one it can't decide, whose
+    /// index comes back.
+    pub(super) fn walk(
+        &self,
+        start: usize,
+        matched: &mut Vec<usize>,
+        test: impl Fn(&Route<T>) -> Option<bool>,
+    ) -> Option<usize> {
         let mut group = matched.last().map(|&i| self.routes[i].group);
         for (i, route) in self.routes.iter().enumerate().skip(start) {
             if group == Some(route.group) {
@@ -244,6 +259,10 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
     /// Walks the raw update's facts. `None` when nothing can match, so the update is never parsed; a miss
     /// allocates nothing.
     fn scan(&self, facts: &Facts<'_>) -> Option<Scan> {
+        // The plugins' middleware sees every update of the kind, whatever the filters inside say.
+        if !self.outer.is_empty() {
+            return (!self.is_empty()).then_some(PARSED);
+        }
         let mut matched = Vec::new();
         let resume = self.walk(0, &mut matched, |r| r.decide(facts));
         (!matched.is_empty() || resume.is_some()).then_some((matched, resume))
@@ -253,7 +272,11 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
     /// handler that takes values, which decide in the update's task. In that last case, with nothing matched before,
     /// the task takes the unhandled-update fallback `dispatch` left in `tasks`, for when nothing there takes it either.
     fn finish(&self, kind: UpdateKind, tasks: &mut Tasks, me: &Me, (mut matched, mut resume): Scan, item: T) -> bool {
-        if let Some(start) = resume {
+        if self.is_empty() {
+            return false;
+        }
+        // With middleware around the list, the whole walk is the update's task's: `scan` left it all to `resume`.
+        if let Some(start) = resume.filter(|_| self.outer.is_empty()) {
             let facts = item.facts(me);
             let events = &tasks.events;
             let test = |r: &Route<T>| match &r.target {
@@ -281,7 +304,11 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
             let fallback = if matched.is_empty() { tasks.fallback.take() } else { None };
             callbacks.push(self.rest(kind, at, group, fallback));
         }
-        tasks.run(kind, item, callbacks);
+        if self.outer.is_empty() {
+            tasks.run(kind, item, callbacks);
+        } else {
+            tasks.run_unprepared(kind, item, callbacks);
+        }
         true
     }
 
@@ -405,13 +432,15 @@ fn listened(kind: UpdateKind, tasks: &mut Tasks, offer: Offer<Message>) -> Optio
 
 type Hook = Option<(u32, Callback<Client>)>;
 
-/// The lifecycle hooks, one of each kind: registering again replaces.
+/// The lifecycle hooks, one of each kind: registering again replaces. Plugins have their own, which all run.
 #[derive(Default, Clone)]
 pub(crate) struct Hooks {
     start: Hook,
     stop: Hook,
     connect: Hook,
     disconnect: Hook,
+    /// The plugins' start and stop hooks, in the order they were installed.
+    pub(crate) plugins: Vec<(UpdateKind, Callback<Client>)>,
 }
 
 impl Hooks {
@@ -435,15 +464,23 @@ impl Hooks {
         self.slot(kind).and_then(|slot| slot.take_if(|(i, _)| *i == id)).is_some()
     }
 
-    pub(crate) fn get(&self, kind: UpdateKind) -> Option<Callback<Client>> {
-        let hook = match kind {
+    /// The hooks of `kind` in the order they run. Plugins start before the bot's own hook and stop after it, the last
+    /// one installed first, so the bot's hooks run while every plugin works.
+    pub(crate) fn get(&self, kind: UpdateKind) -> Vec<Callback<Client>> {
+        let own = match kind {
             UpdateKind::Start => &self.start,
             UpdateKind::Stop => &self.stop,
             UpdateKind::Connect => &self.connect,
             UpdateKind::Disconnect => &self.disconnect,
-            _ => return None,
+            _ => return Vec::new(),
         };
-        hook.as_ref().map(|(_, hook)| hook.clone())
+        let own = own.iter().map(|(_, hook)| hook);
+        let plugins = self.plugins.iter().filter(|(k, _)| *k == kind).map(|(_, hook)| hook);
+        if kind == UpdateKind::Stop {
+            own.chain(plugins.rev()).cloned().collect()
+        } else {
+            plugins.chain(own).cloned().collect()
+        }
     }
 
     fn describe(&self, list: &mut Vec<HandlerInfo>) {
@@ -636,6 +673,16 @@ macro_rules! update_kinds {
                         let deferred = child.layer.outer(UpdateKind::$kind) || child.$field.deferred();
                         let mount = Mount::<$ty> { node: child.clone(), list: |r| &r.$field, deferred };
                         self.$field.add(id, crate::filters::all(), Target::Router(mount));
+                    }
+                )*
+            }
+
+            /// Puts `mw` around the whole list of `scope`, or of every kind: a plugin's bot-wide middleware.
+            #[cfg(feature = "plugins")]
+            pub(crate) fn wrap(&mut self, scope: Option<UpdateKind>, mw: &Mw) {
+                $(
+                    if scope.is_none_or(|kind| kind == UpdateKind::$kind) {
+                        self.$field.outer.push((scope.is_some(), mw.clone()));
                     }
                 )*
             }

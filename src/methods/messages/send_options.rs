@@ -166,11 +166,31 @@ macro_rules! send_builder {
             type Output = $crate::Result<$output>;
             type IntoFuture = ::std::pin::Pin<Box<dyn ::std::future::Future<Output = Self::Output> + Send + 'a>>;
 
+            #[cfg(not(feature = "plugins"))]
             fn into_future(self) -> Self::IntoFuture {
                 if let Err(e) = self.options.validate(self.client) {
                     return Box::pin(::std::future::ready(Err(e)));
                 }
                 Box::pin(self.send())
+            }
+
+            #[cfg(feature = "plugins")]
+            fn into_future(mut self) -> Self::IntoFuture {
+                let client = self.client;
+                client.before_send(&mut self.options);
+                if let Err(e) = self.options.validate(client) {
+                    return Box::pin(::std::future::ready(Err(e)));
+                }
+                // Boxed on its own, as without the feature: a send is large, and is best not held by value again.
+                let send = Box::pin(self.send());
+                if !client.watches_sends() {
+                    return send;
+                }
+                Box::pin(async move {
+                    let sent = send.await?;
+                    client.after_send(&sent);
+                    Ok(sent)
+                })
             }
         }
     };

@@ -54,6 +54,7 @@ generated from Telegram's schema.
   Telegram allows a bot (about 20 MB/s each way, measured with one bot; chunks served by a CDN are not paced).
 - Rate limiting, FLOOD_WAIT retries, and reconnects that fill update gaps.
 - An observer for every request, events for failures, and recorded traffic you can replay in tests.
+- Plugins (beta): menus, broadcasts, a captcha, forced joins, translations and ten more, each added in one line.
 - The `serde` cargo feature makes the types you receive (`Message`, `User`, `Chat`, events, ...) `Serialize`, so you can
   log or store them as JSON.
 - Crypto from [WarpCrypto](https://github.com/rjriajul/WarpCrypto).
@@ -138,6 +139,39 @@ file. `.in_memory()` keeps nothing on disk, `.storage_engine(..)` stores the ses
 
 > A session file or string is the login itself. Anyone who has it is logged in as that account, so never commit or
 > share it.
+
+## Plugins
+
+With the `plugins` feature, a plugin adds a ready-made feature to a bot in one line. The feature is in beta: it may
+change in any release.
+
+```rust
+app.plugin(FloodLimit::per_user(5).per(Duration::from_secs(3)))?;
+app.plugin(ForceJoin::new(["@my_channel"]))?;
+app.plugin(AutoDelete::new().sent_in_groups(Duration::from_secs(60)))?;
+```
+
+| Plugin | What it does |
+|---|---|
+| `Admins` | Tells whether a user is an admin of a chat, and remembers it for a while |
+| `Albums` | Hands the photos of an album to one handler together |
+| `AutoDelete` | Deletes what the bot sends in groups, and commands sent to it, after a while |
+| `Broadcast` | Sends one message to many chats, paced, and lists the chats that are gone |
+| `Calls` | Places and answers phone calls of a user account: everything but the audio |
+| `Captcha` | Has new members of a group press the right button before they can write |
+| `ErrorReports` | Sends the bot's errors to its owner on Telegram |
+| `FloodLimit` | Ignores a user who sends too much |
+| `ForceJoin` | Has users join your channels before the bot answers them |
+| `I18n` | Answers each user in their language |
+| `Menus` | Button menus with pages, submenus and a back button |
+| `Pager` | Long lists with buttons to turn the page |
+| `Scheduler` | Runs jobs every so often, every day at a time, or once later |
+| `Sessions` | Keeps your own data for each user or chat |
+| `SuggestCommand` | Answers `/strat` with "Did you mean /start?" |
+
+To write your own, implement `Plugin`: a name, and an `install` function that asks for handlers, middleware, values,
+hooks and background work. [examples/plugins.rs](examples/plugins.rs) has a bot with several plugins, one of its own
+among them.
 
 ## Bot API
 

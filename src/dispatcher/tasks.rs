@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::router::Fallback;
 use crate::Client;
 use crate::enums::ClientEvent;
-use crate::errors::Error;
+use crate::errors::{Error, Result};
 use crate::handlers::{BoxFuture, Callback, ErrorCallback, HandlerError, Routed, UpdateKind};
 use crate::session::Events;
 
@@ -95,7 +95,11 @@ impl Tasks {
                         Err(_) => again,
                     }
                 }
-                _ => error,
+                _ => {
+                    #[cfg(feature = "plugins")]
+                    self.events.show_error(&error);
+                    error
+                }
             };
             self.events.warn(ClientEvent::HandlerFailed { error: Arc::new(error) });
         }
@@ -146,6 +150,16 @@ impl Tasks {
     }
 
     pub(crate) fn run<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>) {
+        self.run_as(kind, item, callbacks, true);
+    }
+
+    /// [`run`](Self::run) without fetching what the client's fetch options ask for first: `callbacks` has a
+    /// middleware in it that may keep the update, and does it past that.
+    pub(crate) fn run_unprepared<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>) {
+        self.run_as(kind, item, callbacks, false);
+    }
+
+    fn run_as<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>, prepare: bool) {
         let turn = match self.lanes.as_mut().zip(item.order_key()) {
             Some((lanes, key)) => {
                 let Some(turn) = lanes.turn(key, self.limit.is_some()) else {
@@ -173,7 +187,7 @@ impl Tasks {
                 None => None,
             };
             let slot = Slot::new(permits.clone(), permit(permits).await, parked);
-            let error = SLOT.scope(slot.clone(), handle(item, callbacks)).await?;
+            let error = SLOT.scope(slot.clone(), handle(item, callbacks, prepare)).await?;
             Some((failed(error), (slot.take(), done)))
         });
     }
@@ -200,9 +214,9 @@ async fn permit(permits: Option<Arc<Semaphore>>) -> Option<OwnedSemaphorePermit>
 }
 
 /// Runs the matched handlers of one update in order; the first `Err` ends the run.
-async fn handle<T: Routed>(item: T, callbacks: Vec<Callback<T>>) -> Option<Error> {
+async fn handle<T: Routed>(item: T, callbacks: Vec<Callback<T>>, prepare: bool) -> Option<Error> {
     let (last, rest) = callbacks.split_last()?;
-    let item = item.prepare().await;
+    let item = if prepare { item.prepare().await } else { item };
     for callback in rest {
         if let Err(error) = callback(item.clone()).await {
             return Some(error);
@@ -275,18 +289,30 @@ pub(crate) async fn without_slot<F: Future>(future: F) -> F::Output {
 
 /// Awaits a lifecycle hook; an `Err` or a panic goes where a handler's would.
 pub(crate) async fn run_hook(client: Client, kind: UpdateKind, hook: Callback<Client>) {
-    // Called inside `caught`, so a panic before the hook's first await is caught too.
-    match caught(async { hook(client.clone()).await }).await {
+    // Called inside the future, so a panic before the hook's first await is caught too.
+    run_reported(client.clone(), kind, async move { hook(client).await }).await;
+}
+
+/// Awaits work with no update of its own to name; an `Err` or a panic goes where one of a handler of `kind` would.
+pub(crate) async fn run_reported(client: Client, kind: UpdateKind, work: impl Future<Output = Result<()>>) {
+    run_reported_about(client, HandlerError::bare(kind, Error::Timeout), work).await;
+}
+
+/// [`run_reported`] for work about an update: `about` names it, and its error is replaced by the one of `work`.
+pub(crate) async fn run_reported_about(client: Client, about: HandlerError, work: impl Future<Output = Result<()>>) {
+    let (kind, chat_id) = (about.kind, about.chat_id);
+    // Boxed: `caught` and this future would each hold it by value, and a plugin's work can be large.
+    match caught(Box::pin(work)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             let on_error = client.0.handlers.current().on_error.clone();
             let events = client.0.events.clone();
             // Caught as in `spawn`: a panic in `on_error` must not end `run` here either.
-            if let Err(payload) = caught(report(on_error, events.clone(), HandlerError::bare(kind, error))).await {
-                events.emit(panicked(kind, None, payload));
+            if let Err(payload) = caught(report(on_error, events.clone(), like(&about, error))).await {
+                events.emit(panicked(kind, chat_id, payload));
             }
         }
-        Err(payload) => client.0.events.emit(panicked(kind, None, payload)),
+        Err(payload) => client.0.events.emit(panicked(kind, chat_id, payload)),
     }
 }
 
@@ -317,6 +343,8 @@ pub(crate) fn panicked(kind: UpdateKind, chat_id: Option<i64>, payload: Box<dyn 
 }
 
 pub(crate) async fn report(on_error: Option<ErrorCallback>, events: Arc<Events>, error: HandlerError) {
+    #[cfg(feature = "plugins")]
+    events.show_error(&error);
     match on_error {
         Some(on_error) => on_error(error).await,
         None => events.warn(ClientEvent::HandlerFailed { error: Arc::new(error) }),
