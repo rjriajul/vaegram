@@ -106,7 +106,7 @@ mod tests {
     use crate::raw::functions::messages;
     use crate::raw::{Serializable, base, types};
     use crate::types::messages_and_media::Source;
-    use crate::types::{FileSource, InlineMessageId, InputMedia};
+    use crate::types::{FileSource, InputMedia};
 
     const PHOTO: &str = "AgACAgIAAxkBAAIENGfeY4AfRquwTL2LpDrzqvFMVNt_AAIG9DEbXX3wSq3oI7t_PqQGAQADAgADbQADNgQ";
     const DOCUMENT: &str = "BQACAgQAAxkBAAIENGfeY4AfRquwTL2LpDrzqvFMVNt_AAL6C87kooIPtf__________HgQ";
@@ -157,23 +157,12 @@ mod tests {
     #[tokio::test]
     async fn bad_media_fails_without_a_request() {
         let (client, mut sent) = Client::recording_raw();
-        let id = types::InputBotInlineMessageID { dc_id: 2, id: 1, access_hash: 1 };
-        let id = || InlineMessageId(base::InputBotInlineMessageID::InputBotInlineMessageID(Box::new(id.clone())));
-        let upload = client.edit_inline_media(id(), InputMedia::photo("cat.jpg")).await;
-        let cover = InputMedia::video(FileSource::file_id(DOCUMENT).unwrap()).cover("cover.jpg");
-        let cover = client.edit_inline_media(id(), cover).await;
         let photo_as_video = client.send_video(-5, FileSource::file_id(PHOTO).unwrap()).await;
         let document_as_photo =
             client.edit_message_media(-5, 7, InputMedia::photo(FileSource::file_id(DOCUMENT).unwrap()));
         let document_as_photo = document_as_photo.await;
         let lone = client.send_media_group(-5, [InputMedia::photo(FileSource::file_id(PHOTO).unwrap())]).await;
-        let results = [
-            upload.map(|_| ()),
-            cover.map(|_| ()),
-            photo_as_video.map(|_| ()),
-            document_as_photo.map(|_| ()),
-            lone.map(|_| ()),
-        ];
+        let results = [photo_as_video.map(|_| ()), document_as_photo.map(|_| ()), lone.map(|_| ())];
         for result in results {
             assert!(matches!(result, Err(Error::InvalidArgument(_))), "{result:?}");
         }

@@ -51,7 +51,8 @@ impl Community {
             Some(base::Chat::Community(c)) => {
                 let photo = match (&c.photo, c.access_hash) {
                     (base::ChatPhoto::ChatPhoto(p), Some(hash)) => {
-                        Some(ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, false))
+                        let photo = ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, false);
+                        Some(photo.with_stripped(p.stripped_thumb.as_deref()))
                     }
                     _ => None,
                 };

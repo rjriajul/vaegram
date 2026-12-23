@@ -184,6 +184,34 @@ impl CallbackQuery {
         }
     }
 
+    /// The forum topic of the message, to pass to `message_thread_id` so that an answer lands in the same topic.
+    ///
+    /// Makes no request. Telegram doesn't name the topic in a regular press, so it is read from the message cache:
+    /// turn that on with [`max_message_cache_size`](crate::ClientBuilder::max_message_cache_size), or read
+    /// `message_thread_id` of the message that [`message`](Self::message) fetches. Business and ephemeral presses
+    /// carry their message. In Bot API mode (`ClientBuilder::bot_api`) a regular press comes with its topic, kept for
+    /// the last 1024 presses in one, so it needs no cache.
+    ///
+    /// `None` when the message is outside any topic or in the General one, when a regular press's message isn't in
+    /// the cache, and for inline messages.
+    pub fn message_thread_id(&self) -> Option<i32> {
+        let topic = |message: &Message| message.message_thread_id.filter(|_| message.is_topic_message);
+        match &self.origin {
+            // The ids of a business account's messages are its own, so the cache can't be asked for them.
+            CallbackOrigin::Message { business_connection_id: Some(_), .. } => self.carried.as_deref().and_then(topic),
+            CallbackOrigin::Message { chat, message_id, .. } => {
+                #[cfg(feature = "bot-api")]
+                if let Some(topic) = self.client.0.bot_api.as_deref().and_then(|bot| bot.pressed_topic(self.id)) {
+                    return Some(topic);
+                }
+                self.client.cached_message(chat.id, *message_id).as_ref().and_then(topic)
+            }
+            // Outside forums it can be the pressed message's id.
+            CallbackOrigin::Ephemeral(message) => message.message_thread_id.filter(|_| message.chat.is_forum),
+            CallbackOrigin::Inline(_) => None,
+        }
+    }
+
     /// The inline message id. `None` unless the button is on an inline message, or if the id doesn't decode.
     pub fn inline_message_id(&self) -> Option<&InlineMessageId> {
         match &self.origin {
@@ -205,18 +233,20 @@ impl CallbackQuery {
         self.client.answer_callback_query(self.id)
     }
 
-    /// Sends an ephemeral message to the user who pressed the button, answering this query.
+    /// Sends an ephemeral message to the user who pressed the button.
+    ///
+    /// Call [`answer`](Self::answer) as well: the message doesn't answer the query, and without an answer the button
+    /// keeps loading.
     ///
     /// The text is a [`MessageText`]: plain or formatted text, or a rich message. For a button on a regular message,
     /// chain [`replace_callback_query_message`](SendEphemeralMessage::replace_callback_query_message) to show it in
     /// place of the pressed message; that has not been tried on a button of an ephemeral message.
     ///
-    /// A button on an inline message has no chat, so the request names none: `ephemeral.sendMessage` takes the chat
-    /// as optional, as Bot API 10.4 does with a `callback_query_id`. The receiver stays named, since the TL field is
-    /// not optional. Such a request refuses [`media`](SendEphemeralMessage::media),
+    /// A button on an inline or guest message comes without a chat, so the request names none, and the
+    /// [`chat`](EphemeralMessage::chat) of the returned message is the one Telegram reports. There the message can
+    /// replace the pressed one or not, but either way it refuses [`media`](SendEphemeralMessage::media),
     /// [`reply_to`](SendEphemeralMessage::reply_to) and
     /// [`message_thread_id`](SendEphemeralMessage::message_thread_id) when awaited, with [`Error::InvalidArgument`].
-    /// Telegram's answer to it has not been observed.
     pub fn answer_ephemeral(&self, text: impl Into<MessageText>) -> SendEphemeralMessage<'_> {
         match self.chat() {
             Some(chat) => {
@@ -297,16 +327,83 @@ impl fmt::Debug for CallbackQuery {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{CallbackOrigin, CallbackQuery};
     use crate::Client;
     use crate::dispatcher::Entities;
+    use crate::dispatcher::cache::Caches;
     use crate::errors::Error;
     use crate::methods::EditCallbackMessageText;
     use crate::raw::functions::messages;
     use crate::raw::{Identifiable, Serializable, base, types};
     use crate::types::Message;
     use crate::types::messages_and_media::ephemeral_message::tests::{channel, ephemeral};
+    use crate::types::messages_and_media::message::tests::header;
     use crate::utils::{get_channel_id, get_peer};
+
+    /// Message `id` of `chat`, with the reply header `reply`.
+    fn replying(id: i32, chat: i64, reply: types::MessageReplyHeader) -> base::Message {
+        let reply_to = Some(base::MessageReplyHeader::MessageReplyHeader(Box::new(reply)));
+        base::Message::Message(Box::new(types::Message { reply_to, ..Message::bare(id, get_peer(chat), 0) }))
+    }
+
+    #[tokio::test]
+    async fn a_press_reads_its_topic_from_the_cache_without_a_request() {
+        let (mut client, mut sent) = Client::recording_raw();
+        let forum = get_channel_id(42);
+        let topic = |id| types::MessageReplyHeader { forum_topic: true, reply_to_msg_id: Some(id), ..header() };
+        let press = |client: &Client, id| crate::dispatcher::listeners::tests::query(client, 1000, forum, id);
+        client.0.caches.store(&replying(5, forum, topic(10)), &Arc::default());
+        assert_eq!(press(&client, 5).message_thread_id(), None, "the cache is off");
+
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(10, 0);
+        let caches = &client.0.caches;
+        caches.store(&replying(5, forum, topic(10)), &Arc::default());
+        let reply = types::MessageReplyHeader { reply_to_top_id: Some(10), ..topic(12) };
+        caches.store(&replying(6, forum, reply), &Arc::default());
+        // A reply thread outside forums has a top id too.
+        let thread = types::MessageReplyHeader { reply_to_msg_id: Some(4), reply_to_top_id: Some(3), ..header() };
+        caches.store(&replying(7, forum, thread), &Arc::default());
+        let topics = [5, 6, 7, 8].map(|id| press(&client, id).message_thread_id());
+        assert_eq!(topics, [Some(10), Some(10), None, None]);
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_press_that_carries_its_message_names_the_topic() {
+        let client = Client::offline();
+        let topic = types::MessageReplyHeader { forum_topic: true, reply_to_msg_id: Some(10), ..header() };
+        let update = types::UpdateBusinessBotCallbackQuery {
+            query_id: 1,
+            user_id: 7,
+            connection_id: "conn".into(),
+            message: replying(5, 7, topic),
+            reply_to_message: None,
+            chat_instance: 3,
+            data: None,
+        };
+        let q = CallbackQuery::parse_business(&client, update, &Entities::default());
+        assert_eq!(q.message_thread_id(), Some(10));
+
+        let base::EphemeralMessage::EphemeralMessage(mut message) = ephemeral(true, Some(channel()));
+        message.top_msg_id = Some(3);
+        let update = types::UpdateEphemeralBotCallbackQuery {
+            query_id: 9,
+            user_id: 1000,
+            peer: None,
+            msg_id: 7,
+            data: b"tap".to_vec(),
+            chat_instance: None,
+            message: base::EphemeralMessage::EphemeralMessage(message),
+        };
+        let mut q = CallbackQuery::parse_ephemeral(&client, update, &Entities::default());
+        assert_eq!(q.message_thread_id(), None, "not a forum");
+        if let CallbackOrigin::Ephemeral(message) = &mut q.origin {
+            message.chat.is_forum = true;
+        }
+        assert_eq!(q.message_thread_id(), Some(3));
+    }
 
     #[test]
     fn parses_ephemeral_callback_queries() {
@@ -400,7 +497,20 @@ mod tests {
 
     #[tokio::test]
     async fn an_inline_callback_answers_ephemeral_without_a_chat() {
-        let (client, mut sent) = Client::recording_raw();
+        let guests = types::Channel {
+            access_hash: Some(7),
+            megagroup: true,
+            ..types::Channel::new(42, "Guests".into(), base::ChatPhoto::ChatPhotoEmpty, 0)
+        };
+        let new = types::UpdateNewEphemeralMessage { message: ephemeral(true, Some(channel())) };
+        let reply = base::Updates::Updates(Box::new(types::Updates {
+            updates: vec![base::Update::UpdateNewEphemeralMessage(Box::new(new))],
+            users: Vec::new(),
+            chats: vec![base::Chat::Channel(Box::new(guests))],
+            date: 0,
+            seq: 0,
+        }));
+        let (client, mut sent) = Client::scripted_raw(vec![Ok(reply.to_bytes()), Ok(reply.to_bytes())]);
         let user = types::InputPeerUser { user_id: 1000, access_hash: 9 };
         client.0.peers.lock().unwrap().insert(1000, base::InputPeer::InputPeerUser(Box::new(user)));
         let id = types::InputBotInlineMessageID64 { dc_id: 2, owner_id: 5, id: 6, access_hash: 7 };
@@ -413,37 +523,66 @@ mod tests {
             game_short_name: None,
         };
         let q = CallbackQuery::parse_inline(&client, update, &Entities::default());
-        let _ = q.answer_ephemeral("hi").await;
-        let body = sent.try_recv().expect("no request sent");
-        let expected = crate::raw::functions::ephemeral::SendMessage {
-            invert_media: false,
-            welcome: false,
-            anchor: false,
-            noforwards: false,
-            transcribed: false,
-            peer: None,
-            receiver_id: base::InputUser::InputUser(Box::new(types::InputUser { user_id: 1000, access_hash: 9 })),
-            query_id: Some(1),
-            message: "hi".into(),
-            transcription_timestamps: None,
-            entities: None,
-            media: None,
-            reply_markup: None,
-            rich_message: None,
-            random_id: 0,
-            reply_to: None,
-        }
-        .to_bytes();
-        // Only the random id, the last eight bytes when there is no reply, is left unchecked.
-        assert_eq!(body.len(), expected.len());
-        assert_eq!(body[..body.len() - 8], expected[..expected.len() - 8]);
-        // peer is flags.8: an inline press names no chat.
-        assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 1);
-
-        // A reply needs the chat, so it is refused before anything is sent.
+        // A reply needs the chat, so neither form sends one.
         let refused = q.answer_ephemeral("hi").reply_to(3).await;
         assert!(matches!(refused, Err(Error::InvalidArgument(_))), "{refused:?}");
+        let refused = q.answer_ephemeral("hi").replace_callback_query_message().message_thread_id(3).await;
+        assert!(matches!(refused, Err(Error::InvalidArgument(_))), "{refused:?}");
         assert!(sent.try_recv().is_err(), "a refused answer must not send");
+
+        // query_id is flags.0 and anchor flags.9; peer, flags.8, is never set.
+        let check = |body: Vec<u8>, anchor: bool, receiver_id: base::InputUser, flags: u32| {
+            let expected = crate::raw::functions::ephemeral::SendMessage {
+                invert_media: false,
+                welcome: false,
+                anchor,
+                noforwards: false,
+                transcribed: false,
+                peer: None,
+                receiver_id,
+                query_id: Some(1),
+                message: "hi".into(),
+                transcription_timestamps: None,
+                entities: None,
+                media: None,
+                reply_markup: None,
+                rich_message: None,
+                random_id: 0,
+                reply_to: None,
+            }
+            .to_bytes();
+            // Only the random id, the last eight bytes when there is no reply, is left unchecked.
+            assert_eq!(body.len(), expected.len());
+            assert_eq!(body[..body.len() - 8], expected[..expected.len() - 8]);
+            assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), flags);
+        };
+        q.answer_ephemeral("hi").await.unwrap();
+        let presser = base::InputUser::InputUser(Box::new(types::InputUser { user_id: 1000, access_hash: 9 }));
+        check(sent.try_recv().expect("no request sent"), false, presser, 1);
+
+        let shown = q.answer_ephemeral("hi").replace_callback_query_message().await.unwrap();
+        let nobody = base::InputUser::InputUserEmpty;
+        check(sent.try_recv().expect("no request sent"), true, nobody, 1 | (1 << 9));
+
+        // The chat Telegram named, with its access hash, is what an edit goes to.
+        assert_eq!((shown.chat.id, shown.id), (get_channel_id(42), 7));
+        let _ = shown.edit_text("new").await;
+        let peer = types::InputPeerChannel { channel_id: 42, access_hash: 7 };
+        let edit = crate::raw::functions::ephemeral::EditMessage {
+            invert_media: false,
+            welcome: false,
+            transcribed: false,
+            peer: Some(base::InputPeer::InputPeerChannel(Box::new(peer))),
+            receiver_id: base::InputUser::InputUser(Box::new(types::InputUser { user_id: 1000, access_hash: 9 })),
+            id: 7,
+            message: Some("new".into()),
+            transcription_timestamps: None,
+            media: None,
+            entities: None,
+            reply_markup: None,
+            rich_message: None,
+        };
+        assert_eq!(sent.try_recv().expect("no edit sent"), edit.to_bytes());
     }
 
     #[test]

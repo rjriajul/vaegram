@@ -75,7 +75,8 @@ pub struct Message {
     pub quote: Option<TextQuote>,
     /// Details of a reply to a message in another chat. `None` for other messages.
     pub external_reply: Option<Box<ExternalReplyInfo>>,
-    /// Where a forwarded message came from. `None` if it isn't a forward.
+    /// Where a forwarded message came from. `None` if it isn't a forward, and for a forward whose header doesn't say:
+    /// [`is_forward`](Message::is_forward) tells the two apart.
     pub forward_origin: Option<Box<MessageOrigin>>,
     /// The message is a channel post that Telegram copied into the channel's linked discussion group.
     pub is_automatic_forward: bool,
@@ -169,7 +170,7 @@ pub struct Message {
 // x86_64, on purpose: lower it whenever the type shrinks. It is checked in this crate's tests only, so a compiler
 // that lays the type out differently can't break a user's build.
 #[cfg(all(test, target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<Message>() <= 1672);
+const _: () = assert!(std::mem::size_of::<Message>() <= 1720);
 
 #[cfg(feature = "serde")]
 fn serialize_text<S: serde::Serializer>(raw: &types::Message, serializer: S) -> std::result::Result<S::Ok, S::Error> {
@@ -607,6 +608,12 @@ impl Message {
     /// The reply markup attached to the message. `None` if it has none.
     pub fn reply_markup(&self) -> Option<ReplyMarkup> {
         ReplyMarkup::parse(self.raw.reply_markup.as_ref()?)
+    }
+
+    /// Whether the message is a forward, so its words may not be the sender's own. True even when Telegram doesn't
+    /// say where it came from and [`forward_origin`](Message::forward_origin) is `None`.
+    pub fn is_forward(&self) -> bool {
+        self.raw.fwd_from.is_some()
     }
 
     /// A paid suggested post; editing it within 24 hours of publishing refunds the payment.
@@ -1198,6 +1205,18 @@ pub(crate) mod tests {
         let hidden = MessageOrigin::HiddenUser { date: 100, sender_user_name: "Hidden".into() };
         assert_eq!(m.forward_origin.as_deref(), Some(&hidden));
         assert!(!m.is_automatic_forward);
+    }
+
+    #[test]
+    fn a_forward_without_a_known_origin_is_still_a_forward() {
+        let mut raw = Message::bare(1, get_peer(7), 0);
+        assert!(!parse(&raw).is_forward());
+        raw.fwd_from = Some(forward(None, None, None));
+        let m = parse(&raw);
+        assert_eq!((m.is_forward(), m.forward_origin), (true, None));
+        raw.fwd_from = Some(forward(Some(get_peer(8)), None, None));
+        let m = parse(&raw);
+        assert!(m.is_forward() && m.forward_origin.is_some());
     }
 
     #[test]

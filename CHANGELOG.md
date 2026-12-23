@@ -11,6 +11,27 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   is Bot API 10.5's `setMySettings`. `enums::CallbackQueryMode` picks how callback queries arrive.
 - Telegram API layer 239: 48 new functions, among them feeds, AI agents and TON staking.
 - `FileLocation` implements `FromStr`, so a file id can be read with `parse`.
+- `random_id` on the message sends (text, media, albums, forwards, copies and inline results), so one that timed out can
+  be repeated without posting twice. The messages of an album or a forward get ids counted from it. Not over the Bot
+  API, and not on ephemeral messages, stories or quick replies.
+- `Message::is_forward`, true for every forward, also one whose origin Telegram doesn't tell.
+- `edit_inline_media`, and `CallbackQuery::edit_message_media` on an inline message, take a new file: it is stored on
+  Telegram first, without a message. Not over the Bot API.
+- `InlineMessageId::owner_id`, `message_id` and `access_hash`.
+- `CallbackQuery::message_thread_id`: the forum topic of the message a button was pressed on. Over MTProto it is read
+  from the message cache.
+- `reply_markup` and `min_interval` on `stream_message` and `stream_rich_message`: buttons on the last message, and
+  the least time between two drafts.
+- `get_slow_mode`: a supergroup's delay between messages and when the account may send next.
+- `get_chat_history(..).fetch_extras(false)` and `get_messages_without_extras` skip the lookups that `fetch_replies`,
+  `fetch_topics`, `fetch_stories` and `fetch_stickers` ask for.
+- `StickerSetRef::dice` names the sticker set of a dice emoji, `Sticker::set_title` the title of a sticker's set.
+- `MessageReactions::recent_reactions`: who reacted last, and with what.
+- `ChatPhoto::stripped_thumbnail`: the tiny preview of a profile photo, without a download.
+- `RetryContext::slow_mode_wait` tells a chat's slow mode apart from a FLOOD_WAIT.
+- Test kit: `TestUpdate::pre_checkout_query` with its builder `TestPreCheckoutQuery`, `TestMessage::successful_payment`
+  and `refunded_payment`.
+- `Photo::parse` (`unstable-raw`).
 
 ### Changed
 
@@ -19,6 +40,26 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   arms, and struct literals of the types and functions Telegram extended need the new fields: a new optional field is
   `None`, a new flag `false`.
 - Recordings and call JSON also cut SIM binding calls and the API key in `agent.connect`.
+- Over MTProto, a message that fails with a 500 `INTERDC_*` error, trouble between Telegram's own data centers, is sent
+  again up to three times by default, with the same `random_id`.
+- A file transfer that can open no connection at all, because each is refused or unreachable, dials twice more, after 1
+  and 2 seconds, before it fails.
+- Bot API mode: common errors get their MTProto names, so the `Error::is_*` helpers match. **Breaking:** code that
+  compares names must follow, for example `BOT_WAS_BLOCKED_BY_THE_USER` is now `USER_IS_BLOCKED`, and
+  `MESSAGE_TO_EDIT_NOT_FOUND` is `MESSAGE_ID_INVALID`.
+- Bot API mode: a press on a business message arrives as `UpdateBusinessBotCallbackQuery`, as over MTProto.
+- Bot API mode: another `getUpdates` of the same bot is reported as `ClientEvent::DifferenceFailed`.
+
+### Fixed
+
+- Bot API mode: a text message into a private chat's topic lands in the topic; Telegram refused it before.
+- Bot API mode: a message can be edited into a rich message.
+- Bot API mode: `get_star_transactions` marks refunds.
+- Bot API mode: a sent ephemeral message has its own id; it was always 0.
+- `answer_ephemeral` with `replace_callback_query_message` works for a button on an inline or guest message. In Bot API
+  mode it works there without `replace_callback_query_message` too.
+- The docs of `answer_ephemeral` say that the press still needs `answer`; they said that the message answers it.
+- `RichButton` keeps the custom emoji icon of its keyboard button.
 
 ## [0.4.0] - 2026-12-05
 

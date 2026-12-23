@@ -82,6 +82,7 @@ impl StickerSet {
         let mut stickers: Vec<Sticker> = documents.iter().filter_map(Sticker::parse).collect();
         for sticker in &mut stickers {
             sticker.set_name = Some(set.short_name.clone());
+            sticker.set_title = Some(set.title.clone());
         }
         StickerSet {
             id: set.id,
@@ -179,6 +180,7 @@ pub(crate) mod tests {
         assert_eq!(cats.sticker_type, StickerType::Regular);
         assert_eq!(cats.stickers.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 3]);
         assert!(cats.stickers.iter().all(|s| s.set_name.as_deref() == Some("cats_by_bot")));
+        assert!(cats.stickers.iter().all(|s| s.set_title.as_deref() == Some("Cats")));
         let thumbnail = cats.thumbnail.unwrap();
         assert_eq!((thumbnail.dc_id, thumbnail.file_size), (Some(4), Some(900)));
         let base::InputFileLocation::InputStickerSetThumb(thumb) = thumbnail.location else {

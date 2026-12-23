@@ -4,8 +4,9 @@ use crate::raw::functions;
 use crate::types::{StickerSet, StickerSetRef};
 
 impl Client {
-    /// Loads a sticker set, with its stickers: by its short name, or by the [`StickerSetRef`] a
-    /// [`Sticker`](crate::types::Sticker) or [`StickerSet`] carries.
+    /// Loads a sticker set, with its stickers: by its short name, by the [`StickerSetRef`] a
+    /// [`Sticker`](crate::types::Sticker) or [`StickerSet`] carries, or, for the animations of a dice emoji, by
+    /// [`StickerSetRef::dice`].
     ///
     /// Returns the `StickerSet`.
     ///
@@ -42,5 +43,16 @@ mod tests {
         let stickerset = base::InputStickerSet::InputStickerSetID(Box::new(id));
         assert_eq!(sent.try_recv().unwrap(), messages::GetStickerSet { stickerset, hash: 0 }.to_bytes());
         assert_eq!((again.id, again.set_ref()), (10, StickerSetRef::from_id(10, 11)));
+    }
+
+    #[tokio::test]
+    async fn loads_the_set_of_a_dice_emoji() {
+        let (client, mut sent) = Client::scripted_raw(vec![Ok(set(false, false, None).to_bytes())]);
+        let dice = StickerSetRef::dice("🎯");
+        assert_eq!((dice.id(), dice.name()), (None, None));
+        client.get_sticker_set(dice).await.unwrap();
+        let dice = types::InputStickerSetDice { emoticon: "🎯".into() };
+        let stickerset = base::InputStickerSet::InputStickerSetDice(Box::new(dice));
+        assert_eq!(sent.try_recv().unwrap(), messages::GetStickerSet { stickerset, hash: 0 }.to_bytes());
     }
 }

@@ -11,16 +11,37 @@ impl Client {
     /// The result lines up with `message_ids`, one slot per id: missing or service messages are `None`. Compare
     /// [`get_stories`](Client::get_stories), which leaves missing stories out.
     ///
+    /// It also looks up what the client's fetch options ask for;
+    /// [`get_messages_without_extras`](Client::get_messages_without_extras) skips that.
+    ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
     /// let _ = client.get_messages("me", &[10, 11]).await?;
     /// # Ok(()) }
     /// ```
     pub async fn get_messages(&self, chat_id: impl Into<PeerRef>, message_ids: &[i32]) -> Result<Vec<Option<Message>>> {
-        let (found, entities) = self.get_raw_messages(chat_id, message_ids).await?;
-        let mut found: Vec<_> = found.into_iter().map(|m| m.map(|m| Message::parse(self, m, &entities))).collect();
+        let mut found = self.get_messages_without_extras(chat_id, message_ids).await?;
         self.prefetch_found(&mut found).await;
         Ok(found)
+    }
+
+    /// As [`get_messages`](Client::get_messages), but without the lookups the client's fetch options ask for
+    /// (`fetch_replies`, `fetch_topics`, `fetch_stories` and `fetch_stickers` of
+    /// [`ClientBuilder`](crate::ClientBuilder)): it sends the one request for the messages, and helpers such as
+    /// [`reply_to_message`](Message::reply_to_message) ask Telegram when called.
+    ///
+    /// ```no_run
+    /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
+    /// let _ = client.get_messages_without_extras("me", &[10, 11]).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn get_messages_without_extras(
+        &self,
+        chat_id: impl Into<PeerRef>,
+        message_ids: &[i32],
+    ) -> Result<Vec<Option<Message>>> {
+        let (found, entities) = self.get_raw_messages(chat_id, message_ids).await?;
+        Ok(found.into_iter().map(|m| m.map(|m| Message::parse(self, m, &entities))).collect())
     }
 
     pub(crate) async fn get_raw_messages(

@@ -10,15 +10,21 @@ use crate::errors::Error;
 /// their own. When it hands an error over, a file part still goes again on its own unless
 /// [`retries_file_parts`](Self::retries_file_parts) says no: twice more after a timeout, each time on a fresh
 /// connection, and, for a part not from a CDN, up to six times after a server error (a 500 or a negative code), after
-/// pauses of 1, 2, 4, 8, 16 and 32 s, so one such error doesn't fail a whole transfer.
+/// pauses of 1, 2, 4, 8, 16 and 32 s, so one such error doesn't fail a whole transfer. Under the same setting, and
+/// without asking the policy, a transfer's connection that timed out opening is dialed twice more at once, and a
+/// transfer that has no connection because its data center (not a CDN) refused them or couldn't be reached dials
+/// again after 1 and 2 s.
 ///
 /// Apart from those, the policy alone bounds the retries: nothing else stops a request that keeps failing, so a
-/// policy that always answers `Continue` retries it for ever. A retried FLOOD_WAIT doesn't take new tokens from the
-/// client's rate limiter, which counted the request once.
+/// policy that always answers `Continue` retries it for ever. A retry doesn't take new tokens from the client's rate
+/// limiter, which counted the request once.
 ///
-/// `Error::Timeout` and `Error::Disconnected` don't say whether Telegram ran the request: it may have, and only
-/// the answer was lost. A retry sends the same bytes, so a request with a `random_id` (sending a message) is
-/// recognised and not run twice; one without may be.
+/// `Error::Timeout`, `Error::Disconnected` and a 500 such as `INTERDC_1_CALL_ERROR` don't say whether Telegram ran
+/// the request: it may have, and only the answer was lost. A retry sends the same bytes, so a request with a
+/// `random_id` (sending a message) is recognised and not run twice; one without may be. When the first send did go
+/// through, the retry can fail with `RANDOM_ID_DUPLICATE`: the message is in the chat, and only the answer that
+/// describes it is lost. The Bot API has no `random_id`: a client in Bot API mode may post a message twice on any
+/// retry after such an error.
 pub trait RetryPolicy: Send + Sync + 'static {
     /// `Continue(wait)` sleeps `wait` and sends the request again; `Break(())` hands the error to the caller.
     fn should_retry(&self, ctx: &RetryContext<'_>) -> ControlFlow<(), Duration>;
@@ -34,7 +40,8 @@ pub trait RetryPolicy: Send + Sync + 'static {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct RetryContext<'a> {
-    /// The TL name of the request, such as `messages.sendMessage`.
+    /// The TL name of the request, such as `messages.sendMessage`. The wrappers vaegram adds itself, for a business
+    /// connection say, don't change it; a wrapper passed to `Client::invoke` gives its own name.
     pub request: &'static str,
     /// The error the request failed with.
     pub error: &'a Error,
@@ -48,20 +55,53 @@ pub struct RetryContext<'a> {
     /// part, the pauses after server errors.
     pub slept_so_far: Duration,
     /// How long Telegram says to wait, if the error is a FLOOD_WAIT or something like it, at least a second. File
-    /// parts from a CDN get at most a minute of it.
+    /// parts from a CDN get at most a minute of it. A SLOWMODE_WAIT counts too;
+    /// [`slow_mode_wait`](Self::slow_mode_wait) tells it apart.
     pub flood_wait: Option<Duration>,
     /// Whether the request is one part of an upload or download: thousands go out for one big file, and one that
     /// gives up fails the whole transfer. Not for a part from a CDN, which the file's own DC serves when it fails.
     pub file_part: bool,
+    // The request goes over the Bot API, where a `random_id` doesn't keep a resend from posting twice.
+    pub(crate) bot_api: bool,
+}
+
+impl RetryContext<'_> {
+    /// How long a chat's slow mode still holds this account back (`SLOWMODE_WAIT_X`); `None` for any other error,
+    /// a FLOOD_WAIT included. The same wait is in [`flood_wait`](Self::flood_wait), which covers every error that
+    /// asks to wait, so check this one first to treat slow mode differently: it's the setting of one chat, and
+    /// calls to other chats aren't held back by it.
+    pub fn slow_mode_wait(&self) -> Option<Duration> {
+        self.flood_wait.filter(|_| self.error.is("SLOWMODE_WAIT"))
+    }
 }
 
 // AutoSleep sleeps off this many times its `tries` for one file part: 20 tries a part with the default 5.
 const PART_TRIES_PER_TRY: usize = 4;
+// What AutoSleep waits before each time it sends a message again after an INTERDC error.
+const INTERDC_PAUSES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+// The requests it does that for: message sends with a `random_id`, which Telegram doesn't run twice.
+const MESSAGE_SENDS: [&str; 6] = [
+    "messages.sendMessage",
+    "messages.sendMedia",
+    "messages.sendMultiMedia",
+    "messages.forwardMessages",
+    "messages.sendInlineBotResult",
+    "ephemeral.sendMessage",
+];
 
 /// Sleeps off FLOOD_WAITs of up to `threshold`, at most `tries` of them per request (four times that for a file part,
-/// one of thousands in a transfer that fails with it), and hands everything else to the caller. Only FLOOD_WAITs use
-/// up the tries: a part's own retries after server errors and timeouts don't. This is what a client does unless it's
-/// given another policy.
+/// one of thousands in a transfer that fails with it). Only FLOOD_WAITs use up the tries: a part's own retries after
+/// server errors and timeouts don't. A SLOWMODE_WAIT is slept off like a FLOOD_WAIT.
+///
+/// A message send that fails with a 500 `INTERDC_*` error, trouble between Telegram's own data centers, goes again up
+/// to three times, after pauses of 1, 2 and 4 s, whatever `threshold` and `tries` are. That holds for
+/// `messages.sendMessage`, `sendMedia`, `sendMultiMedia`, `forwardMessages` and `sendInlineBotResult` and for
+/// `ephemeral.sendMessage`, through a business connection too, but not for one put in a wrapper by hand and passed to
+/// `Client::invoke`. Their `random_id` keeps Telegram from sending the message twice; if an earlier try did go
+/// through, the next can fail with `RANDOM_ID_DUPLICATE`. A client in Bot API mode never sends a message again for
+/// this error, as the Bot API has no `random_id` and would post it twice.
+///
+/// Everything else goes to the caller. This is what a client does unless it's given another policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSleep {
     /// The longest wait slept off; longer ones go to the caller. `Duration::ZERO` hands every one over.
@@ -99,6 +139,15 @@ impl AutoSleep {
 
 impl RetryPolicy for AutoSleep {
     fn should_retry(&self, ctx: &RetryContext<'_>) -> ControlFlow<(), Duration> {
+        let interdc = ctx.error.rpc().is_some_and(|e| e.code == 500 && e.name.starts_with("INTERDC_"));
+        if interdc && !ctx.bot_api && MESSAGE_SENDS.contains(&ctx.request) {
+            // This policy retries nothing but these and FLOOD_WAITs, so the failures that weren't floods were these.
+            let before = ctx.fail_count.saturating_sub(ctx.flood_count).saturating_sub(1);
+            return match INTERDC_PAUSES.get(before as usize) {
+                Some(&pause) => ControlFlow::Continue(pause),
+                None => ControlFlow::Break(()),
+            };
+        }
         let tries = if ctx.file_part { self.tries.saturating_mul(PART_TRIES_PER_TRY) } else { self.tries };
         match ctx.flood_wait {
             Some(wait) if wait <= self.threshold && ctx.flood_count as usize <= tries => ControlFlow::Continue(wait),
@@ -189,6 +238,7 @@ mod tests {
             slept_so_far,
             flood_wait,
             file_part,
+            bot_api: false,
         };
         policy.should_retry(&ctx)
     }
@@ -205,6 +255,67 @@ mod tests {
         assert_eq!(ask(&AutoSleep { tries: 0, ..policy }, Some(1), 1), ControlFlow::Break(()));
         assert_eq!(ask(&AutoSleep { threshold: Duration::ZERO, ..policy }, Some(1), 1), ControlFlow::Break(()));
         assert_eq!(AutoSleep::default(), AutoSleep { threshold: Duration::from_secs(60), tries: 5 });
+    }
+
+    fn context(error: &Error, fail_count: u32, flood_count: u32) -> RetryContext<'_> {
+        RetryContext {
+            request: "x.y",
+            error,
+            fail_count,
+            flood_count,
+            slept_so_far: Duration::ZERO,
+            flood_wait: error.flood_wait(),
+            file_part: false,
+            bot_api: false,
+        }
+    }
+
+    #[test]
+    fn auto_sleep_sends_a_message_again_three_times_after_an_interdc_error() {
+        let policy = AutoSleep::new().tries(0).threshold(Duration::ZERO);
+        let sleep = |secs| ControlFlow::Continue(Duration::from_secs(secs));
+        let ask = |request, error: &Error, fail_count, flood_count| {
+            policy.should_retry(&RetryContext { request, ..context(error, fail_count, flood_count) })
+        };
+        let error = Error::Rpc(RpcError::parse(500, "INTERDC_1_CALL_RICH_ERROR"));
+        for request in MESSAGE_SENDS {
+            let asked = [1, 2, 3, 4].map(|n| ask(request, &error, n, 0));
+            assert_eq!(asked, [sleep(1), sleep(2), sleep(4), ControlFlow::Break(())], "{request}");
+        }
+        // Floods slept off before it don't use up its tries.
+        assert_eq!(ask("messages.sendMessage", &error, 6, 5), sleep(1));
+        let others = [
+            "messages.createForumTopic",
+            "channels.createChannel",
+            "payments.sendStarsForm",
+            "stories.sendStory",
+            "upload.getCdnFile",
+        ];
+        for request in others {
+            assert_eq!(ask(request, &error, 1, 0), ControlFlow::Break(()), "{request}");
+        }
+        for (code, name) in [(500, "INTERNAL"), (400, "INTERDC_1_CALL_ERROR")] {
+            let error = Error::Rpc(RpcError::parse(code, name));
+            assert_eq!(ask("messages.sendMessage", &error, 1, 0), ControlFlow::Break(()), "{code} {name}");
+        }
+    }
+
+    #[test]
+    fn slow_mode_is_told_apart_from_other_waits() {
+        let waits = |code, message| {
+            let error = Error::Rpc(RpcError::parse(code, message));
+            let ctx = context(&error, 1, 1);
+            (ctx.slow_mode_wait(), ctx.flood_wait)
+        };
+        let ten = Some(Duration::from_secs(10));
+        assert_eq!(waits(420, "SLOWMODE_WAIT_10"), (ten, ten));
+        assert_eq!(waits(420, "FLOOD_WAIT_10"), (None, ten));
+        assert_eq!(waits(420, "FLOOD_PREMIUM_WAIT_10"), (None, ten));
+        assert_eq!(waits(400, "PEER_ID_INVALID"), (None, None));
+        // The default policy still sleeps slow mode off.
+        let error = Error::Rpc(RpcError::parse(420, "SLOWMODE_WAIT_10"));
+        let asked = AutoSleep::new().should_retry(&context(&error, 1, 1));
+        assert_eq!(asked, ControlFlow::Continue(Duration::from_secs(10)));
     }
 
     #[test]

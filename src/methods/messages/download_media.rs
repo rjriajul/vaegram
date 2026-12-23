@@ -96,7 +96,9 @@ impl Client {
     /// Awaiting the request returns the whole file as bytes. A file id that doesn't parse fails the request before
     /// anything is sent. An expired file reference fails the download.
     /// [`Message::download`](crate::types::Message::download) and `Story::download` re-read their source once and
-    /// retry.
+    /// retry. When no connection for the file can be opened, it dials again twice before the download fails: at once
+    /// after a timeout, and after 1 and 2 seconds when the connection was refused.
+    /// [`NoRetries`](crate::session::NoRetries) turns that off.
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {

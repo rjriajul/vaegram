@@ -426,7 +426,7 @@ impl ClientBuilder {
     }
 
     /// Looks up the set name of every sticker in new messages before handlers see them, filling
-    /// `Sticker::set_name`: one request per set, then the name cache. Off by default.
+    /// `Sticker::set_name` and `Sticker::set_title`: one request per set, then the name cache. Off by default.
     pub fn fetch_stickers(mut self, enabled: bool) -> Self {
         self.fetch.stickers = enabled;
         self
@@ -520,7 +520,9 @@ impl ClientBuilder {
     }
 
     /// Decides what happens to a failed request, in place of the default [`AutoSleep`] that `flood_sleep_threshold`
-    /// and `max_flood_sleeps` set up; [`NoRetries`](crate::session::NoRetries) hands every failure to the caller.
+    /// and `max_flood_sleeps` set up; [`NoRetries`](crate::session::NoRetries) hands every failure to the caller. The
+    /// default also sends a message again up to three times after a 500 `INTERDC_*` error, except in Bot API mode; a
+    /// policy set here does that only if it asks for it.
     pub fn retry_policy(mut self, policy: impl RetryPolicy) -> Self {
         self.retry_policy = Some(Retry::new(policy));
         self

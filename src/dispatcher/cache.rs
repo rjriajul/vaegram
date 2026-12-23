@@ -96,13 +96,20 @@ const BUSINESS_CONNECTIONS: usize = 1024;
 /// How many sticker sets sends by set and sticker id keep. A miss costs one `messages.getStickerSet`.
 const STICKER_SETS: usize = 64;
 
+/// What a sticker set is called: its short name and its display title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SetName {
+    pub(crate) name: String,
+    pub(crate) title: String,
+}
+
 /// The message, poll, forum topic and sticker set name caches, each off (`None`) unless its size is set, and the
 /// business connections and the sticker sets sent from, which are always kept. Polls share the message cache's size.
 pub(crate) struct Caches {
     messages: Option<Mutex<Lru<MessageKey, Cached>>>,
     polls: Option<Mutex<Lru<i64, CachedPoll>>>,
     topics: Option<Mutex<Lru<(i64, i32), ForumTopic>>>,
-    set_names: Option<Mutex<Lru<i64, String>>>,
+    set_names: Option<Mutex<Lru<i64, SetName>>>,
     business: Mutex<Lru<String, BusinessHome>>,
     sticker_sets: Mutex<Lru<StickerSetRef, Arc<StickerSet>>>,
 }
@@ -130,14 +137,14 @@ impl Caches {
         self
     }
 
-    /// The short name of the sticker set with this id, if looked up before.
-    pub(crate) fn set_name(&self, set_id: i64) -> Option<String> {
+    /// The short name and title of the sticker set with this id, if looked up before.
+    pub(crate) fn set_name(&self, set_id: i64) -> Option<SetName> {
         self.set_names.as_ref()?.lock().unwrap().get(&set_id).cloned()
     }
 
-    pub(crate) fn store_set_name(&self, set_id: i64, name: &str) {
+    pub(crate) fn store_set_name(&self, set_id: i64, name: &SetName) {
         if let Some(names) = &self.set_names {
-            names.lock().unwrap().insert(set_id, name.to_owned());
+            names.lock().unwrap().insert(set_id, name.clone());
         }
     }
 

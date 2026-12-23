@@ -1,6 +1,5 @@
 use super::send_options::{SendOptions, send_builder};
 use crate::Client;
-use crate::crypto::random;
 use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
 use crate::session::transfer::try_join_all;
@@ -56,7 +55,8 @@ impl SendMediaGroup<'_> {
         let (chat_id, peer) = client.resolve(&self.chat_id).await?;
         let invert_media = self.media.iter().any(|m| m.show_caption_above_media);
         let business = options.business_connection_id.as_deref();
-        let items = self.media.into_iter().map(|item| single_media(client, &peer, item, business));
+        let items = self.media.into_iter().enumerate();
+        let items = items.map(|(i, item)| single_media(client, &peer, item, options.random_id(i), business));
         let multi_media = try_join_all(items).await?;
         let request = functions::messages::SendMultiMedia {
             silent: options.disable_notification,
@@ -90,12 +90,12 @@ async fn single_media(
     client: &Client,
     peer: &base::InputPeer,
     item: InputMedia<'_>,
+    random_id: i64,
     business: Option<&str>,
 ) -> Result<base::InputSingleMedia> {
     let media = client.upload_media(peer, client.input_media(peer, &item, None, business).await?, business).await?;
     let (message, entities) = client.write_text(item.caption, item.parse_mode).await?;
     let entities = (!entities.is_empty()).then_some(entities);
-    let random_id = i64::from_le_bytes(random());
     let single = types::InputSingleMedia { media, random_id, message, entities };
     Ok(base::InputSingleMedia::InputSingleMedia(Box::new(single)))
 }
@@ -121,7 +121,8 @@ impl crate::methods::OnBehalf for SendMediaGroup<'_> {
 mod tests {
     use crate::Client;
     use crate::client::sent;
-    use crate::raw::{Identifiable, functions};
+    use crate::raw::{Identifiable, Serializable, base, functions, types};
+    use crate::types::messages_and_media::Source;
     use crate::types::{FileSource, InputMedia};
 
     const PHOTO: &str = "AgACAgIAAxkBAAIENGfeY4AfRquwTL2LpDrzqvFMVNt_AAIG9DEbXX3wSq3oI7t_PqQGAQADAgADbQADNgQ";
@@ -136,6 +137,25 @@ mod tests {
             sent(&mut rx, album).await,
             functions::InvokeWithBusinessConnection::<functions::messages::SendMultiMedia>::CONSTRUCTOR_ID
         );
+    }
+
+    #[tokio::test]
+    async fn album_items_take_ids_counted_from_the_chosen_one() {
+        let (client, mut rx) = Client::recording_raw();
+        let photo = || InputMedia::photo(FileSource::file_id(PHOTO).unwrap());
+        let item = |random_id| {
+            let Source::Stored(media) = FileSource::file_id(PHOTO).unwrap().0 else { panic!("not a stored file") };
+            let single = types::InputSingleMedia::new(media, random_id, String::new());
+            base::InputSingleMedia::InputSingleMedia(Box::new(single))
+        };
+        let peer = base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: 5 });
+        // 42, then 42 + 0x9E3779B97F4A7C15.
+        let items = vec![item(42), item(0x9E37_79B9_7F4A_7C3F_u64 as i64)];
+        let expected = functions::messages::SendMultiMedia::new(peer, items).to_bytes();
+        for _ in 0..2 {
+            let _ = client.send_media_group(-5, [photo(), photo()]).random_id(42).await;
+            assert_eq!(rx.try_recv().expect("no request sent"), expected);
+        }
     }
 
     #[tokio::test]

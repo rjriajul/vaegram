@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 use crate::Client;
 use crate::client::Fetch;
+use crate::dispatcher::cache::SetName;
 use crate::methods::advanced::without_retries;
 use crate::raw::{base, functions, types};
 use crate::types::{ForumTopic, Media, Message, Story};
@@ -165,7 +166,7 @@ impl Client {
 
     // One messages.getStickerSet per set the name cache doesn't know, SET_LOOKUPS at a time; a set that fails stays
     // unnamed.
-    async fn fetch_set_names(&self, wanted: BTreeMap<i64, i64>) -> HashMap<i64, String> {
+    async fn fetch_set_names(&self, wanted: BTreeMap<i64, i64>) -> HashMap<i64, SetName> {
         let mut lanes: [Vec<(i64, i64)>; SET_LOOKUPS] = Default::default();
         for (i, set) in wanted.into_iter().enumerate() {
             lanes[i % SET_LOOKUPS].push(set);
@@ -175,7 +176,7 @@ impl Client {
         a.into_iter().chain(b).chain(c).chain(d).collect()
     }
 
-    async fn set_names(&self, sets: Vec<(i64, i64)>) -> Vec<(i64, String)> {
+    async fn set_names(&self, sets: Vec<(i64, i64)>) -> Vec<(i64, SetName)> {
         let mut names = Vec::new();
         for (id, access_hash) in sets {
             if let Some(name) = self.0.caches.set_name(id) {
@@ -186,9 +187,10 @@ impl Client {
                 base::InputStickerSet::InputStickerSetID(Box::new(types::InputStickerSetID { id, access_hash }));
             let request = functions::messages::GetStickerSet { stickerset, hash: 0 };
             let Ok(base::messages::StickerSet::StickerSet(set)) = self.invoke(&request).await else { continue };
-            let base::StickerSet::StickerSet(set) = &set.set;
-            self.0.caches.store_set_name(id, &set.short_name);
-            names.push((id, set.short_name.clone()));
+            let base::StickerSet::StickerSet(set) = set.set;
+            let name = SetName { name: set.short_name, title: set.title };
+            self.0.caches.store_set_name(id, &name);
+            names.push((id, name));
         }
         names
     }
@@ -255,7 +257,7 @@ fn push(wanted: &mut BTreeMap<i64, Vec<i32>>, chat: i64, id: i32) {
 struct Extras {
     topics: Found<ForumTopic>,
     stories: Found<Story>,
-    names: HashMap<i64, String>,
+    names: HashMap<i64, SetName>,
 }
 
 impl Extras {
@@ -279,8 +281,9 @@ impl Extras {
                 }
             }
             Some(Media::Sticker(sticker)) => {
-                if let Some(name) = sticker.set.and_then(|(id, _)| self.names.get(&id)) {
-                    sticker.set_name = Some(name.clone());
+                if let Some(set) = sticker.set.and_then(|(id, _)| self.names.get(&id)) {
+                    sticker.set_name = Some(set.name.clone());
+                    sticker.set_title = Some(set.title.clone());
                 }
             }
             _ => {}
@@ -406,6 +409,13 @@ mod tests {
     fn set_name(m: &Message) -> Option<&str> {
         match &m.media {
             Some(Media::Sticker(s)) => s.set_name.as_deref(),
+            _ => panic!("not a sticker"),
+        }
+    }
+
+    fn set_title(m: &Message) -> Option<&str> {
+        match &m.media {
+            Some(Media::Sticker(s)) => s.set_title.as_deref(),
             _ => panic!("not a sticker"),
         }
     }
@@ -569,10 +579,11 @@ mod tests {
         assert_eq!(sent.try_recv().unwrap(), request.to_bytes());
         assert!(sent.try_recv().is_err(), "one request per set");
         assert_eq!(batch.iter().map(set_name).collect::<Vec<_>>(), [Some("cats"), Some("cats")]);
+        assert_eq!(batch.iter().map(set_title).collect::<Vec<_>>(), [Some("Cats"), Some("Cats")]);
 
         let later = sticker_message(&client, 3, 10).prepare().await;
         assert!(sent.try_recv().is_err(), "the name cache answers");
-        assert_eq!(set_name(&later), Some("cats"));
+        assert_eq!((set_name(&later), set_title(&later)), (Some("cats"), Some("Cats")));
     }
 
     #[tokio::test]
@@ -670,6 +681,20 @@ mod tests {
         let [Some(m)] = got.as_slice() else { panic!("{got:?}") };
         assert_eq!(m.reply_to_message().await.unwrap().map(|r| r.id), Some(4));
         assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_request_can_turn_the_lookups_off() {
+        let (client, mut sent) = client(REPLIES, false, vec![found(history_page()), found(vec![replying(9, 4)])]);
+        let read = client.get_chat_history(-5).limit(3).fetch_extras(false).await.unwrap();
+        assert_eq!(read.iter().map(|m| m.id).collect::<Vec<_>>(), [12, 11, 10]);
+        sent.try_recv().unwrap();
+        assert!(sent.try_recv().is_err(), "the history looked its replies up");
+
+        let got = client.get_messages_without_extras(-5, &[9]).await.unwrap();
+        assert_eq!(sent.try_recv().unwrap(), get_messages(&[9]));
+        assert!(sent.try_recv().is_err(), "get_messages looked the reply up");
+        assert_eq!(got[0].as_ref().and_then(|m| m.reply_to_message_id), Some(4));
     }
 
     #[tokio::test]

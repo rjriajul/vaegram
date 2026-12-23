@@ -46,9 +46,10 @@
 //!
 //! # Updates
 //!
-//! [`CallRecorder::feed`] hands an update built from [`TestMessage`], [`TestCallbackQuery`] or [`TestUpdate`] to the
-//! client's handlers and waits for them; see [`CallRecorder`] for `dispatch` and `settle`, which a handler waiting in
-//! `ask` or `listen` needs, and for `push_stream`, which feeds `run` instead. A test client's
+//! [`CallRecorder::feed`] hands an update built from [`TestMessage`], [`TestCallbackQuery`],
+//! [`TestPreCheckoutQuery`] or [`TestUpdate`] to the client's handlers and waits for them; see [`CallRecorder`] for
+//! `dispatch` and `settle`, which a handler waiting in `ask` or `listen` needs, and for `push_stream`, which feeds
+//! `run` instead. A test client's
 //! [`run`](Client::run) takes what `push_stream` pushes and waits for more, as a real client waits on its
 //! connection, until [`Client::stop`] or [`CallRecorder::close_stream`]: start it on a task of its own.
 //!
@@ -80,7 +81,7 @@ use tokio::sync::mpsc;
 
 pub use calls::{CallKind, RecordedCall};
 pub use script::Reply;
-pub use updates::{TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser};
+pub use updates::{TestCallbackQuery, TestChat, TestMessage, TestPreCheckoutQuery, TestUpdate, TestUser};
 
 use crate::Client;
 use crate::client::{Inner, Me, permits};
@@ -466,7 +467,7 @@ pub(crate) struct State {
     channel_pts: Mutex<HashMap<i64, i32>>,
     // The last photo or document id handed out.
     file_id: AtomicI64,
-    // The last callback query id handed out.
+    // The last callback or pre-checkout query id handed out.
     query_id: AtomicI64,
     // The client, once built; weak, since its requests hold this state.
     client: OnceLock<Weak<Inner>>,
@@ -517,7 +518,7 @@ impl State {
         self.file_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
-    /// A new callback query id.
+    /// A new callback or pre-checkout query id.
     pub(crate) fn next_query_id(&self) -> i64 {
         self.query_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }

@@ -16,7 +16,7 @@ impl CallbackQuery {
 
     /// Replaces the media of the message the button is on.
     ///
-    /// An inline message takes only a file already on Telegram, not a new upload.
+    /// Over the Bot API an inline message takes only a file already on Telegram, not a new upload.
     pub fn edit_message_media<'a>(&'a self, media: InputMedia<'a>) -> EditCallbackMessageMedia<'a> {
         let client = self.client();
         match &self.origin {

@@ -1,4 +1,5 @@
-//! Edits of media that holds no file (live locations, checklists, closing a poll) and of widget data.
+//! Edits of rich messages, of media that holds no file (live locations, checklists, closing a poll) and of widget
+//! data.
 
 use serde_json::{Map, Value};
 
@@ -13,7 +14,7 @@ use crate::bot_api::raw::types as bot;
 use crate::errors::{Error, Result};
 use crate::raw::{Serializable, base, functions as f, types};
 use crate::session::internals::now;
-use crate::types::InlineMessageId;
+use crate::types::{InlineMessageId, RichMessage};
 use crate::utils::get_peer;
 
 impl Transport {
@@ -82,6 +83,42 @@ impl Transport {
             Err(e) => return Err(e),
         }
         Ok(true.to_bytes())
+    }
+
+    /// `messages.editMessage` with the rich message `rich`, taken out of `r`, through the business connection
+    /// `business` if set: `editMessageText` with a `rich_message`. The edited message carries the text of the rich
+    /// message, as the one `send_rich_message` returns does.
+    pub(crate) async fn edit_rich(
+        &self,
+        r: f::messages::EditMessage,
+        rich: base::InputRichMessage,
+        business: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let me = self.me();
+        let mut body = Map::new();
+        if let Some(connection) = business {
+            body.insert("business_connection_id".into(), connection.into());
+        }
+        body.insert("chat_id".into(), self.chat_id(&r.peer)?.into());
+        body.insert("message_id".into(), r.id.into());
+        if let Some(markup) = &r.reply_markup {
+            body.insert("reply_markup".into(), convert::markup_json(markup, me)?);
+        }
+        let page = match &r.media {
+            Some(base::InputMedia::InputMediaWebPage(page)) => Some(&**page),
+            _ => None,
+        };
+        if let Some(preview) = link_preview_json(page, r.no_webpage, r.invert_media) {
+            body.insert("link_preview_options".into(), preview);
+        }
+        body.insert("rich_message".into(), rich_message(&rich)?);
+        let edited = self.call("editMessageText", Value::Object(body)).await?;
+        let mut peers = Peers::new(me);
+        let mut raw = self.sent_message(edited, &mut peers)?;
+        if raw.message.is_empty() {
+            raw.message = RichMessage::sent(rich).0;
+        }
+        Ok(updates_of(vec![convert::message_update(raw, true)], peers).to_bytes())
     }
 
     /// `messages.editMessage` with a live location, a checklist or a closed poll, through the business connection

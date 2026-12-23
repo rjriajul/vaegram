@@ -121,7 +121,8 @@ pub struct Options {
     /// How long a request waits for its answer before it fails with `Error::Timeout`; 30 seconds by default.
     pub request_timeout: Duration,
     /// Asked after every failed request whether to send it again, and after how long. The default sleeps off
-    /// FLOOD_WAITs of up to a minute, five times per request.
+    /// FLOOD_WAITs of up to a minute, five times per request, and, except in Bot API mode, sends a message again up to
+    /// three times after a 500 `INTERDC_*` error.
     pub retry: Retry,
     /// Every request is sent inside `invokeWithoutUpdates`, so the connection never gets updates. Set by
     /// `ClientBuilder::no_updates`.

@@ -1,5 +1,4 @@
 use crate::Client;
-use crate::crypto::random;
 use crate::errors::{Error, Result};
 use crate::methods::messages::{SendOptions, send_builder};
 use crate::raw::functions;
@@ -93,8 +92,7 @@ impl SendInlineBotResult<'_> {
             hide_via: self.hide_via,
             peer,
             reply_to,
-            // Telegram drops a second message with the same random_id, so retries can't double-send.
-            random_id: i64::from_le_bytes(random()),
+            random_id: options.random_id(0),
             query_id: self.query_id,
             id: self.result_id,
             schedule_date: options.schedule_date,
@@ -113,7 +111,7 @@ send_builder!(SendInlineBotResult, Message);
 mod tests {
     use crate::Client;
     use crate::errors::Error;
-    use crate::raw::{Identifiable, base, functions, types};
+    use crate::raw::{Identifiable, Serializable, base, functions, types};
     use crate::types::SuggestedPostParameters;
 
     fn client() -> (Client, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
@@ -136,6 +134,15 @@ mod tests {
         // flags: reply_to (0), silent (5), schedule_date (10), allow_paid_stars (21).
         let flags = u32::from_le_bytes(body[4..8].try_into().unwrap());
         assert_eq!(flags, 1 | 1 << 5 | 1 << 10 | 1 << 21);
+    }
+
+    #[tokio::test]
+    async fn the_chosen_random_id_goes_on_the_wire() {
+        let (client, mut rx) = client();
+        let _ = client.send_inline_bot_result(7, 1, "r").random_id(42).await;
+        let peer = base::InputPeer::InputPeerUser(Box::new(types::InputPeerUser { user_id: 7, access_hash: 1 }));
+        let expected = functions::messages::SendInlineBotResult::new(peer, 42, 1, "r".into());
+        assert_eq!(rx.try_recv().expect("no request sent"), expected.to_bytes());
     }
 
     #[tokio::test]

@@ -163,6 +163,7 @@ impl Transport {
         struct Partner {
             #[serde(rename = "type")]
             kind: String,
+            transaction_type: Option<String>,
             user: Option<bot::User>,
             chat: Option<bot::Chat>,
             sponsor_user: Option<bot::User>,
@@ -308,7 +309,13 @@ impl Transport {
                     }
                 }
             }
+            // The Bot API has no refund flag. An outgoing transaction of a type that is a user's payment to the bot
+            // is that payment refunded, and has its id (https://core.telegram.org/bots/api#startransaction); the
+            // other types that go out to a user are gifts from the bot.
+            let payment = partner.as_ref().and_then(|partner| partner.transaction_type.as_deref());
+            let refund = !incoming && matches!(payment, Some("invoice_payment" | "paid_media_payment"));
             let mut transaction = types::StarsTransaction::new(t.id, amount, int(t.date), peer);
+            transaction.refund = refund;
             transaction.pending = pending;
             transaction.failed = failed;
             transaction.transaction_date = transaction_date;
@@ -505,9 +512,12 @@ fn secure_value_type(kind: &base::SecureValueType) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::{invoice_json, passport_error_json};
+    use crate::bot_api::test_api::{TestApi, ok};
     use crate::errors::Error;
-    use crate::raw::{base, types};
+    use crate::raw::{Deserializable, Serializable, base, functions as f, types};
 
     fn invoice(payload: Vec<u8>) -> base::InputMedia {
         let invoice = base::Invoice::Invoice(Box::new(types::Invoice::new("XTR".into(), Vec::new())));
@@ -523,6 +533,43 @@ mod tests {
         assert_eq!(out["payload"], "order-1");
         let error = invoice_json(&invoice(vec![0xff, 0x00]), &mut serde_json::Map::new(), false).unwrap_err();
         assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn stars_paid_back_to_a_user_are_a_refund() {
+        let transaction = |id: &str, side: &str, kind: &str| -> Value {
+            let user = json!({ "id": 7, "is_bot": false, "first_name": "Ann" });
+            let mut transaction = json!({ "id": id, "amount": 10, "date": 1 });
+            transaction[side] = json!({ "type": "user", "transaction_type": kind, "user": user });
+            transaction
+        };
+        let page = json!({ "transactions": [
+            transaction("a", "source", "invoice_payment"),
+            transaction("a", "receiver", "invoice_payment"),
+            // Its payment is on another page.
+            transaction("b", "receiver", "paid_media_payment"),
+            transaction("c", "receiver", "gift_purchase"),
+            transaction("d", "receiver", "premium_purchase"),
+        ] });
+        let mut api = TestApi::start(vec![ok(page)]).await;
+        let request = f::payments::GetStarsTransactions {
+            inbound: false,
+            outbound: false,
+            ascending: false,
+            ton: false,
+            subscription_id: None,
+            peer: base::InputPeer::InputPeerSelf,
+            offset: String::new(),
+            limit: 10,
+        };
+        let status = api.transport().answer("payments.getStarsTransactions", &request.to_bytes()).await.unwrap();
+        assert_eq!(api.call().await, ("getStarTransactions".to_owned(), json!({ "offset": 0, "limit": 10 })));
+        let base::payments::StarsStatus::StarsStatus(status) =
+            base::payments::StarsStatus::from_bytes(&status).unwrap();
+        let history = status.history.unwrap();
+        let refunds: Vec<_> =
+            history.iter().map(|base::StarsTransaction::StarsTransaction(t)| (t.id.as_str(), t.refund)).collect();
+        assert_eq!(refunds, [("a", false), ("a", true), ("b", true), ("c", false), ("d", false)]);
     }
 
     #[test]

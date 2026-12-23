@@ -19,6 +19,8 @@ mod media;
 mod polling;
 pub mod raw;
 mod request;
+#[cfg(test)]
+pub(crate) mod test_api;
 pub(crate) mod webhook;
 
 pub(crate) use bridge::Transport;

@@ -754,8 +754,16 @@ impl Session {
             slept_so_far: tally.slept,
             flood_wait,
             file_part,
+            bot_api: self.is_bot_api(),
         };
         self.options.retry.0.should_retry(&ctx)
+    }
+
+    /// Whether requests go over the Bot API, which drops their `random_id`, so a message sent again is posted twice.
+    /// Only `Session::detached` makes a session with DC 0: a connected one has its data center's id, and those of
+    /// tests have 2. One that ends up with 0 anyway only misses a resend.
+    fn is_bot_api(&self) -> bool {
+        self.dc_id == 0
     }
 
     /// Whether the retry policy lets file parts retry timeouts and server errors on their own.

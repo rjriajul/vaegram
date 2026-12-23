@@ -62,11 +62,13 @@ impl<'a> SendEphemeralMessage<'a> {
         Self::build(client, Some(chat_id), receiver_user_id, text)
     }
 
-    /// An answer to the callback query `query_id` that names no chat: `peer` is optional in `ephemeral.sendMessage`
-    /// (Bot API 10.4: `chat_id` is optional with `callback_query_id`). `receiver_id` is not, so the receiver is still
-    /// named. Used for a press on an inline message, which has no chat. Without a chat, awaiting refuses
-    /// [`reply_to`](Self::reply_to), [`message_thread_id`](Self::message_thread_id) and [`media`](Self::media) with
-    /// `Error::InvalidArgument`, as each needs the chat.
+    /// An answer to the callback query `query_id` that names no chat, for a press on an inline or guest message:
+    /// `peer` is optional in `ephemeral.sendMessage` (Bot API 10.4: `chat_id` is optional with `callback_query_id`).
+    /// It names the receiver, except with
+    /// [`replace_callback_query_message`](Self::replace_callback_query_message), where Telegram takes them from the
+    /// press. Without a chat, awaiting refuses [`reply_to`](Self::reply_to),
+    /// [`message_thread_id`](Self::message_thread_id) and [`media`](Self::media) with `Error::InvalidArgument`, as
+    /// each needs the chat.
     pub(crate) fn without_chat(
         client: &'a Client,
         receiver_user_id: PeerRef,
@@ -98,7 +100,8 @@ impl<'a> SendEphemeralMessage<'a> {
         }
     }
 
-    /// Answers the callback query with this id by sending the message.
+    /// Ties the message to the callback query with this id, which still needs its own
+    /// [`answer_callback_query`](Client::answer_callback_query).
     /// Without it the message is not tied to a callback query.
     pub fn callback_query_id(mut self, query_id: i64) -> Self {
         self.callback_query_id = Some(query_id);
@@ -110,7 +113,9 @@ impl<'a> SendEphemeralMessage<'a> {
     /// `ephemeral.sendMessage`. The receiver's copy names the pressed message in
     /// [`anchor_message_id`](EphemeralMessage::anchor_message_id); the copy returned to the sender does not name it.
     ///
-    /// Works with plain text, a rich message and media, answering a press on a regular message. With
+    /// Works with plain text, a rich message and media, answering a press on a regular message, and with plain text
+    /// for a press on an inline or guest message, whose answer names neither chat nor receiver and so takes no media.
+    /// With
     /// [`reply_to`](Self::reply_to) (any regular message, the pressed one included) or
     /// [`message_thread_id`](Self::message_thread_id), awaiting fails with `Error::InvalidArgument` before any request
     /// is sent: Telegram refused this setter next to a reply to a regular message with `REPLY_TO_INVALID`, and a topic
@@ -285,7 +290,12 @@ impl<'a> SendEphemeralMessage<'a> {
             Some(chat_id) => Some(client.resolve(chat_id).await?),
             None => None,
         };
-        let receiver_id = client.resolve_user(&receiver).await?;
+        // The form Telegram was seen to take in place of an inline or guest message names no receiver either.
+        let receiver_id = if chat.is_none() && self.replace {
+            base::InputUser::InputUserEmpty
+        } else {
+            client.resolve_user(&receiver).await?
+        };
         let chat_id = chat.as_ref().map(|&(chat_id, _)| chat_id);
         let request = self.request(chat, receiver_id, message.unwrap_or_default(), entities, rich_message).await?;
         // An answer that names no chat counts against no chat's limits.

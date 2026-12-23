@@ -13,7 +13,7 @@ use crate::enums::ParseMode;
 use crate::errors::{Error, Result};
 use crate::observe::carry_tag;
 use crate::raw::base;
-use crate::types::{InputRichMessage, Message, MessageText, PeerRef};
+use crate::types::{InputRichMessage, Message, MessageText, PeerRef, ReplyMarkup};
 
 // Drafts disappear after 30 seconds, so a stalled stream re-sends its preview before that.
 const KEEPALIVE: Duration = Duration::from_secs(20);
@@ -25,7 +25,43 @@ pub struct StreamMessage<'a> {
     client: &'a Client,
     chat_id: PeerRef,
     options: DraftOptions,
+    stream: StreamOptions,
 }
+
+/// What a stream takes besides the options of its drafts.
+#[derive(Default)]
+pub(super) struct StreamOptions {
+    /// Goes on the last message `finish` sends.
+    pub(super) reply_markup: Option<ReplyMarkup>,
+    /// The least time from the start of one draft to the start of the next.
+    pub(super) min_interval: Duration,
+}
+
+macro_rules! stream_setters {
+    ($builder:ident) => {
+        impl $builder<'_> {
+            /// Attaches a reply markup to the message `finish` sends. When the text takes several messages, the last
+            /// one gets it. Drafts can't carry one.
+            ///
+            /// A keyboard Telegram would refuse ends the stream before anything is sent, and `finish` returns the
+            /// error.
+            pub fn reply_markup(mut self, markup: impl Into<$crate::types::ReplyMarkup>) -> Self {
+                self.stream.reply_markup = Some(markup.into());
+                self
+            }
+
+            /// Waits at least this long between two drafts; text pushed meanwhile goes out together in the next one.
+            /// Off unless called. `finish` never waits for it.
+            ///
+            /// Longer than 20 seconds counts as 20: Telegram clears a draft that isn't sent again within 30.
+            pub fn min_interval(mut self, interval: ::std::time::Duration) -> Self {
+                self.stream.min_interval = interval;
+                self
+            }
+        }
+    };
+}
+pub(super) use stream_setters;
 
 /// A running stream of drafts. Dropping it aborts the stream, and [`finish`](MessageStream::finish) ends it.
 #[must_use = "dropping the stream aborts it"]
@@ -78,7 +114,12 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub fn stream_message(&self, chat_id: impl Into<PeerRef>) -> StreamMessage<'_> {
-        StreamMessage { client: self, chat_id: chat_id.into(), options: DraftOptions::default() }
+        StreamMessage {
+            client: self,
+            chat_id: chat_id.into(),
+            options: DraftOptions::default(),
+            stream: StreamOptions::default(),
+        }
     }
 }
 
@@ -86,21 +127,28 @@ impl StreamMessage<'_> {
     /// Starts the background task that sends drafts, and returns the stream to push text into.
     /// Nothing is sent until it is called.
     pub fn start(self) -> MessageStream {
-        MessageStream::spawn(self.client, self.chat_id, self.options, Kind::Text)
+        MessageStream::spawn(self.client, self.chat_id, self.options, self.stream, Kind::Text)
     }
 }
 
 draft_setters!(StreamMessage);
+stream_setters!(StreamMessage);
 
 impl MessageStream {
     /// Starts the task that paces the drafts of a `kind` stream.
-    pub(super) fn spawn(client: &Client, chat_id: PeerRef, options: DraftOptions, kind: Kind) -> MessageStream {
+    pub(super) fn spawn(
+        client: &Client,
+        chat_id: PeerRef,
+        options: DraftOptions,
+        stream: StreamOptions,
+        kind: Kind,
+    ) -> MessageStream {
         let plain =
             kind == Kind::Text && options.parse_mode.unwrap_or_else(|| client.parse_mode()) == ParseMode::Disabled;
         let state = State { draft_id: new_draft_id(), plain, kind, ..State::default() };
         let shared = Arc::new(StreamShared { state: Mutex::new(state), ..StreamShared::default() });
         // The drafts and messages are the caller's, so they carry its tag.
-        let task = tokio::spawn(carry_tag(run(client.clone(), chat_id, options, shared.clone())));
+        let task = tokio::spawn(carry_tag(run(client.clone(), chat_id, options, stream, shared.clone())));
         MessageStream { shared, task: Some(task) }
     }
 
@@ -171,6 +219,10 @@ impl State {
     // message on its own is cut, between chars; with a parse mode it would fail at `finish`.
     // A rich message is one document, so it never breaks.
     fn push(&mut self, chunk: &str) {
+        // An empty chunk would open an empty part after an overlong one, and the last part takes the reply markup.
+        if chunk.is_empty() {
+            return;
+        }
         let mut units = chunk.encode_utf16().count();
         if self.kind == Kind::Text && self.units + units > MAX_UTF16 && !self.text.is_empty() {
             self.next_part();
@@ -207,23 +259,33 @@ async fn run(
     client: Client,
     chat_id: PeerRef,
     options: DraftOptions,
+    mut stream: StreamOptions,
     shared: Arc<StreamShared>,
 ) -> Result<Vec<Message>> {
+    // Checked first, so a bad keyboard can't fail the last message after the others went out.
+    ReplyMarkup::validate_option(stream.reply_markup.as_ref())?;
+    // A longer wait would let the draft on screen expire.
+    let min_interval = stream.min_interval.min(KEEPALIVE);
     let _registration = Registration(&client, &shared);
     let kind = shared.state.lock().unwrap().kind;
     let mut sent = Vec::new();
     let mut resume = Instant::now();
     loop {
-        let paused = Instant::now() < resume;
-        let (done, tail, mut draft) = {
+        let (done, tail, mut draft, paused) = {
             let mut state = shared.state.lock().unwrap();
+            // With nothing new to send, the wait below is the keepalive's.
+            let paused = state.dirty && Instant::now() < resume;
             let tail = state.finishing.then(|| std::mem::take(&mut state.text));
             let draft = if paused { None } else { state.take_draft() };
-            (std::mem::take(&mut state.done), tail, draft)
+            (std::mem::take(&mut state.done), tail, draft, paused)
         };
         let finishing = tail.is_some();
-        for text in done.into_iter().chain(tail).filter(|t| !t.is_empty()) {
-            sent.push(send(&client, &chat_id, options, kind, text).await?);
+        let mut parts = done.into_iter().chain(tail).filter(|t| !t.is_empty()).peekable();
+        while let Some(text) = parts.next() {
+            // A cut always leaves text behind, so the last message is still to be sent when the stream finishes.
+            let last = finishing && parts.peek().is_none();
+            let markup = if last { stream.reply_markup.take() } else { None };
+            sent.push(send(&client, &chat_id, options, kind, text, markup).await?);
         }
         if finishing {
             return Ok(sent);
@@ -247,16 +309,24 @@ async fn run(
             // refuses half-written is retried whole with the next chunk. invoke only sleeps through short
             // flood waits, so longer ones hold drafts back instead of failing per chunk.
             let text = kind.text(text);
+            resume = Instant::now() + min_interval;
             let request = SendMessageDraft { client: &client, chat_id: chat_id.clone(), draft_id, text, options };
             if let Some(wait) = request.await.err().as_ref().and_then(Error::flood_wait) {
-                resume = Instant::now() + wait;
+                resume = resume.max(Instant::now() + wait);
                 shared.state.lock().unwrap().dirty = true;
             }
         }
     }
 }
 
-async fn send(client: &Client, chat_id: &PeerRef, options: DraftOptions, kind: Kind, text: String) -> Result<Message> {
+async fn send(
+    client: &Client,
+    chat_id: &PeerRef,
+    options: DraftOptions,
+    kind: Kind,
+    text: String,
+    markup: Option<ReplyMarkup>,
+) -> Result<Message> {
     let Kind::Rich { html } = kind else {
         let mut message = client.send_message(chat_id.clone(), text);
         if let Some(mode) = options.parse_mode {
@@ -265,11 +335,17 @@ async fn send(client: &Client, chat_id: &PeerRef, options: DraftOptions, kind: K
         if let Some(thread) = options.message_thread_id {
             message = message.message_thread_id(thread);
         }
+        if let Some(markup) = markup {
+            message = message.reply_markup(markup);
+        }
         return message.await;
     };
     let mut message = client.send_rich_message(chat_id.clone(), rich(text, html));
     if let Some(thread) = options.message_thread_id {
         message = message.message_thread_id(thread);
+    }
+    if let Some(markup) = markup {
+        message = message.reply_markup(markup);
     }
     message.await
 }
@@ -307,10 +383,128 @@ fn utf16_prefix(s: &str, max: usize) -> (usize, usize) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
-    use super::{DraftOptions, State, StreamShared, run};
+    use tokio::time::Instant;
+
+    use super::{DraftOptions, State, StreamOptions, StreamShared, run};
     use crate::Client;
-    use crate::raw::{base, types};
+    use crate::enums::ParseMode;
+    use crate::errors::Error;
+    use crate::raw::{Identifiable, Serializable, base, functions, types};
+    use crate::types::InlineKeyboardMarkup;
+
+    fn sent() -> Vec<u8> {
+        let sent = types::UpdateShortSentMessage {
+            out: true,
+            id: 9,
+            pts: 0,
+            pts_count: 0,
+            date: 0,
+            media: None,
+            entities: None,
+            ttl_period: None,
+        };
+        base::Updates::UpdateShortSentMessage(Box::new(sent)).to_bytes()
+    }
+
+    fn is_draft_of(body: &[u8], text: &str) -> bool {
+        let text = types::TextWithEntities { text: text.into(), entities: Vec::new() };
+        let text = base::TextWithEntities::TextWithEntities(Box::new(text)).to_bytes();
+        body[..4] == functions::messages::SetTyping::CONSTRUCTOR_ID.to_le_bytes() && body.ends_with(&text)
+    }
+
+    fn is_message_of(body: &[u8], text: &str) -> bool {
+        let text = text.to_owned().to_bytes();
+        body[..4] == functions::messages::SendMessage::CONSTRUCTOR_ID.to_le_bytes()
+            && body.windows(text.len()).any(|w| w == text)
+    }
+
+    /// Whether a `messages.sendMessage` body sets `reply_markup`, which is flags.2.
+    fn has_markup(body: &[u8]) -> bool {
+        u32::from_le_bytes(body[4..8].try_into().unwrap()) & 1 << 2 != 0
+    }
+
+    #[tokio::test]
+    async fn the_last_of_several_messages_gets_the_markup() {
+        let (client, mut rx) = Client::scripted_raw(vec![Ok(sent()), Ok(true.to_bytes()), Ok(sent())]);
+        let keyboard = InlineKeyboardMarkup::default().callback("Again", "again");
+        let markup = keyboard.write(&client).await.unwrap().to_bytes();
+        let stream = client.stream_message("me").parse_mode(ParseMode::Disabled).reply_markup(keyboard).start();
+        let first = "a".repeat(4096);
+        assert!(stream.push(&format!("{first}b")));
+        // The full part goes out while the stream still runs, so it can't know it won't be the last.
+        let body = rx.recv().await.unwrap();
+        assert!(is_message_of(&body, &first) && !has_markup(&body));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "b"));
+        assert_eq!(stream.finish().await.unwrap().len(), 2);
+        let body = rx.recv().await.unwrap();
+        assert!(is_message_of(&body, "b") && has_markup(&body));
+        assert!(body.windows(markup.len()).any(|w| w == markup));
+    }
+
+    #[tokio::test]
+    async fn parts_sent_together_at_the_end_put_the_markup_on_the_last() {
+        let (client, mut rx) = Client::scripted_raw(vec![Ok(sent()), Ok(sent())]);
+        let keyboard = InlineKeyboardMarkup::default().callback("Again", "again");
+        let stream = client.stream_message("me").parse_mode(ParseMode::Disabled).reply_markup(keyboard).start();
+        // Nothing is awaited before `finish`, so the task finds both parts at once.
+        assert!(stream.push(&("a".repeat(4096) + "b")));
+        assert_eq!(stream.finish().await.unwrap().len(), 2);
+        let bodies = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+        assert_eq!(bodies.map(|body| has_markup(&body)), [false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_bad_keyboard_fails_before_anything_is_sent() {
+        let (client, mut rx) = Client::recording_raw();
+        let keyboard = InlineKeyboardMarkup::default().callback("Again", "");
+        let stream = client.stream_message("me").reply_markup(keyboard).start();
+        stream.push("hi");
+        assert!(matches!(stream.finish().await, Err(Error::InvalidKeyboard { .. })));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_empty_chunk_opens_no_part() {
+        let mut state = State::default();
+        state.push(&"a".repeat(5000));
+        state.push("");
+        assert!(state.done.is_empty());
+        assert_eq!(state.units, 5000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drafts_keep_the_interval_and_finish_does_not_wait_for_it() {
+        let accepted = || Ok(true.to_bytes());
+        let (client, mut rx) = Client::scripted_raw(vec![accepted(), accepted(), Ok(sent())]);
+        let start = Instant::now();
+        let stream = client.stream_message("me").min_interval(Duration::from_secs(5)).start();
+        assert!(stream.push("a"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "a"));
+        assert!(start.elapsed() < Duration::from_secs(1), "the first draft waited");
+        assert!(stream.push("b"));
+        assert!(stream.push("c"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "abc"));
+        let second = start.elapsed();
+        assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&second), "{second:?}");
+        assert!(stream.push("d"));
+        assert_eq!(stream.finish().await.unwrap().len(), 1);
+        assert!(is_message_of(&rx.recv().await.unwrap(), "abcd"));
+        assert!(start.elapsed() < Duration::from_secs(6), "finish waited for the interval");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interval_does_not_put_off_the_keepalive() {
+        let (client, mut rx) = Client::scripted_raw(vec![Ok(true.to_bytes()), Ok(true.to_bytes())]);
+        let start = Instant::now();
+        let stream = client.stream_message("me").min_interval(Duration::MAX).start();
+        assert!(stream.push("a"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "a"));
+        assert!(is_draft_of(&rx.recv().await.unwrap(), "a"));
+        // Telegram clears a draft after 30 seconds.
+        assert!(start.elapsed() < Duration::from_secs(25), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn sends_only_the_latest_snapshot() {
@@ -369,7 +563,7 @@ mod tests {
         let shared = Arc::new(StreamShared::default());
         shared.state.lock().unwrap().push("hi");
         let options = DraftOptions { can_stop: true, ..DraftOptions::default() };
-        let task = run(client.clone(), 7.into(), options, shared);
+        let task = run(client.clone(), 7.into(), options, StreamOptions::default(), shared);
         tokio::select! {
             biased;
             _ = task => panic!("the stream ended on its own"),

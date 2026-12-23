@@ -103,7 +103,8 @@ pub enum ClientEvent {
         message: Option<String>,
     },
     /// Fetching missed updates (`updates.getDifference` or `updates.getChannelDifference`) failed. Updates it gave
-    /// up on, if any, follow as [`UpdatesSkipped`](Self::UpdatesSkipped).
+    /// up on, if any, follow as [`UpdatesSkipped`](Self::UpdatesSkipped). In Bot API mode it also reports that
+    /// another `getUpdates` of the same bot ended this one (409), once while that lasts.
     #[non_exhaustive]
     DifferenceFailed {
         /// The error the fetch returned.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::bridge::Transport;
 use super::convert::{self, Peers, int};
@@ -24,6 +25,9 @@ use crate::session::internals::now;
 const POLL_WAIT: Duration = Duration::from_secs(50);
 /// The longest wait after failed polls in a row.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long without a conflict before the next one is reported as a new one. Longer than two pollers taking turns go
+/// between conflicts, each waiting [`MAX_BACKOFF`] at most.
+const CONFLICT_QUIET: Duration = Duration::from_secs(5 * 60);
 /// The kinds of update the bridge turns into TL ones; `getUpdates` leaves the others out, and `setWebhook` too unless
 /// told otherwise. Every kind `Update` can carry has a handler, so every one is asked for.
 pub(super) const ALLOWED: [&str; 29] = [
@@ -123,6 +127,7 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
     let fresh = transport.offset.load(Ordering::Acquire) == 0 && transport.handed.load(Ordering::Acquire) == 0;
     let mut skip = !catch_up && fresh;
     let mut failures = 0u32;
+    let mut last_conflict = None;
     loop {
         // A poll confirms to Telegram every update below its offset, so it first waits until the dispatcher took
         // every queued update. One still queued when `run` stops is taken by the next `run`, and confirmed then.
@@ -144,7 +149,11 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
             }
             Err(error) if fatal(&error) => return Some(error),
             Err(error) => {
-                backoff(&mut failures, error.flood_wait()).await;
+                let flood_wait = error.flood_wait();
+                if new_conflict(&error, &mut last_conflict) {
+                    transport.events.warn(ClientEvent::DifferenceFailed { error: Arc::new(error) });
+                }
+                backoff(&mut failures, flood_wait).await;
                 continue;
             }
         };
@@ -192,6 +201,17 @@ async fn drained(transport: &Transport) -> bool {
 /// of both ending for good.
 fn fatal(error: &Error) -> bool {
     error.rpc().is_some_and(|e| matches!(e.code, 401 | 404) || (e.code == 409 && e.name.contains("WEBHOOK")))
+}
+
+/// Whether `error` says that another `getUpdates` ended this one, for the first time in [`CONFLICT_QUIET`]: someone
+/// must stop the other poller, but it ends poll after poll until then, and one report is enough. `last` is when the
+/// last conflict came.
+fn new_conflict(error: &Error, last: &mut Option<Instant>) -> bool {
+    if error.rpc().is_none_or(|e| e.code != 409) {
+        return false;
+    }
+    let now = Instant::now();
+    last.replace(now).is_none_or(|last| now.duration_since(last) > CONFLICT_QUIET)
 }
 
 /// How long to wait after `failures` failed polls in a row: as long as Telegram asked, or 1, 2, 4… seconds up to
@@ -251,6 +271,9 @@ pub(super) async fn queue(transport: &Transport, value: Value) -> bool {
     if let Some(message) = carried {
         transport.carry(message);
     }
+    if let Some(query) = parsed.as_ref().and_then(|u| u.callback_query.as_ref()) {
+        transport.press(query);
+    }
     let Some(update) = parsed.and_then(|u| convert::update(u, &mut peers)) else {
         return true;
     };
@@ -278,8 +301,11 @@ mod tests {
     use serde_json::json;
     use tokio::sync::mpsc;
 
-    use super::{Transport, backoff, backoff_wait, fatal, hand_on, progressed, queue};
+    use super::{
+        CONFLICT_QUIET, Transport, backoff, backoff_wait, fatal, hand_on, new_conflict, progressed, queue, take_updates,
+    };
     use crate::bot_api::BotApi;
+    use crate::bot_api::test_api::TestApi;
     use crate::enums::ClientEvent;
     use crate::errors::{Error, RpcError};
     use crate::session::Events;
@@ -324,6 +350,49 @@ mod tests {
             "the update was dropped without a word"
         );
         assert!(reported.try_recv().is_err(), "more than one event per poll");
+    }
+
+    #[tokio::test]
+    async fn another_poller_is_reported_once_while_polling_goes_on() {
+        let conflict = json!({
+            "ok": false,
+            "error_code": 409,
+            "description": "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"
+        });
+        let mut api = TestApi::start(vec![conflict.clone(), conflict]).await;
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let (updates, _rx) = mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").url(&api.url).build().unwrap(), updates, events);
+
+        // The third poll goes out only after both refused ones were dealt with.
+        let third = async {
+            for _ in 0..3 {
+                assert_eq!(api.call().await.0, "getUpdates");
+            }
+        };
+        tokio::select! {
+            ended = take_updates(&transport, true) => panic!("polling ended: {ended:?}"),
+            () = third => {}
+        }
+        let got: Vec<ClientEvent> = reported.try_iter().collect();
+        let [ClientEvent::DifferenceFailed { error }] = &got[..] else { panic!("not one report: {got:?}") };
+        assert_eq!(error.rpc().map(|e| e.code), Some(409));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_conflict_is_new_again_after_a_quiet_while() {
+        let conflict = Error::Rpc(RpcError::new(409, "TERMINATED_BY_OTHER_GETUPDATES_REQUEST", None));
+        let mut last = None;
+        assert!(!new_conflict(&Error::Timeout, &mut last));
+        assert!(new_conflict(&conflict, &mut last));
+        // Two waits in a row stay under the quiet time, though they pass it together.
+        for _ in 0..2 {
+            tokio::time::advance(CONFLICT_QUIET - Duration::from_secs(1)).await;
+            assert!(!new_conflict(&conflict, &mut last));
+        }
+        tokio::time::advance(CONFLICT_QUIET + Duration::from_secs(1)).await;
+        assert!(new_conflict(&conflict, &mut last));
     }
 
     #[test]

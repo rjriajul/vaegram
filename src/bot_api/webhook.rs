@@ -431,7 +431,51 @@ mod server {
 
 #[cfg(test)]
 mod tests {
-    use super::{RECENT_UPDATES, Recent, Seen, WebhookResponse, check_secret, same};
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+
+    use super::{RECENT_UPDATES, Recent, Seen, WebhookResponse, check_secret, polling, same};
+    use crate::Client;
+    use crate::bot_api::test_api::{TestApi, ok};
+    use crate::dispatcher::Entities;
+    use crate::raw::types;
+    use crate::types::CallbackQuery;
+
+    #[tokio::test]
+    async fn a_press_names_its_topic_whether_polled_or_posted() {
+        const FORUM: i64 = -1_000_000_000_042;
+        let api = TestApi::start(vec![ok(json!({ "id": 99, "is_bot": true, "first_name": "Bot" }))]).await;
+        let builder = Client::builder("webhook", 1, "hash").bot_api("1:token").bot_api_url(&api.url);
+        let client = builder.start().await.unwrap();
+        let press = |id: i64, is_topic_message: bool| {
+            let message = json!({
+                "message_id": 5, "date": 1, "message_thread_id": 10, "is_topic_message": is_topic_message,
+                "chat": { "id": FORUM, "type": "supergroup", "title": "Forum" }
+            });
+            let from = json!({ "id": 7, "is_bot": false, "first_name": "Ann" });
+            let query = json!({ "id": id.to_string(), "from": from, "message": message, "chat_instance": "3" });
+            json!({ "update_id": id, "callback_query": query })
+        };
+        let topic = |query_id: i64| {
+            let raw = crate::dispatcher::listeners::tests::raw_query(7, FORUM, 5);
+            let raw = types::UpdateBotCallbackQuery { query_id, ..raw };
+            CallbackQuery::parse(&client, &raw, &Entities::default()).message_thread_id()
+        };
+
+        let transport = client.0.bot_api.as_deref().unwrap();
+        assert!(polling::queue(transport, press(1, true)).await);
+        // A reply thread outside a forum's topics has an id too.
+        assert!(polling::queue(transport, press(2, false)).await);
+
+        client.0.running.store(true, Ordering::Release);
+        let webhook = client.webhook("secret").unwrap();
+        let headers = [("X-Telegram-Bot-Api-Secret-Token", "secret")];
+        let answer = webhook.handle(press(3, true).to_string().as_bytes(), headers).await;
+        assert_eq!(answer, WebhookResponse::Accepted);
+
+        assert_eq!([1, 2, 3].map(topic), [Some(10), None, Some(10)]);
+    }
 
     #[test]
     fn secret_tokens_are_checked_as_telegram_does() {

@@ -20,6 +20,10 @@ const IDLE: Duration = Duration::from_secs(15);
 // The least a part gets: two 512 KiB parts at MIN_RATE, what an upload connection carries.
 pub(crate) const MIN_PART_TIMEOUT: Duration = Duration::from_secs(2 * (512 << 10) / MIN_RATE);
 const MAX_TIMEOUTS: usize = 3;
+// Rounds of dials for a lease that would have no connection at all because every one was refused, with a pause of a
+// second after the first and two after the second.
+const MAX_DIALS: u32 = 3;
+const DIAL_PAUSE: Duration = Duration::from_secs(1);
 // Server errors a part waits out, a second for the first and twice as long for each after it: 63 s in all, about
 // the minute other clients give a file part.
 const MAX_SERVER_ERRORS: u32 = 6;
@@ -34,6 +38,8 @@ pub(crate) struct TransferPool {
     slots: Mutex<HashMap<(i32, bool), Arc<Slot>>>,
     // Goes up on each `close_all`, so a lease still opening connections knows to close them.
     epoch: AtomicU64,
+    // Woken by each `close_all`, so a lease opening a connection, or pausing before it dials again, ends at once.
+    closing: tokio::sync::Notify,
     // Set by `shut`: no lease opens anything any more.
     shut: AtomicBool,
     // Set for a client that must not reach Telegram (`Client::offline`, the clients of `crate::test`): one of the
@@ -94,6 +100,7 @@ impl TransferPool {
             self.epoch.fetch_add(1, Ordering::AcqRel);
             map.drain().map(|(_, slot)| slot).collect()
         };
+        self.closing.notify_waiters();
         for slot in slots {
             let state = slot.state.lock().unwrap();
             state.sessions.values().flatten().filter_map(WeakSession::upgrade).for_each(|s| s.close());
@@ -216,6 +223,8 @@ impl TransferPool {
             let salt = live.first().map_or(state.salt, Session::salt);
             (live, home.or(state.auth_key.map(|key| Known { key, salt, made: state.key_made })))
         };
+        // A refused CDN isn't dialed again: the master DC serves its file.
+        let redial = matches!(auth, Auth::Home(..)) && options.retry.0.retries_file_parts();
         // The connection the key was made on, when that was the main address rather than `dc`.
         let mut keyed = None;
         let key = match key {
@@ -227,7 +236,15 @@ impl TransferPool {
                 };
                 let n = number();
                 let dial = || Session::connect_transfer(main, None, cdn_key, options, events.clone(), rebind(), n);
-                let session = self.open(epoch, options, dial).await?;
+                let mut round = 1;
+                let session = loop {
+                    match self.open(epoch, options, &dial).await {
+                        Err(e) if redial && round < MAX_DIALS && is_refusal(&e) => {}
+                        opened => break opened?,
+                    }
+                    self.pause(epoch, DIAL_PAUSE * round).await?;
+                    round += 1;
+                };
                 if let Auth::Home(home, api_id) = auth {
                     let export = functions::auth::ExportAuthorization { dc_id: dc.id };
                     // Same as everything else this client sends, when it wants no updates.
@@ -253,18 +270,37 @@ impl TransferPool {
             }
         };
         let missing = count.saturating_sub(sessions.len());
-        let connect = |_| {
+        let connect = |_: usize| {
             let n = number();
             let dial = move || Session::connect_transfer(dc, Some(key), None, options, events.clone(), rebind(), n);
             let opening = self.open(epoch, options, dial);
-            async move { Ok(opening.await) }
+            async move {
+                match opening.await {
+                    // The pool closed meanwhile: that ends the lease, not one connection of it.
+                    Err(Error::Disconnected) => Err(Error::Disconnected),
+                    opened => Ok(opened),
+                }
+            }
         };
         let mut failed = Vec::new();
-        for opened in try_join_all((0..missing).map(connect)).await? {
-            match opened {
-                Ok(session) => sessions.push(session),
-                Err(e) => failed.push(e),
+        let (mut dialing, mut round) = (missing, 1);
+        loop {
+            let mut refused = Vec::new();
+            for opened in try_join_all((0..dialing).map(&connect)).await? {
+                match opened {
+                    Ok(session) => sessions.push(session),
+                    Err(e) if is_refusal(&e) => refused.push(e),
+                    Err(e) => failed.push(e),
+                }
             }
+            // One connection is enough to go on with, so only a lease without any waits to dial the refused again.
+            if refused.is_empty() || !sessions.is_empty() || !redial || round == MAX_DIALS {
+                failed.append(&mut refused);
+                break;
+            }
+            dialing = refused.len();
+            self.pause(epoch, DIAL_PAUSE * round).await?;
+            round += 1;
         }
         // Fewer connections than asked for still carry every part: the caller spreads its workers over the ones there
         // are. With none at all there is nothing to carry them, and one of the errors is the lease's.
@@ -277,7 +313,7 @@ impl TransferPool {
         }
         let mut state = slot.state.lock().unwrap();
         // Checked under the lock close_all takes after its bump: either it sees these sessions, or this sees the bump.
-        if self.shut.load(Ordering::Acquire) || self.epoch.load(Ordering::Acquire) != epoch {
+        if self.closed_since(epoch) {
             drop(state);
             sessions.iter().chain(&keyed).for_each(Session::close);
             return Err(Error::Disconnected);
@@ -294,9 +330,14 @@ impl TransferPool {
         Ok(Lease { sessions, linger: true })
     }
 
+    /// Whether a `close_all` or `shut` came since `epoch`.
+    fn closed_since(&self, epoch: u64) -> bool {
+        self.shut.load(Ordering::Acquire) || self.epoch.load(Ordering::Acquire) != epoch
+    }
+
     /// Opens a connection with `dial`, and again after a timeout, as a part goes again after one: up to MAX_TIMEOUTS
-    /// tries in all, unless the retry policy turns that off, and none after a `close_all` or `shut` since `epoch`,
-    /// which the lease would close it for.
+    /// tries in all, unless the retry policy turns that off. A `close_all` or `shut` since `epoch` ends it with
+    /// `Error::Disconnected`, in the middle of a dial too.
     async fn open<F: Future<Output = Result<Session>>>(
         &self,
         epoch: u64,
@@ -304,19 +345,50 @@ impl TransferPool {
         dial: impl Fn() -> F,
     ) -> Result<Session> {
         let own = options.retry.0.retries_file_parts();
+        // Made before the check, so a close right after it isn't missed.
+        let mut closing = std::pin::pin!(self.closing.notified());
+        if self.closed_since(epoch) {
+            return Err(Error::Disconnected);
+        }
         let mut tries = 1;
         loop {
-            let error = match dial().await {
-                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => Error::Io(e),
-                opened => return opened,
+            let opened = tokio::select! {
+                opened = dial() => opened,
+                () = &mut closing => return Err(Error::Disconnected),
             };
-            let closed = self.shut.load(Ordering::Acquire) || self.epoch.load(Ordering::Acquire) != epoch;
-            if !own || tries == MAX_TIMEOUTS || closed {
-                return Err(error);
+            match opened {
+                Err(Error::Io(e)) if own && tries < MAX_TIMEOUTS && e.kind() == std::io::ErrorKind::TimedOut => {}
+                opened => return opened,
             }
             tries += 1;
         }
     }
+
+    /// Sleeps `pause`; a `close_all` or `shut` since `epoch` ends it at once with `Error::Disconnected`.
+    async fn pause(&self, epoch: u64, pause: Duration) -> Result<()> {
+        // Made before the check, as in `open`.
+        let closing = self.closing.notified();
+        if self.closed_since(epoch) {
+            return Err(Error::Disconnected);
+        }
+        tokio::select! {
+            () = tokio::time::sleep(pause) => Ok(()),
+            () = closing => Err(Error::Disconnected),
+        }
+    }
+}
+
+/// Whether the address turned the connection down or couldn't be reached, which a later dial may: not a timeout,
+/// which `open` dials again after at once, nor a proxy's refusal or a bad answer.
+fn is_refusal(e: &Error) -> bool {
+    use std::io::ErrorKind::{
+        ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable, NetworkDown, NetworkUnreachable,
+    };
+    let Error::Io(e) = e else { return false };
+    matches!(
+        e.kind(),
+        ConnectionRefused | ConnectionReset | ConnectionAborted | HostUnreachable | NetworkUnreachable | NetworkDown
+    )
 }
 
 impl Drop for Lease {
@@ -531,19 +603,26 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Auth, MAX_CDN_FLOOD_WAIT, MIN_PART_TIMEOUT, Progress, Session, TransferPool, invoke_cdn_part,
+        Auth, MAX_CDN_FLOOD_WAIT, MIN_PART_TIMEOUT, Progress, PublicKey, Session, TransferPool, invoke_cdn_part,
         invoke_paced_part, invoke_part, part_timeout, take, try_join_all, workers,
     };
     use crate::Client;
     use crate::connection::slow_link::SlowLink;
-    use crate::connection::{MIN_RATE, Options, Transport};
+    use crate::connection::{Framing, MIN_RATE, Options, RecvBuf, Transport};
+    use crate::crypto::mtproto;
     use crate::enums::ClientEvent;
     use crate::errors::{Error, Result, RpcError};
-    use crate::raw::{Serializable, base, functions, types};
+    use crate::raw::core::msg_container;
+    use crate::raw::{Identifiable, Serializable, base, functions, types};
     use crate::session::internals::data_center::Dc;
+    use crate::session::internals::now;
     use crate::session::pacer::{Direction, Pace, Pacer};
+    use crate::session::replay::{open, seal};
     use crate::session::test_dc::{SAVE_BIG_FILE_PART, TestDc};
-    use crate::session::{AutoSleep, Known, NoRetries, Request, Retry, RetryContext, RetryPolicy, Salt};
+    use crate::session::{
+        AutoSleep, Known, NoRetries, RPC_RESULT, Request, Retry, RetryContext, RetryPolicy, Salt, constructor_id,
+    };
+    use crate::types::FileLocation;
 
     fn part() -> functions::upload::SaveFilePart {
         functions::upload::SaveFilePart { file_id: 1, file_part: 0, bytes: vec![0; 4] }
@@ -970,21 +1049,68 @@ mod tests {
         assert_eq!(count(&mut sent), 23);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_lease_goes_on_with_the_connections_that_opened() {
         let client = Client::offline();
-        // Nothing listens here, so every new connection fails: the one already open has to carry the lease.
+        // Every new connection is refused: the one already open has to carry the lease, and carries it at once.
+        let (options, dials) = failing_dials(std::io::ErrorKind::ConnectionRefused);
         let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
         let (open, _sent) = Session::scripted(Vec::new());
+        // Without a key nothing would be dialed.
+        let open = Session { auth_key: [7; 256], ..open };
         let pool = TransferPool::default();
         pool.insert(dc, &open);
         let home = client.session();
         let events = client.0.events.record();
-        let lease = pool.lease(dc, 3, Auth::Home(&home, 1), &client.0.options, &client.0.events).await.unwrap();
+        let start = tokio::time::Instant::now();
+        let lease = pool.lease(dc, 3, Auth::Home(&home, 1), &options, &client.0.events).await.unwrap();
         assert_eq!(lease.sessions.len(), 1);
+        assert_eq!((start.elapsed(), dials.load(Ordering::SeqCst)), (Duration::ZERO, 2));
         // Each connection that failed to open is reported, though the lease went on without it.
         let failed = events.try_iter().filter(|e| matches!(e, ClientEvent::ConnectFailed { dc: 4, .. })).count();
         assert_eq!(failed, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_goes_on_at_once_when_one_of_its_new_connections_opened() {
+        let (dials, held) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (dialed, keep) = (Arc::clone(&dials), Arc::clone(&held));
+        // Only the second dial gets through.
+        let factory = move |_: std::net::SocketAddr| {
+            let opens = dialed.fetch_add(1, Ordering::SeqCst) == 1;
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            keep.lock().unwrap().push(theirs);
+            async move { if opens { Ok(ours) } else { Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)) } }
+        };
+        let options = Options::new().transport(Transport::Intermediate).connection_factory(factory);
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let pool = TransferPool::default();
+        pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
+        let start = tokio::time::Instant::now();
+        let lease = pool.lease(dc, 3, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await;
+        assert_eq!(lease.map(|l| l.sessions.len()).ok(), Some(1));
+        assert_eq!((start.elapsed(), dials.load(Ordering::SeqCst)), (Duration::ZERO, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_cdn_is_given_up_on_at_once_and_any_other_dc_is_dialed_again() {
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let (cdn_key, home) = (PublicKey::test(), Session::offline());
+        let cases = [(Auth::Cdn(&cdn_key), 1, 0), (Auth::Home(&home, 1), 3, 3)];
+        for (auth, tries, paused) in cases {
+            // With a key for the DC already, and with one still to make.
+            for keyed in [true, false] {
+                let (options, dials) = failing_dials(std::io::ErrorKind::ConnectionRefused);
+                let pool = TransferPool::default();
+                if keyed {
+                    pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
+                }
+                let start = tokio::time::Instant::now();
+                assert!(matches!(pool.lease(dc, 1, auth, &options, &Arc::default()).await, Err(Error::Io(_))));
+                assert_eq!(dials.load(Ordering::SeqCst), tries, "keyed: {keyed}");
+                assert_eq!(start.elapsed(), Duration::from_secs(paused), "keyed: {keyed}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1011,6 +1137,136 @@ mod tests {
         let lease = pool.lease(dc, 1, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await;
         assert_eq!(lease.map(|l| l.sessions.len()).ok(), Some(1), "a connect that timed out failed the lease");
         assert_eq!(dials.load(Ordering::SeqCst), 2);
+    }
+
+    /// Answers every `upload.getFile` that comes on `stream`, under `key`, with a file of `bytes`.
+    async fn serve_file(mut stream: tokio::io::DuplexStream, key: [u8; 256], bytes: &'static [u8]) -> Option<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const GET_FILE: u32 = <functions::upload::GetFile as Identifiable>::CONSTRUCTOR_ID;
+        let file =
+            types::upload::File { r#type: base::storage::FileType::FilePartial, mtime: 0, bytes: bytes.to_vec() };
+        let file = base::upload::File::File(Box::new(file)).to_bytes();
+        let key_id = mtproto::auth_key_id(&key);
+        let (mut framing, mut buf) = (Framing::new(Transport::Intermediate), RecvBuf::default());
+        let mut answered = 0i32;
+        stream.read_exact(&mut [0; 4]).await.ok()?;
+        loop {
+            let mut packet = loop {
+                if let Some(packet) = framing.decode(&mut buf).ok()? {
+                    break packet;
+                }
+                if stream.read_buf(buf.make_room()).await.ok()? == 0 {
+                    return None;
+                }
+            };
+            let (session_id, outer_id, body) = open(&key, &key_id, &mut packet)?;
+            let messages: Vec<(i64, Option<u32>)> = match constructor_id(body) {
+                Some(msg_container::ID) => {
+                    msg_container::parse(body).ok()?.iter().map(|m| (m.msg_id, constructor_id(m.body))).collect()
+                }
+                id => vec![(outer_id, id)],
+            };
+            for (req_msg_id, id) in messages {
+                if id != Some(GET_FILE) {
+                    continue;
+                }
+                let msg_id = ((now() << 32) | 1) + 4 * i64::from(answered);
+                let result = [&RPC_RESULT.to_le_bytes()[..], &req_msg_id.to_le_bytes(), &file].concat();
+                let mut framed = vec![0; Framing::ROOM];
+                framed.extend_from_slice(&seal(&key, &key_id, &session_id, msg_id, answered * 2 + 1, &result));
+                let start = framing.frame(&mut framed);
+                stream.write_all(&framed[start..]).await.ok()?;
+                answered += 1;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_goes_on_after_a_refused_connect() {
+        const KEY: [u8; 256] = [7; 256];
+        let dials = Arc::new(AtomicUsize::new(0));
+        let dialed = Arc::clone(&dials);
+        let factory = move |_: std::net::SocketAddr| {
+            let refused = dialed.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if refused {
+                    return Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+                }
+                let (ours, theirs) = tokio::io::duplex(1 << 16);
+                tokio::spawn(serve_file(theirs, KEY, b"hi"));
+                Ok(ours)
+            }
+        };
+        let (mut client, _sent) = Client::scripted_raw(Vec::new());
+        Arc::get_mut(&mut client.0).unwrap().options.connection_factory = Some(Arc::new(factory));
+        // Only the key stays in the pool, so the download has to dial.
+        client.0.transfers.insert(client.dc(4).unwrap(), &Session { auth_key: KEY, ..Session::offline() });
+        let location = types::InputDocumentFileLocation {
+            id: 1,
+            access_hash: 2,
+            file_reference: Vec::new(),
+            thumb_size: String::new(),
+        };
+        let location = base::InputFileLocation::InputDocumentFileLocation(Box::new(location));
+        let start = tokio::time::Instant::now();
+        let file = client.download_media(FileLocation { location, dc_id: Some(4), file_size: Some(2) }).await;
+        assert_eq!(file.unwrap(), b"hi");
+        assert_eq!(dials.load(Ordering::SeqCst), 2);
+        assert!((Duration::from_secs(1)..Duration::from_secs(2)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    }
+
+    /// Options whose every dial fails with `kind`, and how many dials there were.
+    fn failing_dials(kind: std::io::ErrorKind) -> (Options, Arc<AtomicUsize>) {
+        let dials = Arc::new(AtomicUsize::new(0));
+        let dialed = Arc::clone(&dials);
+        let factory = move |_: std::net::SocketAddr| {
+            dialed.fetch_add(1, Ordering::SeqCst);
+            async move { Err::<tokio::io::DuplexStream, _>(std::io::Error::from(kind)) }
+        };
+        (Options::new().transport(Transport::Intermediate).connection_factory(factory), dials)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_failed_connect_is_dialed_again_and_only_three_times() {
+        use std::io::ErrorKind::{ConnectionRefused, InvalidData, NetworkUnreachable};
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let cases = [
+            (ConnectionRefused, true, 3, 3),
+            (NetworkUnreachable, true, 3, 3),
+            // Not about connecting: a proxy or server that answered with something else.
+            (InvalidData, true, 1, 0),
+            // A policy that turns a transfer's own retries off.
+            (ConnectionRefused, false, 1, 0),
+        ];
+        for (kind, own, tries, paused) in cases {
+            let (mut options, dials) = failing_dials(kind);
+            if !own {
+                options = options.retry(Retry::new(NoRetries));
+            }
+            let pool = TransferPool::default();
+            pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
+            let start = tokio::time::Instant::now();
+            let lease = pool.lease(dc, 1, Auth::Home(&Session::offline(), 1), &options, &Arc::default()).await;
+            assert!(matches!(&lease, Err(Error::Io(e)) if e.kind() == kind), "{kind:?}");
+            assert_eq!(dials.load(Ordering::SeqCst), tries, "{kind:?}");
+            assert_eq!(start.elapsed(), Duration::from_secs(paused), "{kind:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_all_ends_the_pause_before_the_next_dial() {
+        let (options, dials) = failing_dials(std::io::ErrorKind::ConnectionRefused);
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let (pool, home, events) = (TransferPool::default(), Session::offline(), Arc::default());
+        pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
+        let start = tokio::time::Instant::now();
+        let close = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            pool.close_all();
+        };
+        let (lease, ()) = tokio::join!(pool.lease(dc, 1, Auth::Home(&home, 1), &options, &events), close);
+        assert!(matches!(lease, Err(Error::Disconnected)));
+        assert_eq!((start.elapsed(), dials.load(Ordering::SeqCst)), (Duration::from_millis(500), 1));
     }
 
     #[tokio::test]

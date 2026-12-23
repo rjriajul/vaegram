@@ -221,9 +221,10 @@ impl Chat {
                     chat.username = username(&u.username, &chat.usernames);
                     if let Some(base::UserProfilePhoto::UserProfilePhoto(p)) = &u.photo {
                         chat.dc_id = Some(p.dc_id);
-                        chat.photo = u
-                            .access_hash
-                            .map(|hash| ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, p.personal));
+                        chat.photo = u.access_hash.map(|hash| {
+                            ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, p.personal)
+                                .with_stripped(p.stripped_thumb.as_deref())
+                        });
                     }
                     chat.reply_color = u.color.as_ref().and_then(ChatColor::parse);
                     chat.profile_color = u.profile_color.as_ref().and_then(ChatColor::parse);
@@ -350,7 +351,10 @@ fn username(single: &Option<String>, all: &[Username]) -> Option<String> {
 fn photo(id: i64, access_hash: Option<i64>, raw: &base::ChatPhoto) -> (Option<ChatPhoto>, Option<i32>) {
     match raw {
         base::ChatPhoto::ChatPhoto(p) => {
-            let photo = access_hash.map(|hash| ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, false));
+            let photo = access_hash.map(|hash| {
+                ChatPhoto::new(id, hash, p.photo_id, p.dc_id, p.has_video, false)
+                    .with_stripped(p.stripped_thumb.as_deref())
+            });
             (photo, Some(p.dc_id))
         }
         base::ChatPhoto::ChatPhotoEmpty => (None, None),
@@ -546,6 +550,34 @@ mod tests {
         };
         let channel = parse_chat(get_channel_id(5), base::Chat::ChannelForbidden(forbidden.into()));
         assert_eq!((channel.is_banned, channel.banned_until_date), (true, Some(50)));
+    }
+
+    #[test]
+    fn photos_keep_their_stripped_thumbnail() {
+        let bytes = vec![1, 0x0e, 0x28, 0xa3];
+        let jpeg = |chat: &Chat| {
+            let photo = chat.photo.as_ref().expect("a photo");
+            photo.stripped_thumbnail().expect("a stripped thumbnail").to_jpeg()
+        };
+
+        let photo = types::ChatPhoto { has_video: false, photo_id: 8, stripped_thumb: Some(bytes.clone()), dc_id: 3 };
+        let photo = base::ChatPhoto::ChatPhoto(photo.into());
+        let channel = types::Channel { access_hash: Some(1), photo, ..raw_channel(5) };
+        let channel = parse_chat(get_channel_id(5), base::Chat::Channel(channel.into()));
+        assert!(jpeg(&channel).starts_with(b"\xff\xd8\xff"));
+
+        let photo = types::UserProfilePhoto {
+            has_video: false,
+            personal: false,
+            photo_id: 8,
+            stripped_thumb: Some(bytes),
+            dc_id: 3,
+        };
+        let photo = Some(base::UserProfilePhoto::UserProfilePhoto(photo.into()));
+        let user = types::User { access_hash: Some(77), photo, ..raw_user(7) };
+        let entities = Entities { users: [(7, base::User::User(user.into()))].into(), chats: Default::default() };
+        let user = Chat::parse(&get_peer(7), &entities, false);
+        assert_eq!(jpeg(&user), jpeg(&channel));
     }
 
     #[test]
