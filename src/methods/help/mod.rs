@@ -46,11 +46,16 @@ mod tests {
     #[tokio::test]
     async fn app_config_is_asked_again_by_hash_and_kept_when_unchanged() {
         use base::JSONValue as J;
-        let field = base::JSONObjectValue::JsonObjectValue(Box::new(types::JsonObjectValue {
-            key: "reactions_user_max".into(),
-            value: J::JsonNumber(types::JsonNumber { value: 3.0 }),
-        }));
-        let config = J::JsonObject(Box::new(types::JsonObject { value: vec![field] }));
+        let field = |key: &str, value| {
+            let value = J::JsonNumber(types::JsonNumber { value });
+            base::JSONObjectValue::JsonObjectValue(Box::new(types::JsonObjectValue { key: key.into(), value }))
+        };
+        let value = vec![
+            field("reactions_user_max", 3.0),
+            field("caption_length_limit_default", 1024.0),
+            field("caption_length_limit_premium", 4096.0),
+        ];
+        let config = J::JsonObject(Box::new(types::JsonObject { value }));
         let config = base::help::AppConfig::AppConfig(Box::new(types::help::AppConfig { hash: 7, config }));
         let (client, mut sent) = Client::scripted_raw(vec![
             Ok(config.to_bytes()),
@@ -60,6 +65,9 @@ mod tests {
         let first = client.get_app_config().await.unwrap();
         assert_eq!(first.get("reactions_user_max").and_then(Json::as_i64), Some(3));
         assert_eq!(first.get("missing"), None);
+        assert_eq!(first.limit("caption_length", false), Some(1024));
+        assert_eq!(first.limit("caption_length", true), Some(4096));
+        assert_eq!(first.limit("reactions_user_max", true), None);
         let second = client.get_app_config().await.unwrap();
         assert_eq!(second, first);
 

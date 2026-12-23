@@ -15,6 +15,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 pub(crate) use entities::Entities;
+#[cfg(feature = "unstable-raw")]
+pub(crate) use entities::remember_peers;
 pub(crate) use router::{Router, Routes};
 use tasks::Tasks;
 pub(crate) use tasks::{panicked, report, without_slot};
