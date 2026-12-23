@@ -45,8 +45,13 @@ const GET_FILE: u32 = <functions::upload::GetFile as Identifiable>::CONSTRUCTOR_
 
 const CONTAINER_MAX: usize = 100;
 
+/// The name of the thread a DC runs on, so a bench can tell its work from the client's.
+pub const THREAD: &str = "mockdc";
+
 #[derive(Default)]
 pub struct Stats {
+    /// Packets the client sent.
+    pub packets: AtomicU64,
     pub sent: AtomicU64,
     pub parts_saved: AtomicU64,
     pub states: AtomicU64,
@@ -67,7 +72,7 @@ impl MockDc {
         let stats = Arc::new(Stats::default());
         let pushes = Arc::new(Mutex::new(None));
         let (s, p) = (stats.clone(), pushes.clone());
-        std::thread::spawn(move || {
+        let serve_all = move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async move {
                 let listener = TcpListener::from_std(listener).unwrap();
@@ -78,7 +83,8 @@ impl MockDc {
                     tokio::spawn(serve(stream, addr, latency, s.clone(), rx));
                 }
             });
-        });
+        };
+        std::thread::Builder::new().name(THREAD.into()).spawn(serve_all).unwrap();
         MockDc { addr, stats, pushes }
     }
 
@@ -496,6 +502,7 @@ impl Conn {
 
     fn handle_packet(&mut self, packet: &mut [u8]) {
         let Some((msg_id, body)) = self.open(packet) else { return };
+        self.stats.packets.fetch_add(1, Ordering::Relaxed);
         let body = &packet[body];
         if le_u32(body, 0) == Some(msg_container::ID) {
             for m in msg_container::parse(body).unwrap_or_default() {
@@ -556,10 +563,8 @@ async fn serve(
                 Some(mut p) => conn.handle_packet(&mut p),
                 None => return,
             },
-            n = pushes.recv() => match n {
-                Some(n) => conn.push(n),
-                None => return,
-            },
+            // Pushes go to the newest connection; the older ones, whose sender is gone, serve on without.
+            Some(n) = pushes.recv() => conn.push(n),
         }
         conn.flush(&mut sealed);
         let due = Instant::now() + latency;

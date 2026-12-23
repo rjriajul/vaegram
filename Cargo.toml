@@ -138,6 +138,34 @@ harness = false
 name = "session"
 harness = false
 
+[[bench]]
+name = "dispatch"
+harness = false
+required-features = ["plugins"]
+
+[[bench]]
+name = "updates"
+harness = false
+required-features = ["unstable-raw"]
+
+[[bench]]
+name = "transfers"
+harness = false
+
+[[bench]]
+name = "text"
+harness = false
+
+[[bench]]
+name = "storage"
+harness = false
+required-features = ["unstable-raw"]
+
+[[bench]]
+name = "bot_api"
+harness = false
+required-features = ["bot-api"]
+
 [[example]]
 name = "dump_recording"
 required-features = ["json"]

@@ -6,13 +6,49 @@ mod timing;
 use std::hint::black_box;
 
 use timing::bench;
+use vaegram::raw::core::{gzip_packed, msg_container};
 use vaegram::raw::{Deserializable, Identifiable, Serializable, base, functions, types};
 use vaegram::storage::{SessionData, session_string};
 
 const VECTOR: u32 = 0x1cb5c415;
 const TEXT: &str = "Hello there, this is a fairly ordinary chat message.";
+const WORDS: [&str; 24] = [
+    "hello",
+    "tomorrow",
+    "the",
+    "photo",
+    "meeting",
+    "is",
+    "at",
+    "seven",
+    "please",
+    "send",
+    "a",
+    "link",
+    "to",
+    "group",
+    "привет",
+    "спасибо",
+    "thanks",
+    "see",
+    "https://example.com/",
+    "nobody",
+    "answered",
+    "price",
+    "new",
+    "🙂",
+];
 
-fn message_bytes(id: i32, out: &mut Vec<u8>) {
+/// Different words each time, so a page of messages compresses like chat and not like one repeated line.
+fn chatter(seed: &mut u64, words: usize) -> String {
+    let word = |_| {
+        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        WORDS[(*seed >> 33) as usize % WORDS.len()]
+    };
+    (0..words).map(word).collect::<Vec<_>>().join(" ")
+}
+
+fn message_bytes(id: i32, text: &str, out: &mut Vec<u8>) {
     types::Message::CONSTRUCTOR_ID.serialize(out);
     0u32.serialize(out);
     0u32.serialize(out);
@@ -20,7 +56,43 @@ fn message_bytes(id: i32, out: &mut Vec<u8>) {
     types::PeerUser::CONSTRUCTOR_ID.serialize(out);
     777000i64.serialize(out);
     1_700_000_000i32.serialize(out);
-    TEXT.to_owned().serialize(out);
+    text.to_owned().serialize(out);
+}
+
+/// `messages.messages` with `n` different messages, as a page of history arrives.
+fn page_bytes(n: usize) -> Vec<u8> {
+    let (mut b, mut seed) = (Vec::new(), 1);
+    types::messages::Messages::CONSTRUCTOR_ID.serialize(&mut b);
+    VECTOR.serialize(&mut b);
+    (n as u32).serialize(&mut b);
+    for i in 1..=n as i32 {
+        message_bytes(i, &chatter(&mut seed, 3 + i as usize % 20), &mut b);
+    }
+    for _ in 0..3 {
+        VECTOR.serialize(&mut b);
+        0u32.serialize(&mut b);
+    }
+    b
+}
+
+fn gzipped(plain: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, plain).unwrap();
+    let mut b = gzip_packed::ID.to_bytes();
+    gz.finish().unwrap().serialize(&mut b);
+    b
+}
+
+fn container_bytes(messages: usize, body: &[u8]) -> Vec<u8> {
+    let mut b = msg_container::ID.to_bytes();
+    (messages as u32).serialize(&mut b);
+    for i in 0..messages {
+        (i as i64 * 4 + 1).serialize(&mut b);
+        (i as i32 * 2 + 1).serialize(&mut b);
+        (body.len() as u32).serialize(&mut b);
+        b.extend_from_slice(body);
+    }
+    b
 }
 
 fn updates_bytes(n: usize) -> Vec<u8> {
@@ -30,7 +102,7 @@ fn updates_bytes(n: usize) -> Vec<u8> {
     (n as u32).serialize(&mut b);
     for i in 1..=n as i32 {
         types::UpdateNewMessage::CONSTRUCTOR_ID.serialize(&mut b);
-        message_bytes(i, &mut b);
+        message_bytes(i, TEXT, &mut b);
         i.serialize(&mut b);
         1i32.serialize(&mut b);
     }
@@ -122,7 +194,7 @@ fn main() {
     });
 
     let mut msg = Vec::new();
-    message_bytes(42, &mut msg);
+    message_bytes(42, TEXT, &mut msg);
     bench("message deserialize", || {
         black_box(base::Message::from_bytes(black_box(&msg)).unwrap());
     });
@@ -159,6 +231,43 @@ fn main() {
             black_box(&buf);
         });
     }
+
+    for n in [10, 100] {
+        let page = page_bytes(n);
+        assert_eq!(base::messages::Messages::from_bytes(&page).unwrap().to_bytes(), page);
+        bench(&format!("page x{n} deserialize"), || {
+            black_box(base::messages::Messages::from_bytes(black_box(&page)).unwrap());
+        });
+        let packed = gzipped(&page);
+        assert_eq!(gzip_packed::unpack(&packed).unwrap(), page);
+        bench(&format!("page x{n} gzip unpack"), || {
+            black_box(gzip_packed::unpack(black_box(&packed)).unwrap());
+        });
+    }
+    let container = container_bytes(20, &msg);
+    bench("container x20 parse", || {
+        black_box(msg_container::parse(black_box(&container)).unwrap());
+    });
+    let ids: Vec<i64> = (0..100).collect();
+    let id_bytes = ids.to_bytes();
+    bench("100 longs deserialize", || {
+        black_box(Vec::<i64>::from_bytes(black_box(&id_bytes)).unwrap());
+    });
+    for (name, text) in [("ascii", "plain words "), ("cyrillic", "просто слова ")] {
+        let bytes = text.repeat(4096 / text.len()).to_bytes();
+        bench(&format!("4K {name} text deserialize"), || {
+            black_box(String::from_bytes(black_box(&bytes)).unwrap());
+        });
+    }
+
+    let peer = types::InputPeerUser { user_id: 777000, access_hash: 0x1234_5678_9abc_def0 };
+    let peer = base::InputPeer::InputPeerUser(Box::new(peer));
+    let mut send = functions::messages::SendMessage::new(peer, TEXT.repeat(4), 1);
+    let bold = types::MessageEntityBold { offset: 0, length: 5 };
+    send.entities = Some(vec![base::MessageEntity::MessageEntityBold(bold); 3]);
+    bench("send_message to_bytes", || {
+        black_box(black_box(&send).to_bytes());
+    });
 
     let part = functions::upload::SaveFilePart { file_id: 1, file_part: 0, bytes: vec![0xab; 512 * 1024] };
     bench("save_file_part 512K ser", || {
