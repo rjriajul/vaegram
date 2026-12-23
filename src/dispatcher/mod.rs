@@ -313,6 +313,8 @@ impl Dispatcher {
             }
             self.report(result);
             for s in skipped {
+                // Edits and deletions were among what is given up on, so the cached messages may be out of date.
+                self.client.0.caches.evict_skipped(if let Key::Channel(id) = s.key { id } else { 0 });
                 self.skipped(s.key, s.from, s.to, s.reason);
             }
             // https://core.telegram.org/method/updates.getDifference: the same error for the account's own box. Its

@@ -1,5 +1,4 @@
 use std::any::{Any, TypeId, type_name};
-use std::collections::HashMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
@@ -13,34 +12,55 @@ use crate::errors::{Error, Result};
 /// for the handlers inside a router, and by middleware with
 /// [`UpdateContext::provide`]. A router's value wins over the client's, and a middleware's over both. Cloning it is
 /// cheap: the values are shared.
+// Every update a middleware or a `Dep` is asked for clones this, so a clone is one count more. A bot provides a
+// handful of types, which a list finds as fast as a map.
 #[derive(Clone, Default)]
-pub struct Data(HashMap<TypeId, Arc<dyn Any + Send + Sync>>);
+pub struct Data(Option<Arc<Vec<Provided>>>);
+
+type Provided = (TypeId, Arc<dyn Any + Send + Sync>);
 
 impl Data {
     /// Adds `value`, replacing the value of the same type.
     pub fn insert<V: Send + Sync + 'static>(&mut self, value: V) {
-        self.0.insert(TypeId::of::<V>(), Arc::new(value));
+        self.put((TypeId::of::<V>(), Arc::new(value)));
     }
 
     /// The value of type `V`, if one was provided.
     pub fn get<V: 'static>(&self) -> Option<&V> {
-        self.0.get(&TypeId::of::<V>()).and_then(|value| (**value).downcast_ref::<V>())
+        let (_, value) = self.values().iter().find(|(id, _)| *id == TypeId::of::<V>())?;
+        (**value).downcast_ref::<V>()
     }
 
     /// Whether a value of type `V` was provided.
     pub fn contains<V: 'static>(&self) -> bool {
-        self.0.contains_key(&TypeId::of::<V>())
+        self.values().iter().any(|(id, _)| *id == TypeId::of::<V>())
     }
 
     /// Adds every value of `other`, which win over values of the same types here.
     pub(crate) fn extend(&mut self, other: &Data) {
-        self.0.extend(other.0.iter().map(|(id, value)| (*id, value.clone())));
+        if self.0.is_none() {
+            self.0.clone_from(&other.0);
+            return;
+        }
+        other.values().iter().cloned().for_each(|value| self.put(value));
+    }
+
+    fn values(&self) -> &[Provided] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn put(&mut self, value: Provided) {
+        let values = Arc::make_mut(self.0.get_or_insert_default());
+        match values.iter_mut().find(|(id, _)| *id == value.0) {
+            Some(old) => *old = value,
+            None => values.push(value),
+        }
     }
 }
 
 impl fmt::Debug for Data {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Data").field("values", &self.0.len()).finish()
+        f.debug_struct("Data").field("values", &self.values().len()).finish()
     }
 }
 
@@ -124,16 +144,24 @@ pub trait FromContext: Sized {
     fn from_context(ctx: &UpdateContext) -> Result<Self>;
 }
 
+/// What `Setup::provide_with` provides in place of a `V`: how to make one for the update that asks for it.
+pub(crate) struct Make<V>(pub(crate) Box<dyn Fn(&UpdateContext) -> V + Send + Sync>);
+
+fn provided<V: Clone + Send + Sync + 'static>(ctx: &UpdateContext) -> Option<V> {
+    let data = ctx.data();
+    data.get::<V>().cloned().or_else(|| data.get::<Make<V>>().map(|make| (make.0)(ctx)))
+}
+
 impl<V: Clone + Send + Sync + 'static> FromContext for Dep<V> {
     fn from_context(ctx: &UpdateContext) -> Result<Self> {
         let missing = || Error::MissingDependency(MissingDependency { type_name: type_name::<V>() });
-        ctx.data().get::<V>().cloned().map(Dep).ok_or_else(missing)
+        provided(ctx).map(Dep).ok_or_else(missing)
     }
 }
 
 impl<V: Clone + Send + Sync + 'static> FromContext for Option<Dep<V>> {
     fn from_context(ctx: &UpdateContext) -> Result<Self> {
-        Ok(ctx.data().get::<V>().cloned().map(Dep))
+        Ok(provided(ctx).map(Dep))
     }
 }
 

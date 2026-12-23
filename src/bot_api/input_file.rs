@@ -1,9 +1,38 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+
+use crate::errors::Result;
+use crate::types::Upload;
+
+/// reqwest's byte buffer, named through its body so no other crate is needed for it. A clone shares the bytes.
+pub(crate) type Bytes = <reqwest::Body as http_body::Body>::Data;
+
+/// What an upload sends. A clone is cheap, so a request can go out again with the same uploads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Contents {
+    Memory(Bytes),
+    /// A file opened and read anew by each try, so a big one never has to fit in memory.
+    File(PathBuf),
+}
+
+impl Contents {
+    /// What `upload` names. A path that may not be readable twice, such as a pipe, is read here.
+    pub(crate) async fn of(upload: Upload<'_>) -> Result<Contents> {
+        let path = match upload {
+            Upload::Path(path) => path,
+            Upload::Bytes { data, .. } => return Ok(Contents::Memory(data.to_vec().into())),
+        };
+        if tokio::fs::metadata(path).await?.is_file() {
+            return Ok(Contents::File(path.to_owned()));
+        }
+        Ok(Contents::Memory(tokio::fs::read(path).await?.into()))
+    }
+}
 
 /// A file to send: one Telegram already has, one it fetches from a URL, or bytes uploaded with the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,8 +57,8 @@ impl InputFile {
     }
 }
 
-/// An upload taken out of a request while it was serialized: its key, file name and bytes.
-pub(crate) type Attachment = (String, String, Vec<u8>);
+/// An upload taken out of a request while it was serialized: its key, file name and contents.
+pub(crate) type Attachment = (String, String, Contents);
 
 /// The one key of the object that stands for an upload in a serialized request, until the multipart body is built.
 /// No Bot API object has it, and no text a caller sets can become an object, so a file field is never guessed.
@@ -77,18 +106,18 @@ pub(crate) fn collect<T: Serialize>(value: &T) -> serde_json::Result<(Value, Vec
 }
 
 impl Serialize for InputFile {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         match self {
             InputFile::FileId(s) | InputFile::Url(s) => serializer.serialize_str(s),
             InputFile::Upload { name, data } => {
-                let key = ATTACHMENTS.with(|a| -> Result<String, S::Error> {
+                let key = ATTACHMENTS.with(|a| -> std::result::Result<String, S::Error> {
                     let mut a = a.borrow_mut();
                     // Outside `collect` (plain `serde_json::to_string`) there is nowhere to put the bytes.
                     let refused = || <S::Error as serde::ser::Error>::custom("an upload can't be serialized here");
                     let list = a.as_mut().ok_or_else(refused)?;
                     let key = format!("file{}", list.len());
                     // The caller keeps its `Arc`, so the part needs bytes of its own.
-                    list.push((key.clone(), name.clone(), data.to_vec()));
+                    list.push((key.clone(), name.clone(), Contents::Memory(data.to_vec().into())));
                     Ok(key)
                 })?;
                 let mut map = serializer.serialize_map(Some(1))?;
@@ -101,7 +130,7 @@ impl Serialize for InputFile {
 
 impl<'de> serde::Deserialize<'de> for InputFile {
     // Only file ids and URLs come back from JSON; an upload never does.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
         Ok(if s.starts_with("http://") || s.starts_with("https://") { InputFile::Url(s) } else { InputFile::FileId(s) })
     }
@@ -109,7 +138,7 @@ impl<'de> serde::Deserialize<'de> for InputFile {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputFile, attach, collect, marker};
+    use super::{Contents, InputFile, attach, collect, marker};
 
     #[derive(serde::Serialize)]
     struct Send {
@@ -124,7 +153,8 @@ mod tests {
         let (mut json, uploads) = collect(&send).unwrap();
         assert_eq!(json, serde_json::json!({"chat_id": 1, "document": marker("file0"), "thumbnail": null}));
         assert_eq!(uploads.len(), 1);
-        assert_eq!((uploads[0].0.as_str(), uploads[0].1.as_str(), &*uploads[0].2), ("file0", "a.txt", &b"hi"[..]));
+        let hi = Contents::Memory(b"hi".to_vec().into());
+        assert_eq!(uploads[0], ("file0".to_owned(), "a.txt".to_owned(), hi));
         attach(&mut json);
         assert_eq!(json["document"], "attach://file0");
 

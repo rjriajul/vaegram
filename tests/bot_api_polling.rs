@@ -253,6 +253,52 @@ async fn a_run_after_a_stop_goes_on_without_handling_an_update_twice() {
     assert_eq!(seen, ["one", "two"]);
 }
 
+// Each `run` is of a client of its own, as after a restart of the process. One handler at a time and more updates than
+// may wait for it leave some in the queue when the first of them stops the bot.
+#[tokio::test]
+async fn a_restart_goes_on_after_the_updates_taken_with_the_ones_still_queued() {
+    const LAST: i64 = 1100;
+    let updates = (1..=LAST).map(|id| message(id, &id.to_string())).collect();
+    let mut stub = Stub::start(updates, vec![]).await;
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let builder = Client::builder("bot_api_polling", 1, "hash").bot_api(TOKEN).bot_api_url(&stub.url);
+        let client = builder.max_concurrent_handlers(1).start().await.unwrap();
+        let (tx, mut texts) = mpsc::unbounded_channel();
+        let stopper = client.clone();
+        client.on_message(filters::all(), move |m| {
+            let id: i64 = m.text().parse().unwrap();
+            let _ = tx.send(id);
+            if id == 1 {
+                stopper.stop();
+            }
+            async { Ok::<_, vaegram::Error>(()) }
+        });
+        let runner = client.clone();
+        let mut run = tokio::spawn(async move { runner.run().await });
+        if runs.is_empty() {
+            tokio::time::timeout(Duration::from_secs(10), &mut run).await.expect("run didn't stop").unwrap().unwrap();
+        } else {
+            // Asked for past the last one, so every update that would come again has.
+            stub.poll_from(LAST + 1).await;
+            client.stop();
+            tokio::time::timeout(Duration::from_secs(10), &mut run).await.expect("run didn't stop").unwrap().unwrap();
+        }
+        let mut seen = Vec::new();
+        while let Ok(id) = texts.try_recv() {
+            seen.push(id);
+        }
+        runs.push(seen);
+    }
+    assert!(runs[0].contains(&1));
+    assert!(!runs[1].is_empty(), "the updates still queued were confirmed");
+    let mut all = runs.concat();
+    all.sort_unstable();
+    let handled = all.len();
+    all.dedup();
+    assert_eq!((handled, all.len()), (LAST as usize, LAST as usize), "updates handled, and distinct ones");
+}
+
 #[tokio::test]
 async fn a_retry_after_delays_the_next_poll() {
     let flood = json!({

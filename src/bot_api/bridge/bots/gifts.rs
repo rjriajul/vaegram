@@ -161,7 +161,7 @@ impl Transport {
             #[serde(default)]
             gifts: Vec<Gift>,
         }
-        let list: Gifts = parse(self.call("getAvailableGifts", json!({})).await?)?;
+        let list: Gifts = self.ask("getAvailableGifts", json!({})).await?;
         let mut peers = Peers::new(self.me());
         let gifts = list.gifts.iter().filter_map(|gift| star_gift(gift, &mut peers)).collect();
         Ok(types::payments::StarGifts { hash: 0, gifts, chats: peers.chats, users: peers.users }.to_bytes())
@@ -169,7 +169,7 @@ impl Transport {
 
     async fn unique_gift(&self, body: &[u8]) -> Result<Vec<u8>> {
         let r = f::payments::GetUniqueStarGift::from_bytes(body)?;
-        let gift: UniqueGift = parse(self.call("getUniqueGift", json!({ "name": r.slug })).await?)?;
+        let gift: UniqueGift = self.ask("getUniqueGift", json!({ "name": r.slug })).await?;
         let mut peers = Peers::new(self.me());
         let gift = unique_star_gift(&gift, &mut peers)?;
         Ok(types::payments::UniqueStarGift { gift, chats: peers.chats, users: peers.users }.to_bytes())
@@ -220,7 +220,7 @@ impl Transport {
         if r.limit > 0 {
             out.insert("limit".into(), r.limit.into());
         }
-        let page: OwnedGifts = parse(self.call(method, Value::Object(out)).await?)?;
+        let page: OwnedGifts = self.ask(method, Value::Object(out)).await?;
         let mut peers = Peers::new(self.me());
         let mut gifts = Vec::with_capacity(page.gifts.len());
         for owned in page.gifts {

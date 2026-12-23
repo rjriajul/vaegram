@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use super::html::{Name, Stack, read_markup};
+use super::html::{Stack, Unclosed, read_markup};
 use super::{Kind, Markup, Span};
 use crate::types::Text;
 
@@ -21,12 +21,19 @@ struct Link {
     resume: usize,
     kind: Kind,
     start: i32,
+    // The link's text is read as a text of its own, so what is unclosed in it is counted from its end.
+    unclosed: Unclosed,
+}
+
+/// Whether `b` can start markup, or end a line. Anything else is text, bar a `>` at the start of a line.
+fn is_special(b: u8) -> bool {
+    matches!(b, b'\n' | b'\\' | b'*' | b'_' | b'-' | b'~' | b'|' | b'`' | b'[' | b'!' | b'<' | b'&')
 }
 
 /// `html` also reads HTML tags and entities, outside code, with Markdown delimiters and tags sharing one stack.
 pub(super) fn parse(src: &str, html: bool) -> Text {
-    let mut out = Text::default();
-    let mut stack = Stack::default();
+    let mut out = Text::with_capacity(src.len());
+    let (mut stack, mut unclosed) = (Stack::default(), Unclosed::default());
     let mut link: Option<Link> = None;
     // Start, and whether a `**>` opened it, which lets its last line mark it expandable.
     let mut quote: Option<(i32, bool)> = None;
@@ -34,6 +41,8 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
     // A `[` before this index starts no link: a scan from an earlier one found none, and the scan from any `[` it
     // went past would end at the same place.
     let mut no_link_before = 0;
+    // Set once no `)` ended a link's URL: then none ends a later one either.
+    let mut no_url = false;
     let mut i = 0;
     while i < src.len() {
         let rest = &src[i..];
@@ -61,6 +70,12 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             let l = link.take().unwrap();
             out.span(l.kind, l.start);
             i = l.resume;
+            continue;
+        }
+        let plain = ahead.bytes().position(is_special).unwrap_or(ahead.len());
+        if plain > 0 {
+            out.push_str(&ahead[..plain]);
+            i += plain;
             continue;
         }
         if !literal {
@@ -98,10 +113,10 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             // could hide a backtick or backslash from it, or start text the scan would read as Markdown.
             let reach = |stop: usize| if !html || !src[i..stop].contains('<') { stop } else { 0 };
             if link.is_none() && rest.starts_with("![") && i + 1 >= no_link_before {
-                match find_link(src, i + 2) {
+                match find_link(src, i + 2, &mut no_url) {
                     Ok((close, resume, url)) => {
                         if let Some(kind) = inline_kind(&url) {
-                            link = Some(Link { close, resume, kind, start: out.len });
+                            link = Some(Link { close, resume, kind, start: out.len, unclosed: Unclosed::default() });
                             i += 2;
                             continue;
                         }
@@ -110,9 +125,10 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
                 }
             }
             if link.is_none() && rest.starts_with('[') && i >= no_link_before {
-                match find_link(src, i + 1) {
+                match find_link(src, i + 1, &mut no_url) {
                     Ok((close, resume, url)) => {
-                        link = Some(Link { close, resume, kind: Kind::link(url), start: out.len });
+                        let (kind, unclosed) = (Kind::link(url), Unclosed::default());
+                        link = Some(Link { close, resume, kind, start: out.len, unclosed });
                         i += 1;
                         continue;
                     }
@@ -121,7 +137,8 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             }
         }
         if html {
-            if let Some(len) = read_markup(ahead, &mut stack, &mut out) {
+            let unclosed = link.as_mut().map_or(&mut unclosed, |l| &mut l.unclosed);
+            if let Some(len) = read_markup(ahead, &mut stack, unclosed, &mut out) {
                 i += len;
                 continue;
             }
@@ -132,7 +149,7 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             // spoiler's end, at the end of a line too, so a spoiler that ends an expandable quote is written `||||`.
             if let (Some((start, true)), Some(after)) = (quote, rest.strip_prefix("||")) {
                 let line_end = after.is_empty() || after.starts_with('\n');
-                if line_end && !stack.has(&Name::Delimiter("||")) {
+                if line_end && !stack.has("||") {
                     quotes.push(Span { kind: Kind::Blockquote(true), start, end: out.len });
                     quote = None;
                     i += 2;
@@ -141,7 +158,7 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             }
             if let Some(&delimiter) = DELIMITERS.iter().find(|d| rest.starts_with(**d)) {
                 // Telegram entities only nest, so ones opened inside close here and reopen after.
-                if stack.close(&Name::Delimiter(delimiter), &mut out) {
+                if stack.close(delimiter, &mut out) {
                     i += 2;
                     continue;
                 }
@@ -153,9 +170,9 @@ pub(super) fn parse(src: &str, html: bool) -> Text {
             }
         }
 
-        let c = rest.chars().next().unwrap();
-        out.push(c);
-        i += c.len_utf8();
+        // A special byte that started nothing is itself, and a char of its own.
+        out.push(char::from(src.as_bytes()[i]));
+        i += 1;
     }
     if let Some((start, _)) = quote {
         // A last `\n` in the source is the quote's line break; one that ends a code span or a fenced block is its
@@ -179,6 +196,9 @@ fn rank(kind: &Kind) -> u8 {
     }
 }
 
+/// The start and the end of a firm span, and whether it is a quote.
+type Firm = (i32, i32, bool);
+
 /// Cuts `spans` so no two cross, as Telegram entities only nest. Of two that cross, the one of lower rank, else the
 /// one starting later, is cut where the other starts or ends, and an emoji or a date that would be cut is dropped. A
 /// span cut at a quote's edge leaves out the line break beside the quote, and so does every span starting at that
@@ -192,22 +212,40 @@ fn uncross(spans: &mut Vec<Span>, text: &str) {
     // go last and are only checked against the firm ones.
     let mut order: Vec<usize> = (0..spans.len()).collect();
     order.sort_by_key(|&i| (Reverse(rank(&spans[i].kind)), spans[i].start));
-    // The firm spans kept, and whether each is a quote.
-    let mut firm: Vec<(i32, i32, bool)> = Vec::new();
+    // The firm spans kept by start, and whether each is a quote. The ones of the rank being read are kept apart until
+    // its end, so none is moved to make room for another.
+    let (mut firm, mut own): (Vec<Firm>, Vec<Firm>) = (Vec::new(), Vec::new());
+    // The firm spans that start at or before the span being read and end after its start, and how many of `firm` and
+    // `own` start there: spans are read by start, so each one is taken in once, and only the few that hold it stay.
+    let (mut held, mut seen, mut own_seen): (Vec<Firm>, usize, usize) = (Vec::new(), 0, 0);
+    let mut last_rank = u8::MAX;
     // Where spans were cut at a quote's end, and at a quote's start.
     let (mut cuts, mut after, mut before) = (Vec::new(), Vec::new(), Vec::new());
     for i in order {
         let (start, end) = (spans[i].start, spans[i].end);
-        let (is_firm, is_quote) = (rank(&spans[i].kind) > 0, matches!(spans[i].kind, Kind::Blockquote(_)));
+        let (rank, is_quote) = (rank(&spans[i].kind), matches!(spans[i].kind, Kind::Blockquote(_)));
+        if rank != last_rank {
+            firm.append(&mut own);
+            firm.sort_by_key(|f| f.0);
+            held.clear();
+            (last_rank, seen, own_seen) = (rank, 0, 0);
+        }
+        held.retain(|f| f.1 > start);
+        for (list, seen) in [(&firm, &mut seen), (&own, &mut own_seen)] {
+            let new = list[*seen..].iter().take_while(|f| f.0 <= start).count();
+            held.extend(list[*seen..*seen + new].iter().filter(|f| f.1 > start));
+            *seen += new;
+        }
         let atomic = spans[i].kind.is_atomic();
         cuts.clear();
-        for &(f_start, f_end, quote) in &firm {
-            if f_start < start && start < f_end && f_end < end {
-                cuts.push(f_end);
-                if quote && !atomic {
-                    after.push(f_end);
-                }
-            } else if start < f_start && f_start < end && end < f_end {
+        for &(_, f_end, quote) in held.iter().filter(|f| f.0 < start && f.1 < end) {
+            cuts.push(f_end);
+            if quote && !atomic {
+                after.push(f_end);
+            }
+        }
+        for list in [&firm[seen..], &own[own_seen..]] {
+            for &(f_start, _, quote) in list.iter().take_while(|f| f.0 < end).filter(|f| end < f.1) {
                 cuts.push(f_start);
                 if quote && !atomic {
                     before.push(f_start);
@@ -227,8 +265,10 @@ fn uncross(spans: &mut Vec<Span>, text: &str) {
             } else {
                 spans.push(Span { kind: spans[i].kind.clone(), start: from, end: to });
             }
-            if is_firm {
-                firm.push((from, to, is_quote));
+            if rank > 0 {
+                // Among the last few: the pieces of the spans read before it that start after this one.
+                let at = own_seen + own[own_seen..].partition_point(|f| f.0 <= from);
+                own.insert(at, (from, to, is_quote));
             }
             from = to;
         }
@@ -248,11 +288,13 @@ fn uncross(spans: &mut Vec<Span>, text: &str) {
             moves.sort_unstable();
             moves.dedup();
         }
-        for &at in after.iter().filter(|&&at| is_break(at)) {
-            spans.iter_mut().filter(|s| s.start == at && !s.kind.is_atomic()).for_each(|s| s.start += 1);
-        }
-        for &at in before.iter().filter(|&&at| is_break(at - 1)) {
-            spans.iter_mut().filter(|s| s.end == at && !s.kind.is_atomic()).for_each(|s| s.end -= 1);
+        for s in spans.iter_mut().filter(|s| !s.kind.is_atomic()) {
+            while after.binary_search(&s.start).is_ok() && is_break(s.start) {
+                s.start += 1;
+            }
+            if before.binary_search(&s.end).is_ok() && is_break(s.end - 1) {
+                s.end -= 1;
+            }
         }
     }
     spans.retain(|s| s.start < s.end);
@@ -262,7 +304,8 @@ fn uncross(spans: &mut Vec<Span>, text: &str) {
 /// after its `]`. Gives the index of that `]`, where parsing resumes and the URL, in which `\` escapes the next
 /// ASCII character as in Telegram's MarkdownV2. A `[` on the way starts a link of its own, as in MarkdownV2, so this
 /// one is none. With no link, gives where the scan stopped, which the scan from any `[` it went past would reach too.
-fn find_link(src: &str, from: usize) -> Result<(usize, usize, String), usize> {
+/// With no `)` after the URL it sets `no_url`, and later calls on `src` look for none.
+fn find_link(src: &str, from: usize, no_url: &mut bool) -> Result<(usize, usize, String), usize> {
     let bytes = src.as_bytes();
     let mut close = from;
     loop {
@@ -282,6 +325,9 @@ fn find_link(src: &str, from: usize) -> Result<(usize, usize, String), usize> {
     if bytes.get(close + 1) != Some(&b'(') {
         return Err(close);
     }
+    if *no_url {
+        return Err(close);
+    }
     let (mut url, mut at) = (String::new(), close + 2);
     while let Some(c) = src[at..].chars().next() {
         match c {
@@ -296,6 +342,7 @@ fn find_link(src: &str, from: usize) -> Result<(usize, usize, String), usize> {
             }
         }
     }
+    *no_url = true;
     Err(src.len())
 }
 

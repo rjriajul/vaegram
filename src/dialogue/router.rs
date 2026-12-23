@@ -189,7 +189,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     /// step took it. For code that routes updates itself.
     pub async fn handle_message(&self, message: &Message) -> Result<bool> {
         match self.pick_message(message) {
-            Some((message, steps, key)) => self.run(&self.messages, steps, message, key, None).await,
+            Some((steps, key)) => self.run(&self.messages, steps, message, key, None).await,
             None => Ok(false),
         }
     }
@@ -198,7 +198,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
     /// step took it.
     pub async fn handle_callback_query(&self, query: &CallbackQuery) -> Result<bool> {
         match self.pick_callback_query(query) {
-            Some((query, steps)) => match self.callback_query_key(&query).await {
+            Some(steps) => match self.callback_query_key(query).await {
                 Some(key) => self.run(&self.callback_queries, steps, query, key, None).await,
                 None => Ok(false),
             },
@@ -226,17 +226,15 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         router
     }
 
-    /// The indexes of the message steps whose filter `message` passes, with a copy of it and its key; `None` when
-    /// no step can take it, without loading any state.
-    fn pick_message(&self, message: &Message) -> Option<(Message, Vec<usize>, DialogueKey)> {
+    /// The indexes of the message steps whose filter `message` passes, with its key; `None` when no step can take it,
+    /// without loading any state.
+    fn pick_message(&self, message: &Message) -> Option<(Vec<usize>, DialogueKey)> {
         let steps = passing(&self.messages, |filter| filter.check(message))?;
-        let key = self.key_for(message)?;
-        Some((message.clone(), steps, key))
+        Some((steps, self.key_for(message)?))
     }
 
-    fn pick_callback_query(&self, query: &CallbackQuery) -> Option<(CallbackQuery, Vec<usize>)> {
-        let steps = passing(&self.callback_queries, |filter| filter.check(query))?;
-        Some((query.clone(), steps))
+    fn pick_callback_query(&self, query: &CallbackQuery) -> Option<Vec<usize>> {
+        passing(&self.callback_queries, |filter| filter.check(query))
     }
 
     /// The key of the conversation `query` belongs to. Under the topic scopes the topic comes from the pressed
@@ -265,7 +263,7 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         &self,
         steps: &[Step<S, T>],
         candidates: Vec<usize>,
-        item: T,
+        item: &T,
         key: DialogueKey,
         ctx: Option<&UpdateContext>,
     ) -> Result<bool> {
@@ -274,10 +272,10 @@ impl<S: Clone + Send + Sync + 'static> DialogueRouter<S> {
         // conversation can't hold every slot while other chats wait.
         let _turn = crate::dispatcher::without_slot(lock.lock()).await;
         let dialogue = Dialogue::open(Arc::clone(&self.storage), key, self.timeout).await?;
-        let state = dialogue.state();
-        let step = candidates.into_iter().map(|i| &steps[i]).find(|step| step.state.check(state.as_ref()));
+        let mut candidates = candidates.into_iter().map(|i| &steps[i]);
+        let step = dialogue.with_state(|state| candidates.find(|step| step.state.check(state)));
         let Some(step) = step else { return Ok(false) };
-        let handler = Arc::clone(&step.handler);
+        let (handler, item) = (Arc::clone(&step.handler), item.clone());
         let inner = ctx.filter(|ctx| !ctx.inner().is_empty());
         let Some(ctx) = inner else {
             (handler)(item, dialogue).await?;
@@ -308,7 +306,7 @@ async fn route_message<S: Clone + Send + Sync + 'static>(
     next: Next,
 ) -> Result<()> {
     let picked = ctx.message().and_then(|message| flow.pick_message(message));
-    if let Some((message, candidates, key)) = picked {
+    if let (Some(message), Some((candidates, key))) = (ctx.message(), picked) {
         if flow.run(&flow.messages, candidates, message, key, Some(&ctx)).await? {
             return Ok(());
         }
@@ -322,8 +320,8 @@ async fn route_callback_query<S: Clone + Send + Sync + 'static>(
     next: Next,
 ) -> Result<()> {
     let picked = ctx.callback_query().and_then(|query| flow.pick_callback_query(query));
-    if let Some((query, candidates)) = picked {
-        if let Some(key) = flow.callback_query_key(&query).await {
+    if let (Some(query), Some(candidates)) = (ctx.callback_query(), picked) {
+        if let Some(key) = flow.callback_query_key(query).await {
             if flow.run(&flow.callback_queries, candidates, query, key, Some(&ctx)).await? {
                 return Ok(());
             }

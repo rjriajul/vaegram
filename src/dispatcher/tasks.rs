@@ -186,6 +186,11 @@ impl Tasks {
                 }
                 None => None,
             };
+            if permits.is_none() {
+                // Nothing to hand back, so `without_slot` needs to find none.
+                let error = handle(item, callbacks, prepare).await?;
+                return Some((failed(error), (None, done)));
+            }
             let slot = Slot::new(permits.clone(), permit(permits).await, parked);
             let error = SLOT.scope(slot.clone(), handle(item, callbacks, prepare)).await?;
             Some((failed(error), (slot.take(), done)))

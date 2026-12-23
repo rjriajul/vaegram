@@ -84,70 +84,79 @@ impl Runner {
         mtproto::seal(buf, at, &self.auth_key, &self.auth_key_id);
     }
 
-    // Requests move to `pending` before the write, so a failed write re-sends them after the reconnect.
-    fn pack(&mut self) -> bool {
-        let mut msgs: Vec<(Vec<u8>, bool, Option<Pending>)> = Vec::new();
-        let mut size = 0;
-        if !self.acks.is_empty() {
-            let n = self.acks.len().min(MAX_IDS);
-            let mut body = Vec::new();
-            types::MsgsAck { msg_ids: self.acks.drain(..n).collect() }.serialize(&mut body);
+    /// How many service messages and how many requests the next packet has room for, after `acks` bytes of acks.
+    fn room(&self, acks: usize) -> (usize, usize) {
+        let (mut packed, mut size) = if acks > 0 { (1, HEADER + acks) } else { (0, 0) };
+        let mut fits = |body: &[u8]| {
             size += HEADER + body.len();
-            msgs.push((body, false, None));
+            packed += 1;
+            packed == 1 || (packed <= MAX_CONTAINER_MSGS && size <= MAX_CONTAINER_BYTES)
+        };
+        let service = self.service.iter().take_while(|(body, _)| fits(body)).count();
+        // No API request goes out under a temp key that isn't bound yet or is being replaced: the bind goes
+        // alone, service messages (acks, pings, state requests) carry no API call.
+        if service < self.service.len() || self.queue.is_empty() || self.temp_key_stale() {
+            return (service, 0);
         }
         let mut get_file = false;
-        loop {
-            let (len, asks_file) = match (self.service.front(), self.queue.front()) {
-                (Some((body, _)), _) => (body.len(), false),
-                // No API request goes out under a temp key that isn't bound yet or is being replaced: the bind goes
-                // alone, service messages (acks, pings, state requests) carry no API call.
-                (None, Some(p)) if !self.temp_key_stale() => (p.body.len(), is_get_file(&p.body)),
-                _ => break,
-            };
-            let full = msgs.len() == MAX_CONTAINER_MSGS || size + HEADER + len > MAX_CONTAINER_BYTES;
-            if (!msgs.is_empty() && full) || (get_file && asks_file) {
-                break;
-            }
-            get_file |= asks_file;
-            size += HEADER + len;
-            msgs.push(match self.service.pop_front() {
-                Some((body, content_related)) => (body, content_related, None),
-                None => {
-                    let Some(mut p) = self.queue.pop_front() else { break };
-                    (std::mem::take(&mut p.body), true, Some(p))
-                }
-            });
-        }
-
-        if msgs.len() <= 1 {
-            let Some((body, content_related, pending)) = msgs.pop() else { return false };
-            let (msg_id, seq_no) = (self.msg_ids.next(), self.seq.next(content_related));
-            self.seal(msg_id, seq_no, &body);
-            self.sent(msg_id, msg_id, body, pending);
-            return true;
-        }
-        // Inner msg_ids must be lower than the container's.
-        let mut msg_id = self.msg_ids.next_n(msgs.len() + 1);
-        let container = msg_id + 4 * msgs.len() as i64;
-        let at = self.begin();
-        let mut buf = std::mem::take(&mut self.writer.buf);
-        buf.extend_from_slice(&msg_container::ID.to_le_bytes());
-        buf.extend_from_slice(&(msgs.len() as u32).to_le_bytes());
-        for (body, content_related, pending) in msgs {
-            put_header(&mut buf, msg_id, self.seq.next(content_related), body.len());
-            buf.extend_from_slice(&body);
-            self.sent(msg_id, container, body, pending);
-            msg_id += 4;
-        }
-        self.writer.buf = buf;
-        let seq_no = self.seq.next(false);
-        self.seal_at(at, container, seq_no);
-        true
+        let requests = self.queue.iter().take_while(|p| {
+            let second = is_get_file(&p.body) && std::mem::replace(&mut get_file, true);
+            !second && fits(&p.body)
+        });
+        (service, requests.count())
     }
 
-    fn sent(&mut self, msg_id: i64, container: i64, body: Vec<u8>, pending: Option<Pending>) {
-        if let Some(p) = pending {
-            self.pending.insert(msg_id, Pending { body, container, acked: false, ..p });
+    // Requests move to `pending` before the write, so a failed write re-sends them after the reconnect.
+    fn pack(&mut self) -> bool {
+        // One whose caller gave up while it waited out a reconnect never goes: the caller may have sent it anew.
+        self.drop_unsent();
+        let mut acks = Vec::new();
+        if !self.acks.is_empty() {
+            let n = self.acks.len().min(MAX_IDS);
+            types::MsgsAck { msg_ids: self.acks.drain(..n).collect() }.serialize(&mut acks);
         }
+        let (service, requests) = self.room(acks.len());
+        let acks = (!acks.is_empty()).then_some((acks, false));
+        let count = acks.iter().len() + service + requests;
+        if count == 0 {
+            return false;
+        }
+
+        if requests > 0 {
+            self.asked.get_or_insert_with(tokio::time::Instant::now);
+        }
+        // A message alone is the packet's own; more go in a container, whose msg_id must be above theirs.
+        let contained = count > 1;
+        let mut msg_id = self.msg_ids.next_n(count + usize::from(contained));
+        let outer = if contained { msg_id + 4 * count as i64 } else { msg_id };
+        let mut seq_no = 0;
+        let at = self.begin();
+        let mut buf = std::mem::take(&mut self.writer.buf);
+        if contained {
+            buf.extend_from_slice(&msg_container::ID.to_le_bytes());
+            buf.extend_from_slice(&(count as u32).to_le_bytes());
+        }
+        let mut put = |body: &[u8], seq: i32| {
+            if contained {
+                put_header(&mut buf, msg_id, seq, body.len());
+            }
+            buf.extend_from_slice(body);
+            seq_no = seq;
+            msg_id += 4;
+            msg_id - 4
+        };
+        for (body, content_related) in acks.into_iter().chain(self.service.drain(..service)) {
+            put(&body, self.seq.next(content_related));
+        }
+        for p in self.queue.drain(..requests) {
+            let msg_id = put(&p.body, self.seq.next(true));
+            self.pending.insert(msg_id, Pending { container: outer, acked: false, ..p });
+        }
+        self.writer.buf = buf;
+        if contained {
+            seq_no = self.seq.next(false);
+        }
+        self.seal_at(at, outer, seq_no);
+        true
     }
 }

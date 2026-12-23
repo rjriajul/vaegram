@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use super::Menu;
 use crate::errors::Result;
@@ -10,12 +11,13 @@ use crate::types::CallbackQuery;
 pub struct MenuPress {
     menu: Menu,
     payload: String,
-    query: CallbackQuery,
+    // Shared: every handler that takes the press gets a clone.
+    query: Arc<CallbackQuery>,
 }
 
 impl MenuPress {
     pub(super) fn new(menu: Menu, payload: String, query: CallbackQuery) -> Self {
-        MenuPress { menu, payload, query }
+        MenuPress { menu, payload, query: Arc::new(query) }
     }
 
     /// The page the press is on, to render its keyboard or read its text.
@@ -42,16 +44,21 @@ impl MenuPress {
     /// Edits the pressed message to this page. With a page text, the text and keyboard change in one request; without
     /// one, only the keyboard changes and the message keeps its text. A message that already shows the page is fine.
     pub async fn refresh(&self) -> Result<()> {
-        let keyboard = self.menu.keyboard()?;
-        let edited = match self.menu.page_text() {
-            Some(text) => self.query.edit_message_text(text.clone()).reply_markup(keyboard).await,
-            None => self.query.edit_message_reply_markup(Some(keyboard)).await,
-        };
-        match edited {
-            // The page is already there, as after a double tap.
-            Err(error) if error.is_message_not_modified() => Ok(()),
-            edited => edited,
-        }
+        show(&self.menu, &self.query).await
+    }
+}
+
+/// Edits the message `query` is about to the page `menu`, for [`MenuPress::refresh`].
+pub(super) async fn show(menu: &Menu, query: &CallbackQuery) -> Result<()> {
+    let keyboard = menu.keyboard()?;
+    let edited = match menu.page_text() {
+        Some(text) => query.edit_message_text(text.clone()).reply_markup(keyboard).await,
+        None => query.edit_message_reply_markup(Some(keyboard)).await,
+    };
+    match edited {
+        // The page is already there, as after a double tap.
+        Err(error) if error.is_message_not_modified() => Ok(()),
+        edited => edited,
     }
 }
 

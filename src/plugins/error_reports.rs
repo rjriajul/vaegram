@@ -19,8 +19,8 @@
 //! - A panic's report names the kind of update and the chat, without the user or message.
 //! - A report made as the program ends, such as of an `on_stop` error, may be lost.
 //! - An included router with an `on_error` of its own keeps its handlers' errors from this plugin.
-//! - [`include_text`](ErrorReports::include_text) covers the errors of message handlers. Those of next-step handlers
-//!   and album handlers come without the text.
+//! - [`include_text`](ErrorReports::include_text) covers the errors of message handlers. Those of next-step handlers,
+//!   album handlers and another plugin's `outer_middleware` come without the text.
 //! - The error's text is sent as it is: keep secrets and private data out of your errors.
 
 use std::collections::{HashMap, VecDeque};
@@ -127,7 +127,7 @@ impl Plugin for ErrorReports {
             }
         });
         if include_text {
-            setup.outer_middleware(move |ctx: UpdateContext, next: Next| {
+            setup.around_handlers(move |ctx: UpdateContext, next: Next| {
                 let reporter = reporter.clone();
                 async move { reporter.keep_text(ctx, next).await }
             });
@@ -159,9 +159,9 @@ impl Reporter {
     async fn keep_text(&self, ctx: UpdateContext, next: Next) -> Result<()> {
         let kind = ctx.kind();
         let message = ctx.message().and_then(|m| {
-            let text = m.caption().unwrap_or_else(|| m.text());
-            let text: String = text.chars().take(TEXT_CHARS).collect();
-            (!text.is_empty()).then(|| ((kind, ctx.chat_id(), Some(m.id)), text))
+            let text = m.content();
+            let end = text.char_indices().nth(TEXT_CHARS).map_or(text.len(), |(end, _)| end);
+            (end > 0).then(|| ((kind, ctx.chat_id(), Some(m.id)), text[..end].to_owned()))
         });
         let result = next.run(ctx).await;
         if let (Err(_), Some(message)) = (&result, message) {

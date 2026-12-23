@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use vaegram::enums::ClientEvent;
 use vaegram::handlers::{Next, UpdateContext, UpdateKind};
-use vaegram::plugins::{Plugin, Setup};
+use vaegram::plugins::{Gate, Glance, Plugin, Setup};
 use vaegram::prelude::*;
-use vaegram::test::{TestCallbackQuery, TestMessage};
+use vaegram::test::{TestCallbackQuery, TestChat, TestMessage, TestUser};
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -400,6 +400,127 @@ async fn hooks_start_before_the_bots_and_stop_after_it_and_background_work_ends(
     })
     .await
     .expect("the background task outlived run");
+}
+
+#[tokio::test]
+async fn a_gate_is_asked_once_and_sees_the_same_with_a_listener_open() {
+    let mut seen = Vec::new();
+    for listening in [false, true] {
+        let (client, recorder) = Client::recording();
+        let log = Log::default();
+        let asked = log.clone();
+        let gate = move |setup: &mut Setup| {
+            setup.gate(move |update: &mut Glance<'_>| {
+                let ids = (update.chat_id(), update.user_id(), update.sender_id(), update.message_id());
+                let texts = (update.text(), update.callback_data(), update.media_group_id());
+                let marks = [update.is_outgoing(), update.is_service(), update.is_channel_post()];
+                let more = [update.is_automatic_forward(), update.is_direct_messages()];
+                let kinds = (update.kind(), update.chat_type());
+                note(&asked, format!("{ids:?} {texts:?} {marks:?} {more:?} {kinds:?}"));
+                Gate::pass()
+            });
+            Ok(())
+        };
+        client.plugin(With("gate", gate)).unwrap();
+        client.on_message(filters::command("start"), |_| async { Ok(()) });
+        client.on_callback_query(filters::data("go"), |_| async { Ok(()) });
+        let waiting = client.clone();
+        let waiting = listening.then(|| {
+            tokio::spawn(async move {
+                tokio::join!(waiting.listen::<Message>().chat(99), waiting.listen::<CallbackQuery>().chat(99))
+            })
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(waiting.as_ref().is_none_or(|waiting| !waiting.is_finished()), "nobody listens");
+
+        let group = TestChat::supergroup(20);
+        recorder.feed(TestMessage::private(7, "/start")).await;
+        recorder.feed(TestMessage::in_chat(group.clone(), TestUser::new(7), "hi").reply_to(3)).await;
+        recorder.feed(TestMessage::private(7, "mine").outgoing(true)).await;
+        recorder.feed(TestCallbackQuery::new(7, group.id(), 5, "go")).await;
+        recorder.feed(TestCallbackQuery::new(7, group.id(), 5, "other")).await;
+        let lines = lines(&log);
+        assert_eq!(lines.len(), 5, "{lines:#?}");
+        seen.push(lines);
+        if let Some(waiting) = waiting {
+            waiting.abort();
+        }
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+#[tokio::test]
+async fn what_a_gate_keeps_or_panics_on_reaches_no_handler_and_no_later_gate() {
+    let (client, recorder) = Client::recording();
+    let log = Log::default();
+    let (panics, later, taken, unhandled) = (log.clone(), log.clone(), log.clone(), log.clone());
+    let first = move |setup: &mut Setup| {
+        setup.gate(|update: &mut Glance<'_>| match update.text() {
+            "keep" => Gate::keep(),
+            "panic" => panic!("the gate broke"),
+            _ => Gate::pass(),
+        });
+        setup.on_event(move |event| {
+            if let ClientEvent::HandlerPanicked { chat_id, message, .. } = event {
+                note(&panics, format!("{chat_id:?} {}", message.as_deref().unwrap_or_default()));
+            }
+        });
+        Ok(())
+    };
+    let second = move |setup: &mut Setup| {
+        setup.gate(move |update: &mut Glance<'_>| {
+            note(&later, format!("gate {}", update.text()));
+            Gate::pass()
+        });
+        Ok(())
+    };
+    client.plugin(With("first", first)).unwrap();
+    client.plugin(With("second", second)).unwrap();
+    client.on_message(filters::command("start"), move |_| {
+        note(&taken, "start");
+        async { Ok(()) }
+    });
+    client.on_unhandled_update(filters::all(), move |_| {
+        note(&unhandled, "unhandled");
+        async { Ok(()) }
+    });
+    for (text, expected) in [
+        ("/start", &["gate /start", "start"][..]),
+        ("hi", &["gate hi", "unhandled"]),
+        ("keep", &[]),
+        ("panic", &["Some(7) the gate broke"]),
+    ] {
+        recorder.feed(TestMessage::private(7, text)).await;
+        assert_eq!(lines(&log), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn around_handlers_runs_for_updates_a_handler_takes_and_can_keep_them() {
+    let (client, recorder) = Client::recording();
+    let log = Log::default();
+    let (around, taken) = (log.clone(), log.clone());
+    let plugin = move |setup: &mut Setup| {
+        setup.around_handlers(move |ctx: UpdateContext, next: Next| {
+            note(&around, "around");
+            async move { if ctx.user_id() == Some(13) { Ok(()) } else { next.run(ctx).await } }
+        });
+        let mut router = Router::new();
+        router.on_message(filters::command("other"), |_| async { Ok(()) });
+        setup.include_router(router);
+        Ok(())
+    };
+    client.plugin(With("around", plugin)).unwrap();
+    client.on_message(filters::command("start"), move |_| {
+        note(&taken, "start");
+        async { Ok(()) }
+    });
+    recorder.feed(TestMessage::private(7, "hi")).await;
+    assert_eq!(lines(&log), [""; 0]);
+    recorder.feed(TestMessage::private(7, "/start")).await;
+    assert_eq!(lines(&log), ["around", "start"]);
+    recorder.feed(TestMessage::private(13, "/start")).await;
+    assert_eq!(lines(&log), ["around"]);
 }
 
 #[tokio::test]

@@ -5,15 +5,17 @@
 
 mod bot_api_stub;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bot_api_stub::{Answer, Call, Stub, TOKEN, error, fixture, number, run, stopped, unix_now};
+use bot_api_stub::{Answer, Call, Stub, TOKEN, error, fixture, message, number, run, stopped, unix_now};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use vaegram::bot_api::{Webhook, WebhookResponse};
-use vaegram::types::FileSource;
+use vaegram::session::{RetryContext, RetryPolicy};
+use vaegram::types::{FileSource, InputMedia};
 use vaegram::{Client, Error, filters};
 
 /// The chat every test's update comes from.
@@ -231,6 +233,173 @@ async fn a_429_on_a_photo_send_is_slept_off_and_sent_again() {
     assert_eq!(sent, 2, "the send went out {sent} times");
     let gap = times[1] - times[0];
     assert!(gap >= Duration::from_millis(900), "the retry came after {gap:?}");
+}
+
+// Every call that takes its own way to the Bot API follows that policy, not only the sends of one file.
+#[tokio::test]
+async fn a_429_on_an_album_a_media_edit_and_a_copy_is_slept_off_too() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let record = seen.clone();
+    let answer = Arc::new(move |call: &Call| -> Option<Result<Value, Value>> {
+        if !matches!(call.method.as_str(), "sendMediaGroup" | "editMessageMedia" | "copyMessage") {
+            return None;
+        }
+        let mut seen = record.lock().unwrap();
+        let first = !seen.contains(&call.method);
+        seen.push(call.method.clone());
+        if first {
+            return Some(Err(json!({
+                "ok": false,
+                "error_code": 429,
+                "description": "Too Many Requests: retry after 1",
+                "parameters": { "retry_after": 1 }
+            })));
+        }
+        (call.method == "sendMediaGroup").then(|| Ok(json!([message(1, &call.body), message(2, &call.body)])))
+    });
+    let stub = Stub::with(vec![], answer).await;
+    let client = stub.client("bot_api_nasty_runtime").await;
+    let photo = || InputMedia::photo(FileSource::url("https://example.com/cat.jpg").unwrap());
+
+    let (album, edited, copied) = tokio::join!(
+        async { client.send_media_group(USER, [photo(), photo()]).await },
+        async { client.edit_message_media(USER, 50, photo()).await },
+        async { client.copy_message(USER, USER, 50).await },
+    );
+    assert_eq!(album.unwrap().len(), 2);
+    assert_eq!(edited.unwrap().id, 50);
+    copied.unwrap();
+    let mut seen = seen.lock().unwrap().clone();
+    seen.sort();
+    let twice = ["copyMessage", "copyMessage", "editMessageMedia", "editMessageMedia"];
+    assert_eq!(seen, [&twice[..], &["sendMediaGroup", "sendMediaGroup"]].concat());
+}
+
+// Each try sends the file as it is then: one replaced by a longer one during the wait isn't cut to the old length.
+#[tokio::test]
+async fn a_file_replaced_before_the_retry_goes_whole() {
+    let path = std::env::temp_dir().join(format!("vaegram-replaced-{}.txt", std::process::id()));
+    std::fs::write(&path, b"short").unwrap();
+    let replaced = path.clone();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let answer = Arc::new(move |call: &Call| -> Option<Result<Value, Value>> {
+        if call.method != "sendDocument" || tries.fetch_add(1, Ordering::SeqCst) > 0 {
+            return None;
+        }
+        std::fs::write(&replaced, b"a good deal longer").unwrap();
+        Some(Err(json!({
+            "ok": false,
+            "error_code": 429,
+            "description": "Too Many Requests: retry after 1",
+            "parameters": { "retry_after": 1 }
+        })))
+    });
+    let mut stub = Stub::with(vec![], answer).await;
+    let client = stub.client("bot_api_nasty_runtime").await;
+
+    let sent = client.send_document(USER, &path).await;
+    std::fs::remove_file(&path).unwrap();
+    sent.unwrap();
+    assert_eq!(stub.next().await.files[0].data, b"short");
+    assert_eq!(stub.next().await.files[0].data, b"a good deal longer");
+}
+
+/// Sends a request that failed with an I/O error twice more.
+struct TwiceMore;
+
+impl RetryPolicy for TwiceMore {
+    fn should_retry(&self, ctx: &RetryContext<'_>) -> ControlFlow<(), Duration> {
+        if matches!(ctx.error, Error::Io(_)) && ctx.fail_count <= 2 {
+            return ControlFlow::Continue(Duration::ZERO);
+        }
+        ControlFlow::Break(())
+    }
+}
+
+// Telegram posted the message, only its answer can't be read: sending it again would post it twice, whatever the policy.
+#[tokio::test]
+async fn a_send_whose_answer_can_t_be_read_is_not_repeated() {
+    let sends = Arc::new(AtomicUsize::new(0));
+    let count = sends.clone();
+    let answer = Arc::new(move |call: &Call| -> Option<Result<Value, Value>> {
+        ["sendPhoto", "sendMessage"].contains(&call.method.as_str()).then(|| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({}))
+        })
+    });
+    let stub = Stub::with(vec![], answer).await;
+    let client = Client::builder("bot_api_nasty_runtime", 1, "hash")
+        .bot_api(TOKEN)
+        .bot_api_url(&stub.url)
+        .retry_policy(TwiceMore)
+        .start()
+        .await
+        .unwrap();
+    let photo = FileSource::url("https://example.com/cat.jpg").unwrap();
+
+    let Err(error) = client.send_photo(USER, photo).await else { panic!("the answer was read") };
+    assert!(matches!(error, Error::Io(_)), "{error:?}");
+    assert_eq!(sends.swap(0, Ordering::SeqCst), 1, "the photo was posted again");
+    let Err(error) = client.send_message(USER, "hi").await else { panic!("the answer was read") };
+    assert!(matches!(error, Error::Io(_)), "{error:?}");
+    assert_eq!(sends.load(Ordering::SeqCst), 1, "the text was posted again");
+}
+
+// The Bot API edits a text and a caption by two methods. Once an answer told which one a message takes, the next edit
+// asks for that one alone, and a wrong guess still ends in the right edit.
+#[tokio::test]
+async fn the_second_edit_of_a_caption_takes_one_request() {
+    let is_text = Arc::new(AtomicBool::new(false));
+    let turned = is_text.clone();
+    let answer = Arc::new(move |call: &Call| -> Option<Result<Value, Value>> {
+        let refused = match (call.method.as_str(), turned.load(Ordering::SeqCst)) {
+            ("editMessageText", false) => "Bad Request: there is no text in the message to edit",
+            ("editMessageCaption", true) => "Bad Request: there is no caption in the message to edit",
+            _ => return None,
+        };
+        Some(Err(error(400, refused)))
+    });
+    let mut stub = Stub::with(vec![], answer).await;
+    let client = stub.client("bot_api_nasty_runtime").await;
+
+    client.edit_message_caption(USER, 50, "one").await.unwrap();
+    client.edit_message_caption(USER, 50, "two").await.unwrap();
+    is_text.store(true, Ordering::SeqCst);
+    client.edit_message_text(USER, 50, "three").await.unwrap();
+    client.edit_message_text(USER, 50, "four").await.unwrap();
+
+    let mut calls = Vec::new();
+    for _ in 0..6 {
+        let call = stub.next().await;
+        let text = call.body.get("text").or(call.body.get("caption")).cloned().unwrap_or_default();
+        calls.push((call.method, text.as_str().unwrap_or_default().to_owned()));
+    }
+    let calls: Vec<_> = calls.iter().map(|(method, text)| (method.as_str(), text.as_str())).collect();
+    let expected = [
+        ("editMessageText", "one"),
+        ("editMessageCaption", "one"),
+        ("editMessageCaption", "two"),
+        ("editMessageCaption", "three"),
+        ("editMessageText", "three"),
+        ("editMessageText", "four"),
+    ];
+    assert_eq!(calls, expected);
+}
+
+// Users are looked up several at once; each still comes back in its own place, and an unknown one as `None`.
+#[tokio::test]
+async fn users_looked_up_together_come_back_in_order() {
+    let answer = Arc::new(|call: &Call| -> Option<Result<Value, Value>> {
+        let unknown = call.method == "getChat" && number(&call.body["chat_id"]) == 13;
+        unknown.then(|| Err(error(400, "Bad Request: chat not found")))
+    });
+    let stub = Stub::with(vec![], answer).await;
+    let client = stub.client("bot_api_nasty_runtime").await;
+
+    let users = client.get_users(1..=20i64).await.unwrap();
+    let ids: Vec<i64> = users.iter().map(|user| user.as_ref().map_or(0, |user| user.id)).collect();
+    let expected: Vec<i64> = (1..=20).map(|id| if id == 13 { 0 } else { id }).collect();
+    assert_eq!(ids, expected);
 }
 
 // The next poll's offset is one past the highest update id of the batch it took.

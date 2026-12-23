@@ -22,10 +22,21 @@ const MAX_RETRIES: u32 = 5;
 // may not bring back: channel updates, which it returns only when it chooses to, and updates that move no counter.
 pub(super) const MAX_PENDING: usize = 1024;
 
+/// The channel whose box `update` belongs to; `None` for the account's own.
 pub(super) fn channel_of(update: &base::Update) -> Option<i64> {
-    let message = match update {
-        base::Update::UpdateNewChannelMessage(u) => &u.message,
-        base::Update::UpdateEditChannelMessage(u) => &u.message,
+    fn chat(message: &base::Message) -> Option<&base::Peer> {
+        match message {
+            base::Message::Message(m) => Some(&m.peer_id),
+            base::Message::MessageService(m) => Some(&m.peer_id),
+            base::Message::MessageEmpty(m) => m.peer_id.as_ref(),
+        }
+    }
+    let peer = match update {
+        base::Update::UpdateNewChannelMessage(u) => chat(&u.message)?,
+        base::Update::UpdateEditChannelMessage(u) => chat(&u.message)?,
+        // One constructor for every chat, numbered by the box its chat is in:
+        // https://github.com/TelegramMessenger/widget-sandbox/blob/main/docs/tgw-format.md
+        base::Update::UpdateMessageWidgetData(u) => &u.peer,
         base::Update::UpdateDeleteChannelMessages(u) => return Some(u.channel_id),
         base::Update::UpdateChannelWebPage(u) => return Some(u.channel_id),
         base::Update::UpdatePinnedChannelMessages(u) => return Some(u.channel_id),
@@ -37,11 +48,6 @@ pub(super) fn channel_of(update: &base::Update) -> Option<i64> {
             };
         }
         _ => return None,
-    };
-    let peer = match message {
-        base::Message::Message(m) => &m.peer_id,
-        base::Message::MessageService(m) => &m.peer_id,
-        base::Message::MessageEmpty(m) => m.peer_id.as_ref()?,
     };
     match peer {
         base::Peer::PeerChannel(p) => Some(p.channel_id),
@@ -570,6 +576,28 @@ mod tests {
 
     fn offline() -> Error {
         Error::Io(std::io::Error::other("offline"))
+    }
+
+    #[test]
+    fn a_widget_update_moves_the_counter_of_the_chat_it_names() {
+        use crate::utils::{get_channel_id, get_peer};
+        let widget = |chat: i64, pts| {
+            base::Update::UpdateMessageWidgetData(Box::new(types::UpdateMessageWidgetData {
+                peer: get_peer(chat),
+                msg_id: 1,
+                public_data: None,
+                public_data_hash: None,
+                chat_data: None,
+                pts,
+                pts_count: 1,
+            }))
+        };
+        let (mut t, e) = (tracker(10, 0, 0), Arc::default());
+        t.state.channels.insert(5, 500);
+        t.update(widget(get_channel_id(5), 501), &e, false);
+        assert_eq!((delivered(&mut t), t.state.pts, t.state.channels[&5]), (vec![501], 10, 501));
+        t.update(widget(7, 11), &e, false);
+        assert_eq!((delivered(&mut t), t.state.pts, t.state.channels[&5]), (vec![11], 11, 501));
     }
 
     #[test]

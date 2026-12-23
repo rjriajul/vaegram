@@ -149,10 +149,10 @@ async fn keeps_each_get_file_in_a_container_of_its_own() {
 #[tokio::test]
 async fn forgets_abandoned_requests() {
     let (mut r, mut frames, _updates) = runner().await;
-    drop(request(&mut r, ping(1)));
-    drop(request(&mut r, ping(2)));
+    let given_up = [request(&mut r, ping(1)), request(&mut r, ping(2))];
     let mut live = request(&mut r, ping(3));
     r.flush().await.unwrap();
+    drop(given_up);
     let (_, _, body) = recv(&mut frames, &r).await;
     let ids: Vec<i64> = msg_container::parse(&body).unwrap().iter().map(|m| m.msg_id).collect();
 
@@ -174,6 +174,19 @@ async fn forgets_abandoned_requests() {
     let (_, _, body) = recv(&mut frames, &r).await;
     assert_eq!(msg_container::parse(&body).unwrap().len(), 3);
     assert_eq!(r.pending.values().map(|p| &p.body).collect::<Vec<_>>(), [&ping(3)]);
+}
+
+// A reconnect takes up to half a minute, and a caller that gave up meanwhile may have sent the same anew.
+#[tokio::test]
+async fn a_request_given_up_on_before_it_went_out_never_goes() {
+    let (mut r, mut frames, _updates) = runner().await;
+    let given_up = request(&mut r, ping(1));
+    let _live = request(&mut r, ping(2));
+    drop(given_up);
+    r.resend_pending().await.unwrap();
+    let (_, _, body) = recv(&mut frames, &r).await;
+    let sent: Vec<Vec<u8>> = msg_container::parse(&body).unwrap().iter().map(|m| m.body.to_vec()).collect();
+    assert!(sent.contains(&ping(2)) && !sent.contains(&ping(1)), "{sent:?}");
 }
 
 async fn reconnect_with_one_unacked(r: &mut Runner, frames: &mut Frames) -> (i64, i64, Vec<oneshot::Receiver<Answer>>) {
@@ -354,8 +367,113 @@ async fn idle_silence_is_not_probed() {
     assert_eq!(recv(&mut frames, &r).await.2, ping(1));
 }
 
+#[tokio::test]
+async fn a_request_after_a_quiet_spell_gets_its_full_time() {
+    let (mut r, _frames, _updates) = runner().await;
+    tokio::time::pause();
+    tokio::time::advance(PROBE_DEAD_AFTER * 2).await;
+    let _rx = request(&mut r, ping(1));
+    r.flush().await.unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    r.tick().await.expect("dropped a second after the request went out");
+    assert!(!r.probed);
+    tokio::time::advance(PROBE_DEAD_AFTER).await;
+    assert!(matches!(r.tick().await, Err(Error::Disconnected)));
+}
+
+#[tokio::test]
+async fn requests_that_keep_coming_do_not_keep_a_dead_connection() {
+    let (mut r, _frames, _updates) = runner().await;
+    tokio::time::pause();
+    tokio::time::advance(PROBE_DEAD_AFTER * 2).await;
+    let (step, mut waiting) = (PROBE_DEAD_AFTER / 4, Vec::new());
+    for sent in 0..=5 {
+        waiting.push(request(&mut r, ping(sent)));
+        r.flush().await.unwrap();
+        tokio::time::advance(step).await;
+        if r.tick().await.is_err() {
+            assert!(sent >= 3, "dropped {} s after the first request", step.as_secs() * (sent as u64 + 1));
+            return;
+        }
+    }
+    panic!("each new request put off the end of a link that answers none");
+}
+
+/// A main connection's runner with a request waiting, over a pipe a paused clock can run, and the server's end of it.
+async fn waiting_runner() -> (Runner, tokio::io::DuplexStream, oneshot::Receiver<Answer>, i64) {
+    let (ours, mut server) = tokio::io::duplex(1 << 20);
+    let end = Mutex::new(Some(ours));
+    let factory = move |_: std::net::SocketAddr| {
+        let stream = end.lock().unwrap().take();
+        async move { stream.ok_or_else(|| std::io::Error::other("one connection only")) }
+    };
+    let options = Options::new().transport(crate::connection::Transport::Intermediate).connection_factory(factory);
+    let dc = Dc { id: 2, addr: "127.0.0.1:1".parse().unwrap(), test: false, media: false };
+    let conn = Connection::connect(&dc, &options).await.unwrap();
+    let key = ([7; 256], Salt::default(), true);
+    let mut r = Runner::new(dc, Arc::new(options), conn, key, Arc::default(), Some(mpsc::channel(8).0));
+    let waiting = request(&mut r, ping(1));
+    r.flush().await.unwrap();
+    server.read_exact(&mut [0; 4]).await.unwrap();
+    let sent = next_messages(&mut server, &(r.auth_key, r.auth_key_id, r.session_id)).await;
+    (r, server, waiting, sent[0].0)
+}
+
+// A handler that blocks the runtime's one thread keeps the connection's task from reading: that isn't silence.
+#[tokio::test(start_paused = true)]
+async fn an_answer_not_read_yet_keeps_the_connection() {
+    let (mut r, mut server, mut waiting, msg_id) = waiting_runner().await;
+    let packet = from_server(&r, (internals::now() << 32) | 1, &rpc_result(msg_id, b"pong"));
+    server.write_u32_le(packet.len() as u32).await.unwrap();
+    server.write_all(&packet).await.unwrap();
+    tokio::time::advance(PROBE_DEAD_AFTER + Duration::from_secs(1)).await;
+    r.tick().await.expect("dropped with the answer in the socket");
+    assert_eq!(waiting.try_recv().unwrap().unwrap(), b"pong");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_main_connection_still_reading_a_big_answer_is_alive() {
+    let (mut r, mut server, _waiting, _) = waiting_runner().await;
+    // A 1 MiB answer at MIN_RATE takes longer than PROBE_DEAD_AFTER.
+    server.write_all(&(1u32 << 20).to_le_bytes()).await.unwrap();
+    let step = PROBE_AFTER - Duration::from_secs(1);
+    let part = vec![0; (crate::connection::MIN_RATE * step.as_secs()) as usize];
+    for _ in 0..4 {
+        tokio::time::advance(step).await;
+        server.write_all(&part).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_millis(1), r.reader.recv()).await;
+        r.tick().await.expect("dropped in the middle of the answer");
+    }
+    tokio::time::advance(PROBE_DEAD_AFTER + Duration::from_secs(1)).await;
+    assert!(r.tick().await.is_err(), "the rest never came, and the link is kept");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_trickle_does_not_keep_a_main_connection() {
+    let (mut r, mut server, _waiting, _) = waiting_runner().await;
+    server.write_all(&(16u32 << 20).to_le_bytes()).await.unwrap();
+    for _ in 0..3 {
+        tokio::time::advance(PROBE_DEAD_AFTER - Duration::from_secs(1)).await;
+        server.write_all(&[0]).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_millis(1), r.reader.recv()).await;
+        if r.tick().await.is_err() {
+            return;
+        }
+    }
+    panic!("a byte every 19 s keeps the connection");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_frame_in_the_socket_does_not_keep_a_dead_connection() {
+    let (mut r, mut server, _waiting, _) = waiting_runner().await;
+    tokio::time::advance(PROBE_DEAD_AFTER + Duration::from_secs(1)).await;
+    // A 4-byte frame that isn't an error code: dropped, and no sign of the server.
+    server.write_all(&[4, 0, 0, 0, 0, 0, 0, 0]).await.unwrap();
+    assert!(matches!(r.tick().await, Err(Error::Disconnected)));
+}
+
 /// A transfer connection's runner, with the server's end of it to write to.
-async fn transfer_runner() -> (Runner, tokio::net::TcpStream) {
+async fn transfer_runner() -> (Runner, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let options = Options::new().transport(crate::connection::Transport::Intermediate);
     let dc = Dc { id: 2, addr: listener.local_addr().unwrap(), test: false, media: false };
@@ -574,15 +692,32 @@ async fn bad_seqno_resyncs_and_resends() {
 }
 
 #[tokio::test]
-async fn bad_salt_for_a_container_resends_every_request() {
+async fn bad_salt_for_a_container_resends_every_request_in_order() {
     let (mut r, mut frames, _updates) = runner().await;
-    let _rx: Vec<_> = (0..2).map(|i| request(&mut r, ping(i))).collect();
+    let _rx: Vec<_> = (0..12).map(|i| request(&mut r, ping(i))).collect();
     r.flush().await.unwrap();
     let (bad_msg_id, bad_msg_seqno, _) = recv(&mut frames, &r).await;
 
     let salt = types::BadServerSalt { bad_msg_id, bad_msg_seqno, error_code: 48, new_server_salt: 1 };
     r.handle_message(1, 0, &salt.to_bytes());
-    assert_eq!((r.salt(), r.queue.len(), r.pending.len()), (1, 2, 0));
+    assert_eq!((r.salt(), r.pending.len()), (1, 0));
+    assert!(r.queue.iter().map(|p| &p.body).eq(&(0..12).map(ping).collect::<Vec<_>>()), "resent out of order");
+}
+
+#[tokio::test]
+async fn a_new_session_resends_in_order_and_only_what_was_lost() {
+    let (mut r, mut frames, _updates) = runner().await;
+    let _lost: Vec<_> = (0..12).map(|i| request(&mut r, ping(i))).collect();
+    r.flush().await.unwrap();
+    let _ = recv(&mut frames, &r).await;
+    let _got: Vec<_> = (12..15).map(|i| request(&mut r, ping(i))).collect();
+    r.flush().await.unwrap();
+    // The server made the session for the second container: its messages, below its msg_id, arrived.
+    let (first_msg_id, _, _) = recv(&mut frames, &r).await;
+    let created = types::NewSessionCreated { first_msg_id, unique_id: 1, server_salt: 2 };
+    r.handle_message(1, 0, &created.to_bytes());
+    assert!(r.queue.iter().map(|p| &p.body).eq(&(0..12).map(ping).collect::<Vec<_>>()), "{} resent", r.queue.len());
+    assert_eq!(r.pending.len(), 3);
 }
 
 #[tokio::test]
@@ -751,6 +886,44 @@ async fn stored_key_with_a_right_clock_turns_the_time_window_on() {
     assert!(!r.fresh(((now - 600) << 32) | 1, &ping(1)));
 }
 
+// The machine starts with its clock an hour ahead, which the server's first answer corrects for; then NTP sets it
+// right, and the offset is an hour off.
+#[tokio::test]
+async fn a_local_clock_set_right_does_not_shut_the_server_out() {
+    let (mut r, _frames, _updates) = runner_with(Salt { value: 0, time_offset: -3600 }).await;
+    let now = internals::now();
+    r.clock.0 = now + 3600;
+    assert!(r.fresh((now << 32) | 1, &ping(1)), "the server's messages are refused until our ids are too old for it");
+    assert!((r.learned.time_offset.load(std::sync::atomic::Ordering::Relaxed)).abs() <= 1);
+    assert!(((r.msg_ids.next() >> 32) - now).abs() <= 1);
+    assert!(!r.fresh(((now - 600) << 32) | 1, &ping(1)), "the time window was lifted");
+}
+
+// A suspend stops the time since boot but not the wall clock, so it looks like a clock set ahead; the offset is right.
+#[tokio::test]
+async fn an_old_message_after_a_suspend_does_not_move_the_clock() {
+    let (mut r, _frames, _updates) = runner().await;
+    let now = internals::now();
+    r.clock.0 = now - 290;
+    assert!(!r.fresh(((now - 310) << 32) | 1, &ping(1)));
+    assert_eq!(r.msg_ids.time_offset, 0);
+    assert!(r.fresh((now << 32) | 1, &ping(1)), "the server's messages are refused after a suspend");
+}
+
+#[tokio::test]
+async fn a_refused_message_does_not_move_the_clock() {
+    let (mut r, _frames, _updates) = runner_with(Salt { value: 0, time_offset: -3600 }).await;
+    let now = internals::now();
+    let seen = (now << 32) | 1;
+    r.server_msg_ids.record([seen]);
+    // The local clock was set back, so a good message would move the offset.
+    r.clock.0 = now + 3600;
+    for refused in [seen, seen + 3] {
+        assert!(!r.fresh(refused, &ping(1)));
+        assert_eq!(r.msg_ids.time_offset, -3600, "a refused message moved the clock");
+    }
+}
+
 // A packet the server sends `r`.
 fn from_server(r: &Runner, msg_id: i64, body: &[u8]) -> Vec<u8> {
     super::replay::seal(&r.auth_key, &r.auth_key_id, &r.session_id, msg_id, 0, body)
@@ -819,7 +992,7 @@ async fn a_full_id_set_accepts_a_containers_messages_in_any_order() {
     let body = container(&[second, seen, first], &base::Updates::UpdatesTooLong.to_bytes());
     let packet = from_server(&r, outer, &body);
     r.handle_packet(packet).await.unwrap();
-    assert_eq!(r.acks, vec![second, first], "handled in wire order, and an id seen before is still dropped");
+    assert_eq!(r.acks, vec![seen, second, first], "handled in wire order, and an id seen before only acked again");
     assert!(!r.fresh(first, &ping(1)) && !r.fresh(second, &ping(1)) && !r.fresh(outer, &ping(1)));
 }
 
@@ -834,6 +1007,21 @@ async fn a_msg_id_twice_in_one_container_is_delivered_once() {
     assert_eq!(r.acks, vec![inner]);
     assert!(matches!(updates.rx.try_recv(), Ok(Incoming { updates: base::Updates::UpdatesTooLong, .. })));
     assert!(updates.rx.try_recv().is_err(), "the repeated message was delivered too");
+}
+
+#[tokio::test]
+async fn a_message_repeated_after_its_ack_was_lost_is_acked_again() {
+    let (mut r, _frames, mut updates) = runner().await;
+    let id = (internals::now() << 32) | 1;
+    let update = base::Updates::UpdatesTooLong.to_bytes();
+    let packet = super::replay::seal(&r.auth_key, &r.auth_key_id, &r.session_id, id, 1, &update);
+    r.handle_packet(packet.clone()).await.unwrap();
+    // The ack goes out, in a packet the server refuses for its salt.
+    r.flush().await.unwrap();
+    assert!(r.acks.is_empty());
+    r.handle_packet(packet).await.unwrap();
+    assert_eq!(r.acks, vec![id], "the server is left sending it again");
+    assert!(updates.rx.try_recv().is_ok() && updates.rx.try_recv().is_err(), "delivered once");
 }
 
 #[tokio::test]
@@ -1037,6 +1225,71 @@ async fn a_second_bad_close_in_a_row_waits_at_least_the_first_step_before_dialin
     assert!(waited >= RECONNECT_DELAY, "dialed again after {waited:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn requests_that_reach_a_session_ended_by_a_404_get_the_404() {
+    let (r, mut server, waiting, _) = waiting_runner().await;
+    let (requests, rx) = mpsc::unbounded_channel();
+    let session = Session { control: r.control.clone(), ..Session::local(requests) };
+    server.write_u32_le(4).await.unwrap();
+    server.write_i32_le(-404).await.unwrap();
+    // Whether the runner takes this one in or drops it unread, it gets the code.
+    let first = functions::Ping { ping_id: 2 };
+    let ((), racing) = tokio::join!(r.run(rx), session.invoke(&first));
+    assert!(matches!(racing, Err(Error::Transport(404))), "{racing:?}");
+    assert!(matches!(waiting.await, Ok(Err(Error::Transport(404)))));
+    let late = session.invoke(&functions::Ping { ping_id: 3 }).await;
+    assert!(matches!(late, Err(Error::Transport(404))), "{late:?}");
+    session.close();
+    let closed = session.invoke(&functions::Ping { ping_id: 4 }).await;
+    assert!(matches!(closed, Err(Error::Disconnected)), "{closed:?}");
+}
+
+#[tokio::test]
+async fn a_404_after_a_reconnect_does_not_answer_requests_sent_before_it() {
+    let (mut r, mut frames, _updates, listener) = listening(Salt::default()).await;
+    let before = request(&mut r, ping(1));
+    r.flush().await.unwrap();
+    let _ = recv(&mut frames, &r).await;
+    let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    let (_sender, requests) = mpsc::unbounded_channel();
+    r.reconnect(&requests, false, true).await;
+    let mut server = server.await.unwrap();
+    let after = request(&mut r, ping(2));
+    r.flush().await.unwrap();
+    server.write_u32_le(4).await.unwrap();
+    server.write_i32_le(-404).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), r.run(requests)).await.expect("the runner kept going");
+    assert!(matches!(before.await, Ok(Err(Error::Disconnected))), "it may have run on the first connection");
+    assert!(matches!(after.await, Ok(Err(Error::Transport(404)))));
+}
+
+// The session is closed while the runner gathers requests: what it holds then fails, so it must not go out as well.
+#[tokio::test]
+async fn a_request_gathered_as_the_session_closes_never_goes_out() {
+    let (mut r, mut frames, _updates) = runner().await;
+    let keys = (r.auth_key, r.auth_key_id, r.session_id);
+    let (requests, rx) = mpsc::unbounded_channel();
+    let (answer, waiting) = oneshot::channel();
+    let late = Mutex::new(Some(Request { name: "late", body: ping(2), tag: None, answer }));
+    let (control, sender) = (r.control.clone(), requests.clone());
+    // The runner reports a request whose caller is gone as it takes it: the close and the next request come then.
+    Arc::make_mut(&mut r.options).observer = Some(Observer(Arc::new(move |_: &Call<'_>| {
+        if let Some(late) = late.lock().unwrap().take() {
+            control.close();
+            assert!(sender.send(late).is_ok());
+        }
+    })));
+    let (answer, _) = oneshot::channel();
+    requests.send(Request { name: "gone", body: ping(1), tag: None, answer }).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), r.run(rx)).await.expect("the runner kept going");
+    assert!(matches!(waiting.await, Ok(Err(Error::Disconnected))));
+    // The connection ended with the runner, so this is all it sent.
+    while let Some(packet) = frames.recv().await {
+        let m = mtproto::unpack(&packet, &keys.0, &keys.1, &keys.2, false).unwrap();
+        assert!(!m.body.windows(ping(2).len()).any(|w| w == ping(2)), "a request that failed went out");
+    }
+}
+
 #[tokio::test]
 async fn a_request_racing_close_is_reported_to_the_observer() {
     let (mut r, _frames, _updates) = runner().await;
@@ -1128,7 +1381,7 @@ async fn a_frame_too_short_to_be_encrypted_is_dropped_without_closing() {
 }
 
 // One frame from a raw server socket: the u32 length the transport puts in front, then the sealed packet.
-async fn read_frame(server: &mut TcpStream) -> Vec<u8> {
+async fn read_frame(server: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u8> {
     let len = server.read_u32_le().await.unwrap();
     let mut frame = vec![0; len as usize];
     server.read_exact(&mut frame).await.unwrap();
@@ -1136,7 +1389,10 @@ async fn read_frame(server: &mut TcpStream) -> Vec<u8> {
 }
 
 // The messages in the next frame from `server`, each with its msg_id; a container is flattened.
-async fn next_messages(server: &mut TcpStream, keys: &([u8; 256], [u8; 8], [u8; 8])) -> Vec<(i64, Vec<u8>)> {
+async fn next_messages(
+    server: &mut (impl tokio::io::AsyncRead + Unpin),
+    keys: &([u8; 256], [u8; 8], [u8; 8]),
+) -> Vec<(i64, Vec<u8>)> {
     let m = mtproto::unpack(&read_frame(server).await, &keys.0, &keys.1, &keys.2, false).unwrap();
     match constructor_id(&m.body) {
         Some(msg_container::ID) => {
@@ -2005,6 +2261,35 @@ async fn a_main_connection_nobody_takes_updates_from_still_reconnects() {
     task.abort();
     assert!(dials >= 2, "it never dialed again");
     assert!(reads < 1000, "it spun on the dead link: {reads} reads");
+}
+
+// Telegram answers -429 to an address that opens too many connections; dialing twice a second keeps it at that.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_refuses_every_connection_is_dialed_less_and_less() {
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dialed = dials.clone();
+    let factory = move |_: std::net::SocketAddr| {
+        dialed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            theirs.write_u32_le(4).await.unwrap();
+            theirs.write_i32_le(-429).await.unwrap();
+            while theirs.read(&mut [0; 1024]).await.is_ok_and(|n| n > 0) {}
+        });
+        std::future::ready(Ok(ours))
+    };
+    let options = Options::new().transport(crate::connection::Transport::Intermediate).connection_factory(factory);
+    let dc = Dc { id: 2, addr: "127.0.0.1:1".parse().unwrap(), test: false, media: false };
+    let conn = Connection::connect(&dc, &options).await.unwrap();
+    let key = ([7; 256], Salt::default(), true);
+    let r = Runner::new(dc, Arc::new(options), conn, key, Arc::default(), Some(mpsc::channel(8).0));
+    let (_requests, requests) = mpsc::unbounded_channel();
+    let task = tokio::spawn(r.run(requests));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    task.abort();
+    // At least 0.25, 0.5, 1, 2, 4, 8, 15, 15 and 15 s apart.
+    let dials = dials.load(std::sync::atomic::Ordering::Relaxed);
+    assert!((5..=10).contains(&dials), "{dials} connections in a minute");
 }
 
 // The stress repro F-W3-1: a server 600 s behind the client refuses its msg_ids as too high.

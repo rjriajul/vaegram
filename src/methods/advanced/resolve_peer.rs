@@ -204,6 +204,9 @@ impl Client {
         entities: Vec<base::MessageEntity>,
     ) -> Result<Vec<base::MessageEntity>> {
         use base::MessageEntity as E;
+        if !entities.iter().any(|e| matches!(e, E::MessageEntityMentionName(_) | E::InputMessageEntityMentionName(_))) {
+            return Ok(entities);
+        }
         let mut known: HashMap<i64, Option<base::InputUser>> = HashMap::new();
         let mut resolved = Vec::with_capacity(entities.len());
         for entity in entities {

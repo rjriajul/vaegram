@@ -1,31 +1,63 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::SessionData;
 use super::engine::{PeerRecord, Storage, StorageFuture, StoredState};
 
-// Every peer that claims a username or number, as (updated, id): the greatest one owns it, whatever order the
-// records arrived in.
-type Claims = HashMap<String, BTreeSet<(i64, i64)>>;
-
-/// Everything an engine keeps, with the username and phone indexes. File engines replay into it.
+/// Everything an engine keeps. File engines replay into it.
 #[derive(Default)]
 pub(crate) struct Tables {
     pub(crate) session: Option<SessionData>,
     pub(crate) state: Option<StoredState>,
     peers: HashMap<i64, PeerRecord>,
+    // Made by the first lookup that needs it: a client finds most names in its own cache, and opening a large session
+    // is quicker without.
+    index: OnceLock<Index>,
+}
+
+#[derive(Default)]
+struct Index {
     usernames: Claims,
     phones: Claims,
 }
 
+// Every peer that claims a username or number, nearly always one, as (updated, id): the greatest owns it, whatever
+// order the records arrived in.
+type Claims = HashMap<String, Vec<(i64, i64)>>;
+
+impl Index {
+    fn add(&mut self, p: &PeerRecord) {
+        for username in &p.usernames {
+            claim(&mut self.usernames, username, p);
+        }
+        if let Some(phone) = &p.phone_number {
+            claim(&mut self.phones, phone, p);
+        }
+    }
+
+    fn remove(&mut self, p: &PeerRecord) {
+        for username in &p.usernames {
+            release(&mut self.usernames, username, p);
+        }
+        if let Some(phone) = &p.phone_number {
+            release(&mut self.phones, phone, p);
+        }
+    }
+}
+
 fn claim(claims: &mut Claims, key: &str, p: &PeerRecord) {
-    claims.entry(key.to_owned()).or_default().insert((p.updated, p.id));
+    match claims.get_mut(key) {
+        Some(owners) => owners.push((p.updated, p.id)),
+        None => {
+            claims.insert(key.to_owned(), vec![(p.updated, p.id)]);
+        }
+    }
 }
 
 fn release(claims: &mut Claims, key: &str, p: &PeerRecord) {
     if let Some(owners) = claims.get_mut(key) {
-        owners.remove(&(p.updated, p.id));
+        owners.retain(|&owner| owner != (p.updated, p.id));
         if owners.is_empty() {
             claims.remove(key);
         }
@@ -34,27 +66,18 @@ fn release(claims: &mut Claims, key: &str, p: &PeerRecord) {
 
 impl Tables {
     pub(crate) fn upsert(&mut self, record: PeerRecord) {
-        if let Some(old) = self.peers.remove(&record.id) {
-            for username in &old.usernames {
-                release(&mut self.usernames, username, &old);
+        if let Some(index) = self.index.get_mut() {
+            if let Some(old) = self.peers.get(&record.id) {
+                index.remove(old);
             }
-            if let Some(phone) = &old.phone_number {
-                release(&mut self.phones, phone, &old);
-            }
-        }
-        for username in &record.usernames {
-            claim(&mut self.usernames, username, &record);
-        }
-        if let Some(phone) = &record.phone_number {
-            claim(&mut self.phones, phone, &record);
+            index.add(&record);
         }
         self.peers.insert(record.id, record);
     }
 
     pub(crate) fn clear_peers(&mut self) {
         self.peers.clear();
-        self.usernames.clear();
-        self.phones.clear();
+        self.index = OnceLock::new();
     }
 
     /// Oldest first, so replaying them in this order rebuilds the same tables.
@@ -68,22 +91,36 @@ impl Tables {
         self.peers.get(&id).cloned()
     }
 
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| {
+            let mut index = Index::default();
+            self.peers.values().for_each(|p| index.add(p));
+            index
+        })
+    }
+
     fn owner(&self, claims: &Claims, key: &str) -> Option<PeerRecord> {
-        claims.get(key).and_then(|owners| owners.last()).and_then(|&(_, id)| self.by_id(id))
+        claims.get(key).and_then(|owners| owners.iter().max()).and_then(|&(_, id)| self.by_id(id))
     }
 
     pub(crate) fn by_username(&self, username: &str) -> Option<PeerRecord> {
-        self.owner(&self.usernames, username)
+        self.owner(&self.index().usernames, username)
     }
 
     pub(crate) fn by_phone_number(&self, phone_number: &str) -> Option<PeerRecord> {
-        self.owner(&self.phones, phone_number)
+        self.owner(&self.index().phones, phone_number)
     }
 
     pub(crate) fn export(&self, limit: Option<usize>) -> Vec<PeerRecord> {
         let mut newest: Vec<&PeerRecord> = self.peers.values().collect();
-        newest.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
-        newest.into_iter().take(limit.unwrap_or(usize::MAX)).cloned().collect()
+        let order = |a: &&PeerRecord, b: &&PeerRecord| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id));
+        // Only the ones asked for are sorted: opening wants a few thousand of what may be hundreds of thousands.
+        if let Some(limit) = limit.filter(|&limit| limit < newest.len()) {
+            newest.select_nth_unstable_by(limit, order);
+            newest.truncate(limit);
+        }
+        newest.sort_unstable_by(order);
+        newest.into_iter().cloned().collect()
     }
 }
 

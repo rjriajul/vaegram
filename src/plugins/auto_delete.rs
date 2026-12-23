@@ -46,10 +46,10 @@ use tokio::time::Instant;
 use crate::Client;
 use crate::enums::ChatType;
 use crate::errors::{Error, Result};
-use crate::handlers::{Next, UpdateContext, UpdateKind};
+use crate::handlers::UpdateKind;
 use crate::plugins::captcha::PREFIX as CAPTCHA_PREFIX;
-use crate::plugins::{Plugin, Setup};
-use crate::types::{InlineAction, Message, ReplyMarkup};
+use crate::plugins::{Gate, Glance, Plugin, Setup};
+use crate::types::{Command, InlineAction, Message, ReplyMarkup};
 
 /// The most messages waiting to be deleted.
 const MAX_WAITING: usize = 10_000;
@@ -131,12 +131,12 @@ impl Plugin for AutoDelete {
         }
         if let Some(delay) = self.commands {
             let shared = self.shared.clone();
-            setup.outer_middleware_for(UpdateKind::Message, move |ctx: UpdateContext, next: Next| {
+            setup.gate_for(UpdateKind::Message, move |update: &mut Glance<'_>| {
                 // Queued before the handlers run, so one of them can `keep` it.
-                if let Some(message) = ctx.message().filter(|message| is_users_command(message)) {
-                    shared.delete_after(message, delay);
+                if let Some(command) = users_command(update) {
+                    shared.queue_after(command, true, delay);
                 }
-                next.run(ctx)
+                Gate::pass()
             });
         }
         let shared = self.shared;
@@ -199,10 +199,22 @@ fn is_captcha_question(message: &Message) -> bool {
         .any(|button| matches!(&button.action, InlineAction::Callback(data) if data.starts_with(CAPTCHA_PREFIX)))
 }
 
-/// A command to this bot that someone else wrote in a group. A channel post copied into its discussion group is not
-/// one.
-fn is_users_command(message: &Message) -> bool {
-    in_group(message) && !message.outgoing && !message.is_automatic_forward && message.command().is_some()
+/// The message, when it is a command to this bot that someone else wrote in a group. A channel post copied into its
+/// discussion group is not one.
+fn users_command(update: &Glance<'_>) -> Option<Key> {
+    let command = Command::parse(update.text(), "/")?;
+    if !matches!(update.chat_type(), Some(ChatType::Group | ChatType::Supergroup))
+        || update.is_direct_messages()
+        || update.is_outgoing()
+        || update.is_automatic_forward()
+    {
+        return None;
+    }
+    // The lock is taken only for a command that names a bot.
+    if command.bot.is_some() && !command.is_for(update.client().0.me.lock().unwrap().username.as_deref()) {
+        return None;
+    }
+    update.chat_id().zip(update.message_id())
 }
 
 /// A message: its chat and its id.
@@ -227,7 +239,8 @@ impl Queue {
         self.early.retain(|&(early, _)| early != key);
     }
 
-    fn insert(&mut self, key: Key, due: Instant, theirs: bool) {
+    /// Whether the task has to look again: this one is due before the others, or one is to go now.
+    fn insert(&mut self, key: Key, due: Instant, theirs: bool) -> bool {
         self.remove(key);
         if self.waiting.len() >= MAX_WAITING {
             if let Some((_, first)) = self.order.pop_first() {
@@ -240,6 +253,7 @@ impl Queue {
         }
         self.order.insert((due, key));
         self.waiting.insert(key, (due, theirs));
+        !self.early.is_empty() || self.order.first() == Some(&(due, key))
     }
 
     /// Takes out the messages to delete at `now`.
@@ -260,7 +274,7 @@ impl Queue {
 
 struct Shared {
     queue: Mutex<Queue>,
-    /// Wakes the task when a message is queued.
+    /// Wakes the task when it has to delete something sooner than it knew.
     changed: Notify,
     /// Due times are whole seconds from here, so messages sent close together share one request.
     epoch: Instant,
@@ -276,11 +290,18 @@ impl Shared {
         if message.scheduled || message.business_connection_id.is_some() {
             return;
         }
+        self.queue_after((message.chat.id, message.id), !message.outgoing, delay);
+    }
+
+    /// `theirs`: whether someone else sent the message.
+    fn queue_after(&self, key: Key, theirs: bool, delay: Duration) {
         let since = (Instant::now() + delay).duration_since(self.epoch);
         let seconds = since.as_secs() + u64::from(since.subsec_nanos() > 0);
         let due = self.epoch + Duration::from_secs(seconds);
-        self.queue().insert((message.chat.id, message.id), due, !message.outgoing);
-        self.changed.notify_one();
+        let sooner = self.queue().insert(key, due, theirs);
+        if sooner {
+            self.changed.notify_one();
+        }
     }
 
     /// Deletes each message when it is due. It never returns.

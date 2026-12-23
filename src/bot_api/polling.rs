@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -28,6 +29,13 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How long without a conflict before the next one is reported as a new one. Longer than two pollers taking turns go
 /// between conflicts, each waiting [`MAX_BACKOFF`] at most.
 const CONFLICT_QUIET: Duration = Duration::from_secs(5 * 60);
+/// How many failed polls with none that worked between them are reported: one or two are a blip the backoff gets
+/// past. A conflict with another poller, which has its own report, and a wait Telegram asks for don't count.
+const FAILURES_REPORTED: u32 = 3;
+/// The longest the end of a run waits for Telegram to confirm the updates it took.
+const CONFIRM_WAIT: Duration = Duration::from_secs(5);
+/// How far past the deadline of `stop_with_timeout` that may go: a request or two, as handlers often end right at it.
+const CONFIRM_GRACE: Duration = Duration::from_secs(1);
 /// The kinds of update the bridge turns into TL ones; `getUpdates` leaves the others out, and `setWebhook` too unless
 /// told otherwise. Every kind `Update` can carry has a handler, so every one is asked for.
 pub(super) const ALLOWED: [&str; 29] = [
@@ -68,16 +76,82 @@ tokio::task_local! {
     pub(super) static WEBHOOK_FED: ();
 }
 
+/// An update as `getUpdates` or a webhook request brought it.
+pub(crate) enum Polled {
+    Update(Box<bot::Update>),
+    /// JSON this client can't read as an update, with its id, if it has one, and its length.
+    Unreadable {
+        id: Option<i64>,
+        len: usize,
+    },
+}
+
+impl Polled {
+    pub(super) fn read(value: Value) -> Polled {
+        match bot::Update::deserialize(&value) {
+            Ok(update) => Polled::Update(Box::new(update)),
+            Err(_) => {
+                let id = value.get("update_id").and_then(Value::as_i64);
+                Polled::Unreadable { id, len: value.to_string().len() }
+            }
+        }
+    }
+
+    pub(super) fn id(&self) -> Option<i64> {
+        match self {
+            Polled::Update(update) => Some(update.update_id),
+            Polled::Unreadable { id, .. } => *id,
+        }
+    }
+}
+
 /// The poll one `run` drives; dropping it stops the poll.
 pub(crate) struct Polling {
+    client: Client,
     task: JoinHandle<()>,
     transport: Arc<Transport>,
 }
 
 impl Polling {
-    /// What ended the poll for good, which `run` ends with; `None` while it polls, or when `stop` ended it.
-    pub(crate) fn failure(&self) -> Option<Error> {
-        self.transport.failed.lock().unwrap_or_else(PoisonError::into_inner).take()
+    /// Ends the poll once the dispatcher stopped, and returns what had ended it for good, if anything had. Otherwise
+    /// it confirms the updates the dispatcher took, which the next poll would have done: Telegram would send them to
+    /// the next process again, and one of them may be the command that stops the bot.
+    pub(crate) async fn finish(mut self) -> Option<Error> {
+        // Waited for, as a poll still winding down holds room of the queue that `confirm` counts.
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        let failure = self.transport.failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if failure.is_none() {
+            let longest = Instant::now() + CONFIRM_WAIT;
+            let deadline = *self.client.0.stop_deadline.lock().unwrap_or_else(PoisonError::into_inner);
+            let deadline = deadline.and_then(|deadline| deadline.checked_add(CONFIRM_GRACE));
+            let until = deadline.map_or(longest, |deadline| longest.min(deadline));
+            confirm(&self.transport, until).await;
+        }
+        failure
+    }
+}
+
+/// Confirms to Telegram the updates the dispatcher took and no poll has confirmed yet, but none still queued: those
+/// come again. It is tried once and given up at `until`: a run mustn't hang on its way out, nor fail for this, and the
+/// worst is that they come again too.
+async fn confirm(transport: &Transport, until: Instant) {
+    let waiting = transport.updates.max_capacity() - transport.updates.capacity();
+    let offset = {
+        let queued = transport.queued.lock().unwrap_or_else(PoisonError::into_inner);
+        let first_waiting = queued.len().checked_sub(waiting).and_then(|taken| queued.get(taken));
+        match (waiting, first_waiting) {
+            (0, _) => transport.handed.load(Ordering::Acquire),
+            (_, Some(&id)) => id,
+            (_, None) => return,
+        }
+    };
+    if offset == transport.confirmed.load(Ordering::Acquire) {
+        return;
+    }
+    let body = json!({ "offset": offset, "limit": 1, "timeout": 0 });
+    if let Ok(Ok(_)) = tokio::time::timeout_at(until, transport.api.get_updates(&body, Duration::ZERO)).await {
+        transport.confirmed.store(offset, Ordering::Release);
     }
 }
 
@@ -89,7 +163,7 @@ impl Drop for Polling {
 
 /// Starts polling for a client in Bot API mode, until `stop`; `None` for any other client, and for a run a webhook
 /// feeds ([`Webhook::run`](super::Webhook::run)). A poll Telegram refuses for good leaves its error for
-/// [`Polling::failure`] and stops the client, so `run` ends once the handlers already running are done, as after a
+/// [`Polling::finish`] and stops the client, so `run` ends once the handlers already running are done, as after a
 /// `stop`.
 pub(crate) fn poll(client: &Client) -> Option<Polling> {
     let transport = client.0.bot_api.clone()?;
@@ -113,7 +187,7 @@ pub(crate) fn poll(client: &Client) -> Option<Polling> {
             }
         }
     });
-    Some(Polling { task, transport })
+    Some(Polling { client: client.clone(), task, transport })
 }
 
 async fn stopped(mut stop: watch::Receiver<bool>) {
@@ -124,9 +198,9 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
 /// catch-up, the first poll of a client asks for the newest update alone, which confirms every older one to
 /// Telegram, and skips it too, as an MTProto bot starting without catch-up does.
 async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
-    let fresh = transport.offset.load(Ordering::Acquire) == 0 && transport.handed.load(Ordering::Acquire) == 0;
-    let mut skip = !catch_up && fresh;
+    let mut skip = !catch_up && transport.handed.load(Ordering::Acquire) == 0;
     let mut failures = 0u32;
+    let mut unheard = 0u32;
     let mut last_conflict = None;
     loop {
         // A poll confirms to Telegram every update below its offset, so it first waits until the dispatcher took
@@ -134,23 +208,24 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
         if !drained(transport).await {
             return None;
         }
-        transport.offset.fetch_max(transport.handed.load(Ordering::Acquire), Ordering::AcqRel);
+        transport.queued.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let offset = transport.handed.load(Ordering::Acquire);
         let (body, hold) = if skip {
             (json!({ "offset": -1, "limit": 1, "timeout": 0 }), Duration::ZERO)
         } else {
-            let offset = transport.offset.load(Ordering::Acquire);
             (json!({ "offset": offset, "timeout": POLL_WAIT.as_secs(), "allowed_updates": ALLOWED }), POLL_WAIT)
         };
-        let updates = match transport.api.call_holding("getUpdates", &body, hold).await {
-            Ok(Value::Array(updates)) => updates,
-            Ok(_) => {
-                backoff(&mut failures, None).await;
-                continue;
-            }
+        let updates = match transport.api.get_updates(&body, hold).await {
+            Ok(updates) => updates,
             Err(error) if fatal(&error) => return Some(error),
             Err(error) => {
                 let flood_wait = error.flood_wait();
-                if new_conflict(&error, &mut last_conflict) {
+                let conflict = error.rpc().is_some_and(|e| e.code == 409);
+                let counts = !conflict && flood_wait.is_none();
+                unheard = unheard.saturating_add(u32::from(counts));
+                // A client that hears nothing must not look like one nobody writes to.
+                let deaf = counts && unheard == FAILURES_REPORTED;
+                if deaf || new_conflict(&error, &mut last_conflict) {
                     transport.events.warn(ClientEvent::DifferenceFailed { error: Arc::new(error) });
                 }
                 backoff(&mut failures, flood_wait).await;
@@ -159,27 +234,33 @@ async fn take_updates(transport: &Transport, catch_up: bool) -> Option<Error> {
         };
         if skip {
             skip = false;
-            failures = 0;
-            if let Some(last) = updates.last().and_then(update_id) {
-                transport.handed.fetch_max(last.saturating_add(1), Ordering::AcqRel);
+            (failures, unheard) = (0, 0);
+            if let Some(last) = updates.last().and_then(Polled::id) {
+                transport.handed.store(last.saturating_add(1), Ordering::Release);
             }
             continue;
         }
-        let handed = transport.handed.load(Ordering::Acquire);
+        transport.confirmed.store(offset, Ordering::Release);
+        // After a week without updates Telegram goes on from a random id, which may be below the offset. Asked from
+        // the old offset again, it would send the same updates for ever.
+        if updates.iter().filter_map(Polled::id).max().is_some_and(|last| last < offset) {
+            let first = updates.iter().filter_map(Polled::id).min().unwrap_or(offset);
+            transport.handed.store(first, Ordering::Release);
+        }
         let count = updates.len();
-        for value in updates {
-            if !hand_on(transport, value).await {
+        for update in updates {
+            if !hand_on(transport, update).await {
                 return None;
             }
         }
         // A reply whose updates couldn't move the offset (`update_id` missing, say) would be asked for again at
         // once, with the same offset, for ever: it counts as a failed poll and waits as one does. An empty reply is
         // the long poll's own wait and asks again at once.
-        if !progressed(handed, transport.handed.load(Ordering::Acquire), count) {
+        if !progressed(offset, transport.handed.load(Ordering::Acquire), count) {
             backoff(&mut failures, None).await;
             continue;
         }
-        failures = 0;
+        (failures, unheard) = (0, 0);
     }
 }
 
@@ -226,57 +307,47 @@ async fn backoff(failures: &mut u32, flood_wait: Option<Duration>) {
     tokio::time::sleep(wait).await;
 }
 
-fn update_id(value: &Value) -> Option<i64> {
-    value.get("update_id")?.as_i64()
-}
-
 /// Queues one update for the dispatcher and counts it as handed on; `false` once the dispatcher is gone. An update
 /// of a kind the bridge doesn't map, or one that doesn't parse, is confirmed with the others all the same; one
 /// without its id can't be confirmed, so it is reported and skipped.
-async fn hand_on(transport: &Transport, value: Value) -> bool {
-    let Some(id) = update_id(&value) else {
-        // Without its id the update can't be confirmed to Telegram, so it can only be dropped; say so, as with a
-        // Bot API update that doesn't parse.
-        transport.events.emit(ClientEvent::UpdateParseFailed { constructor_id: 0, len: value.to_string().len() });
-        return true;
-    };
-    if !queue(transport, value).await {
-        return false;
-    }
+async fn hand_on(transport: &Transport, update: Polled) -> bool {
+    let id = update.id();
+    let Some(queued) = queue(transport, update).await else { return false };
     // Nothing awaited since the send in `queue`, so a poll aborted around here never queues an update it doesn't
     // count.
-    transport.handed.fetch_max(id.saturating_add(1), Ordering::AcqRel);
+    if let Some(id) = id {
+        if queued {
+            transport.queued.lock().unwrap_or_else(PoisonError::into_inner).push_back(id);
+        }
+        transport.handed.fetch_max(id.saturating_add(1), Ordering::AcqRel);
+    }
     true
 }
 
-/// Queues one update for the dispatcher, as an MTProto connection would push it; `false` once the dispatcher is
-/// gone. An update of a kind the bridge doesn't map, or one that doesn't parse, is dropped and `true`. The send is
-/// the last thing awaited, so a caller that cancels this future never has the update queued.
-pub(super) async fn queue(transport: &Transport, value: Value) -> bool {
-    let mut peers = Peers::new(transport.me());
-    let parsed = match <bot::Update as serde::Deserialize>::deserialize(&value) {
-        Ok(update) => Some(update),
-        Err(_) => {
+/// Queues one update for the dispatcher, as an MTProto connection would push it: whether there was one to queue, as
+/// an update of a kind the bridge doesn't map, or one that doesn't parse, is dropped; `None` once the dispatcher is
+/// gone. The send is the last thing awaited, so a caller that cancels this future never has the update queued.
+pub(super) async fn queue(transport: &Transport, update: Polled) -> Option<bool> {
+    let update = match update {
+        Polled::Update(update) => update,
+        Polled::Unreadable { len, .. } => {
             // The Bot API sent an update this client can't read: report it as an update that fails to deserialize
             // over MTProto is reported, instead of losing it silently. JSON has no TL constructor id.
-            transport.events.emit(ClientEvent::UpdateParseFailed { constructor_id: 0, len: value.to_string().len() });
-            None
+            transport.events.emit(ClientEvent::UpdateParseFailed { constructor_id: 0, len });
+            return Some(false);
         }
     };
-    let carried = parsed.as_ref().and_then(|u| {
-        let message = u.message.as_deref().or(u.edited_message.as_deref());
-        message.or(u.channel_post.as_deref()).or(u.edited_channel_post.as_deref())
-    });
+    let message = update.message.as_deref().or(update.edited_message.as_deref());
+    let carried = message.or(update.channel_post.as_deref()).or(update.edited_channel_post.as_deref());
     // Kept before the update is queued, so the message the dispatcher builds finds the message it replies to.
     if let Some(message) = carried {
         transport.carry(message);
     }
-    if let Some(query) = parsed.as_ref().and_then(|u| u.callback_query.as_ref()) {
+    if let Some(query) = &update.callback_query {
         transport.press(query);
     }
-    let Some(update) = parsed.and_then(|u| convert::update(u, &mut peers)) else {
-        return true;
-    };
+    let mut peers = Peers::new(transport.me());
+    let Some(update) = convert::update(*update, &mut peers) else { return Some(false) };
     let message = match &update {
         base::Update::UpdateNewMessage(u) => Some(&u.message),
         base::Update::UpdateNewChannelMessage(u) => Some(&u.message),
@@ -290,7 +361,7 @@ pub(super) async fn queue(transport: &Transport, value: Value) -> bool {
     let date = int(now());
     let updates = types::Updates { updates: vec![update], users: peers.users, chats: peers.chats, date, seq: 0 };
     let incoming = Incoming { updates: base::Updates::Updates(Box::new(updates)), from_request: false };
-    transport.updates.send(incoming).await.is_ok()
+    transport.updates.send(incoming).await.is_ok().then_some(true)
 }
 
 #[cfg(test)]
@@ -302,10 +373,11 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        CONFLICT_QUIET, Transport, backoff, backoff_wait, fatal, hand_on, new_conflict, progressed, queue, take_updates,
+        CONFLICT_QUIET, Polled, Transport, backoff, backoff_wait, confirm, fatal, hand_on, new_conflict, progressed,
+        queue, take_updates,
     };
     use crate::bot_api::BotApi;
-    use crate::bot_api::test_api::TestApi;
+    use crate::bot_api::test_api::{TestApi, ok};
     use crate::enums::ClientEvent;
     use crate::errors::{Error, RpcError};
     use crate::session::Events;
@@ -328,7 +400,7 @@ mod tests {
             }
         });
 
-        assert!(queue(&transport, missing).await);
+        assert_eq!(queue(&transport, Polled::read(missing)).await, Some(false));
         assert!(
             matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
             "the update was dropped without a word"
@@ -344,7 +416,7 @@ mod tests {
         let transport = Transport::new(BotApi::builder("1:token").build().unwrap(), updates, events);
         let nameless = json!({ "message": { "message_id": 1 } });
 
-        assert!(hand_on(&transport, nameless).await);
+        assert!(hand_on(&transport, Polled::read(nameless)).await);
         assert!(
             matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { constructor_id: 0, .. }),
             "the update was dropped without a word"
@@ -378,6 +450,143 @@ mod tests {
         let got: Vec<ClientEvent> = reported.try_iter().collect();
         let [ClientEvent::DifferenceFailed { error }] = &got[..] else { panic!("not one report: {got:?}") };
         assert_eq!(error.rpc().map(|e| e.code), Some(409));
+    }
+
+    /// A bridge to `api` whose queue holds `room` updates, and the end the dispatcher would take them from.
+    fn polled_from(api: &TestApi, room: usize) -> (Transport, mpsc::Receiver<crate::session::Incoming>) {
+        let (updates, taken) = mpsc::channel(room);
+        let api = BotApi::builder("1:token").url(&api.url).build().unwrap();
+        (Transport::new(api, updates, Arc::new(Events::default())), taken)
+    }
+
+    fn message(update_id: i64) -> serde_json::Value {
+        let chat = json!({ "id": 7, "type": "private", "first_name": "Ann" });
+        json!({ "update_id": update_id, "message": { "message_id": 1, "date": 1, "chat": chat, "text": "hi" } })
+    }
+
+    #[tokio::test]
+    async fn ids_that_start_again_lower_are_asked_from_there() {
+        // After a week without updates Telegram's next id is random, so it can be below the last one.
+        let polls = vec![ok(json!([message(900)])), ok(json!([message(40), message(41)]))];
+        let mut api = TestApi::start(polls).await;
+        let (transport, mut taken) = polled_from(&api, 8);
+        let offsets = async {
+            let mut offsets = Vec::new();
+            for _ in 0..3 {
+                offsets.push(api.call().await.1["offset"].as_i64().unwrap());
+            }
+            offsets
+        };
+        tokio::select! {
+            ended = take_updates(&transport, true) => panic!("polling ended: {ended:?}"),
+            // The dispatcher takes everything at once.
+            () = async { while taken.recv().await.is_some() {} } => panic!("the queue closed"),
+            offsets = offsets => assert_eq!(offsets, [0, 901, 42]),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_unreadable_update_costs_only_itself() {
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let bad = json!({ "update_id": 2, "message": { "message_id": "not a number" } });
+        let mut api = TestApi::start(vec![ok(json!([message(1), bad, message(3)]))]).await;
+        let (updates, mut taken) = mpsc::channel(8);
+        let transport = Transport::new(BotApi::builder("1:token").url(&api.url).build().unwrap(), updates, events);
+        let second = async {
+            api.call().await;
+            for _ in 0..2 {
+                taken.recv().await.unwrap();
+            }
+            api.call().await.1
+        };
+        tokio::select! {
+            ended = take_updates(&transport, true) => panic!("polling ended: {ended:?}"),
+            asked = second => assert_eq!(asked["offset"], 4),
+        }
+        assert!(matches!(reported.try_recv().unwrap(), ClientEvent::UpdateParseFailed { .. }));
+        assert!(reported.try_recv().is_err(), "more than the bad update was reported");
+    }
+
+    #[tokio::test]
+    async fn polls_that_keep_failing_are_reported_once() {
+        let failed = json!({ "ok": false, "error_code": 500, "description": "Internal Server Error" });
+        let mut api = TestApi::start(vec![failed.clone(), failed.clone(), failed.clone(), failed]).await;
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let (updates, _taken) = mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").url(&api.url).build().unwrap(), updates, events);
+        let polls = async {
+            for _ in 0..4 {
+                api.call().await;
+            }
+        };
+        tokio::select! {
+            ended = take_updates(&transport, true) => panic!("polling ended: {ended:?}"),
+            () = polls => {}
+        }
+        let got: Vec<ClientEvent> = reported.try_iter().collect();
+        assert!(matches!(&got[..], [ClientEvent::DifferenceFailed { .. }]), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_flood_wait_among_failing_polls_does_not_hide_them() {
+        let failed = json!({ "ok": false, "error_code": 500, "description": "Internal Server Error" });
+        let flood = json!({
+            "ok": false,
+            "error_code": 429,
+            "description": "Too Many Requests: retry after 1",
+            "parameters": { "retry_after": 1 }
+        });
+        // Polls past these are left open, so an event can only be about one of them.
+        let api = TestApi::start(vec![failed.clone(), failed.clone(), flood, failed]).await;
+        let events = Arc::new(Events::default());
+        let reported = events.record();
+        let (updates, _taken) = mpsc::channel(1);
+        let transport = Transport::new(BotApi::builder("1:token").url(&api.url).build().unwrap(), updates, events);
+        let report = async {
+            loop {
+                if let Ok(event) = reported.try_recv() {
+                    return event;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            ended = take_updates(&transport, true) => panic!("polling ended: {ended:?}"),
+            // The polls take 4 s in all.
+            event = tokio::time::timeout(Duration::from_secs(20), report) => {
+                let event = event.expect("three failed polls weren't reported");
+                assert!(matches!(event, ClientEvent::DifferenceFailed { .. }), "{event:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_run_confirms_what_was_taken_and_nothing_still_queued() {
+        let mut api = TestApi::start(vec![ok(json!([])), ok(json!([]))]).await;
+        let (transport, mut taken) = polled_from(&api, 8);
+        for id in [5, 6, 7] {
+            assert!(hand_on(&transport, Polled::read(message(id))).await);
+        }
+        let soon = || tokio::time::Instant::now() + Duration::from_secs(5);
+        taken.recv().await.unwrap();
+        confirm(&transport, soon()).await;
+        assert_eq!(api.call().await, ("getUpdates".to_owned(), json!({ "offset": 6, "limit": 1, "timeout": 0 })));
+
+        taken.recv().await.unwrap();
+        taken.recv().await.unwrap();
+        confirm(&transport, soon()).await;
+        assert_eq!(api.call().await.1["offset"], 8);
+        // Confirmed by now, so a second end asks nothing; the server would leave it unanswered.
+        tokio::time::timeout(Duration::from_secs(1), confirm(&transport, soon())).await.expect("asked again");
+
+        // Telegram that doesn't answer holds the end up no longer than it is given.
+        assert!(hand_on(&transport, Polled::read(message(8))).await);
+        taken.recv().await.unwrap();
+        let until = tokio::time::Instant::now() + Duration::from_millis(300);
+        tokio::time::timeout(Duration::from_secs(3), confirm(&transport, until)).await.expect("the end hung");
+        assert_eq!(api.call().await.1["offset"], 9);
     }
 
     #[tokio::test(start_paused = true)]

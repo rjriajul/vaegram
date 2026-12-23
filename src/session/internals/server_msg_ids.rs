@@ -1,14 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::VecDeque;
 
 /// The spec's window: a server msg_id may be up to 300 s old or 30 s ahead of us.
 const MAX_AGE: i64 = 300;
-const MAX_AHEAD: i64 = 30;
+pub(crate) const MAX_AHEAD: i64 = 30;
 
 /// Replay check for incoming messages, as in
 /// <https://core.telegram.org/mtproto/security_guidelines#checking-msg-id>.
 #[derive(Default)]
 pub(crate) struct ServerMsgIds {
-    seen: BTreeSet<i64>,
+    // In rising order, which is nearly always the order they come in, so a new one goes at the end.
+    seen: VecDeque<i64>,
     // Anything at or below the oldest id we had to forget can't be told apart from a replay.
     floor: i64,
 }
@@ -27,22 +28,33 @@ impl ServerMsgIds {
         if now.is_some_and(|now| !Self::in_window(msg_id, now)) {
             return false;
         }
-        msg_id > self.floor && !self.seen.contains(&msg_id)
+        msg_id > self.floor && !self.contains(msg_id)
     }
 
     /// Takes in ids that each passed [`would_accept`](Self::would_accept) against the state before any of them, then
     /// forgets the oldest past [`REMEMBERED`](Self::REMEMBERED). Trimming only after the whole batch keeps a higher
     /// id from lifting the floor over a lower one of the same packet.
     pub(crate) fn record(&mut self, ids: impl IntoIterator<Item = i64>) {
-        self.seen.extend(ids);
+        for id in ids {
+            if self.newer(id) {
+                self.seen.push_back(id);
+            } else if let Err(at) = self.seen.binary_search(&id) {
+                self.seen.insert(at, id);
+            }
+        }
         while self.seen.len() > Self::REMEMBERED {
-            self.floor = self.seen.pop_first().unwrap_or(self.floor);
+            self.floor = self.seen.pop_front().unwrap_or(self.floor);
         }
     }
 
     /// Whether `msg_id` was accepted and is still remembered.
     pub(crate) fn contains(&self, msg_id: i64) -> bool {
-        self.seen.contains(&msg_id)
+        !self.newer(msg_id) && self.seen.binary_search(&msg_id).is_ok()
+    }
+
+    /// Whether `msg_id` is above every remembered one.
+    fn newer(&self, msg_id: i64) -> bool {
+        self.seen.back().is_none_or(|&newest| msg_id > newest)
     }
 }
 

@@ -446,6 +446,11 @@ pub(crate) async fn invoke_sleeping_floods<R: RemoteCall>(
         if NO_RETRIES.try_with(|_| ()).is_ok() {
             return result;
         }
+        // The Bot API answered, so the request may be done: sent again, it could post a message twice.
+        #[cfg(feature = "bot-api")]
+        if crate::bot_api::media::unreadable(error) {
+            return result;
+        }
         tally.failed(error);
         match session.should_retry(name, error, tally, None, false) {
             ControlFlow::Continue(wait) => {

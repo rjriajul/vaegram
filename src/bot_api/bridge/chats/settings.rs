@@ -4,9 +4,9 @@
 use serde_json::{Map, Value, json};
 
 use super::super::{Transport, channel_chat_id, unsupported};
-use super::{decode, no_updates, put, user_of};
+use super::{no_updates, put, user_of};
 use crate::bot_api::convert::{self, Peers, int};
-use crate::bot_api::input_file::marker;
+use crate::bot_api::input_file::{Contents, marker};
 use crate::bot_api::raw::types as bot;
 use crate::errors::Result;
 use crate::file_id::{FileId, ThumbnailSource};
@@ -78,13 +78,9 @@ impl Transport {
         if video {
             return Err(unsupported("video chat photos"));
         }
-        let data = match photo {
-            Upload::Path(path) => tokio::fs::read(path).await?,
-            Upload::Bytes { data, .. } => data.to_vec(),
-        };
         let body = json!({ "chat_id": chat_id, "photo": marker("photo") });
-        let upload = ("photo".to_owned(), photo.name().to_owned(), data);
-        let _: Value = self.api.call_with_files("setChatPhoto", body, vec![upload]).await?;
+        let upload = ("photo".to_owned(), photo.name().to_owned(), Contents::of(photo).await?);
+        let _: Value = self.api.call_with_files("setChatPhoto", &body, &[upload]).await?;
         Ok(())
     }
 
@@ -144,7 +140,7 @@ impl Transport {
         let r = f::premium::GetUserBoosts::from_bytes(body)?;
         let me = self.me();
         let body = json!({ "chat_id": self.chat_id(&r.peer)?, "user_id": user_of(&r.user_id, me)? });
-        let list: bot::UserChatBoosts = decode(self.call("getUserChatBoosts", body).await?)?;
+        let list: bot::UserChatBoosts = self.ask("getUserChatBoosts", body).await?;
         let mut peers = Peers::new(me);
         let boosts: Vec<_> = list.boosts.into_iter().filter_map(|b| boost(b, &mut peers)).collect();
         let count = i32::try_from(boosts.len()).unwrap_or(i32::MAX);
@@ -159,7 +155,7 @@ impl Transport {
         body.insert("user_id".into(), user_of(&r.user_id, self.me())?.into());
         body.insert("offset".into(), r.offset.into());
         put(&mut body, "limit", (r.limit > 0).then_some(r.limit));
-        let found: bot::UserProfilePhotos = decode(self.call("getUserProfilePhotos", Value::Object(body)).await?)?;
+        let found: bot::UserProfilePhotos = self.ask("getUserProfilePhotos", Value::Object(body)).await?;
         let photos = found.photos.iter().map(Vec::as_slice).filter_map(profile_photo).collect();
         let slice = types::photos::PhotosSlice { count: int(found.total_count), photos, users: Vec::new() };
         Ok(slice.to_bytes())
@@ -170,7 +166,7 @@ impl Transport {
         let r = f::messages::GetPersonalChannelHistory::from_bytes(body)?;
         let me = self.me();
         let body = json!({ "user_id": user_of(&r.user_id, me)?, "limit": r.limit });
-        let found: Vec<bot::Message> = decode(self.call("getUserPersonalChatMessages", body).await?)?;
+        let found: Vec<bot::Message> = self.ask("getUserPersonalChatMessages", body).await?;
         let mut peers = Peers::new(me);
         let messages =
             found.into_iter().map(|m| base::Message::Message(Box::new(convert::message(m, &mut peers)))).collect();
@@ -179,7 +175,7 @@ impl Transport {
     }
 
     async fn share_backdrops(&self) -> Result<Vec<u8>> {
-        let found: bot::ChatShareThemeBackdrops = decode(self.call("getChatShareThemeBackdrops", json!({})).await?)?;
+        let found: bot::ChatShareThemeBackdrops = self.ask("getChatShareThemeBackdrops", json!({})).await?;
         let backdrops = found
             .backdrops
             .into_iter()

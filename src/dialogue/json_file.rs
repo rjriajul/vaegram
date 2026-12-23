@@ -83,6 +83,10 @@ impl<S: Serialize + DeserializeOwned + Send + 'static> DialogueStorage<S> for Js
             let mut entries = self.entries.lock().await;
             let map = loaded(&self.path, &mut entries).await?;
             let Some(entry) = map.get(&key.to_string()) else { return Ok(None) };
+            // Left for the next write to drop: a remove after this read could hit a state saved meanwhile.
+            if entry.expires_at_ms.is_some_and(|at| at <= to_ms(SystemTime::now())) {
+                return Ok(None);
+            }
             let Ok(state) = S::deserialize(&entry.state) else { return Ok(None) };
             Ok(Some(DialogueRecord::new(state).with_expiry(entry.expires_at_ms.and_then(from_ms))))
         })
@@ -211,6 +215,16 @@ mod tests {
         let got = DialogueStorage::<Signup>::get(&second, &key(1)).await.unwrap();
         assert_eq!(got, Some(DialogueRecord::new(age).with_expiry(expiry)));
         assert_eq!(DialogueStorage::<Signup>::get(&second, &key(2)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_state_that_timed_out_reads_as_none() {
+        let file = TempFile::new("expired");
+        let storage = JsonFileStorage::new(&file.0);
+        let past = from_ms(to_ms(SystemTime::now()) - 1);
+        storage.set(&key(1), DialogueRecord::new(Signup::Name).with_expiry(past)).await.unwrap();
+        // As a record, the caller would remove it, and with it a state another update saved since this read.
+        assert_eq!(DialogueStorage::<Signup>::get(&storage, &key(1)).await.unwrap(), None);
     }
 
     #[tokio::test]

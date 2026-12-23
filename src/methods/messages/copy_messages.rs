@@ -73,7 +73,8 @@ impl CopyMessages<'_> {
         // Over the Bot API one `copyMessages` copies them all and answers with the copies' ids.
         #[cfg(feature = "bot-api")]
         if let Some(bot) = client.0.bot_api.as_deref() {
-            return bot.copy_messages(&request).await;
+            let copy = || bot.copy_messages(&request);
+            return crate::bot_api::media::retrying(client, "copyMessages", copy).await;
         }
         let updates = client.invoke_to_chat(chat_id, paid, &request).await?;
         sent_ids(&updates, &request.random_id)

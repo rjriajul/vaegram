@@ -54,7 +54,8 @@ impl DeleteMessages<'_> {
             if !revoke && chat_id > -CHANNEL_OFFSET {
                 return Err(crate::bot_api::bridge::unsupported("deleting messages only for this account"));
             }
-            bot.delete_in_chat(chat_id, &message_ids).await?;
+            let delete = || bot.delete_in_chat(chat_id, &message_ids);
+            crate::bot_api::media::retrying(client, "deleteMessages", delete).await?;
             client.0.caches.evict(chat_id, &message_ids);
             return Ok(());
         }

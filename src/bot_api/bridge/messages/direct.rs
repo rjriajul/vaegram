@@ -93,7 +93,7 @@ impl Transport {
         body.insert("message_id".into(), r.id.into());
         let edited = self.call("setGameScore", Value::Object(body)).await?;
         let updates = match edited {
-            Value::Object(_) => self.updates(vec![edited], true)?,
+            Value::Object(_) => self.updates(vec![serde_json::from_value(edited).map_err(invalid)?], true),
             _ => empty_updates(me),
         };
         Ok(updates.to_bytes())
@@ -104,8 +104,7 @@ impl Transport {
         let me = self.me();
         let user_id = convert::input_user_id(&r.user_id, me).ok_or(Error::InvalidArgument("no such user"))?;
         let body = json!({ "user_id": user_id, "chat_id": self.chat_id(&r.peer)?, "message_id": r.id });
-        let scores = self.call("getGameHighScores", body).await?;
-        let scores: Vec<bot::GameHighScore> = serde_json::from_value(scores).map_err(invalid)?;
+        let scores: Vec<bot::GameHighScore> = self.ask("getGameHighScores", body).await?;
         let mut peers = Peers::new(me);
         let scores: Vec<base::HighScore> = scores
             .iter()
@@ -129,8 +128,7 @@ impl Transport {
             body.insert("offset".into(), r.offset.into());
         }
         body.insert("limit".into(), r.limit.into());
-        let audios = self.call("getUserProfileAudios", Value::Object(body)).await?;
-        let audios: bot::UserProfileAudios = serde_json::from_value(audios).map_err(invalid)?;
+        let audios: bot::UserProfileAudios = self.ask("getUserProfileAudios", Value::Object(body)).await?;
         let documents = audios.audios.iter().filter_map(content::audio_document).collect();
         let music = types::users::SavedMusic { count: int(audios.total_count), documents };
         Ok(base::users::SavedMusic::SavedMusic(Box::new(music)).to_bytes())

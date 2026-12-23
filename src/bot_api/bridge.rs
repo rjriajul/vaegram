@@ -4,12 +4,15 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::hash::Hash;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use super::BotApi;
 use super::client::invalid;
@@ -28,12 +31,16 @@ pub(super) mod messages;
 
 /// How many message ids of private chats and basic groups the bridge remembers the chat of, for deletes.
 const SEEN_CHATS: usize = 4096;
+/// How many of the bot's messages the bridge remembers to be ones with a caption, for edits.
+const CAPTIONED: usize = 4096;
 /// How many replied messages the bridge keeps, as the Bot API sent them along with the messages replying to them.
 const CARRIED_REPLIES: usize = 1024;
 /// How many button presses in a topic the bridge keeps the topic of.
 const PRESSED_TOPICS: usize = 1024;
 /// How many forwards that failed partway the bridge keeps, for the retry to go on with.
 const PARTIAL_FORWARDS: usize = 64;
+/// How many chats of one request are looked up at once.
+const LOOKUPS: usize = 8;
 
 const WITHOUT_UPDATES: u32 = <f::InvokeWithoutUpdates<()> as Identifiable>::CONSTRUCTOR_ID;
 const WITH_BUSINESS: u32 = <f::InvokeWithBusinessConnection<()> as Identifiable>::CONSTRUCTOR_ID;
@@ -88,17 +95,26 @@ pub(crate) struct Transport {
     pub(crate) updates: mpsc::Sender<Incoming>,
     /// Where an update the Bot API sent but this client can't read is reported, as the MTProto side reports one.
     pub(crate) events: Arc<crate::session::Events>,
-    /// The next `getUpdates` offset: one past the last update the dispatcher took.
-    pub(crate) offset: AtomicI64,
-    /// One past the last update handed on, queued or skipped: the offset once the dispatcher took the queue. Kept
-    /// here, not in a poll, so a `run` that stopped with updates still queued, or taken but not yet confirmed to
-    /// Telegram, is picked up by the next `run` without any update coming twice.
+    /// One past the last update handed on, queued or skipped: the offset the next `getUpdates` asks from, once the
+    /// dispatcher took the queue. Kept here, not in a poll, so a `run` that stopped with updates still queued, or
+    /// taken but not yet confirmed to Telegram, is picked up by the next `run` without any update coming twice.
     pub(crate) handed: AtomicI64,
+    /// The offset of the last `getUpdates` Telegram answered: it won't send the updates below it again.
+    pub(crate) confirmed: AtomicI64,
+    /// The ids of the updates queued since the dispatcher last had the whole queue, oldest first.
+    pub(crate) queued: Mutex<VecDeque<i64>>,
     /// What ended the last poll for good, such as a revoked token, for `run` to return.
     pub(crate) failed: Mutex<Option<Error>>,
     me: AtomicI64,
-    chats: Mutex<SeenChats>,
-    replies: Mutex<Replies>,
+    /// TL's `messages.deleteMessages` names no chat: ids outside channels are unique per account, and the Bot API
+    /// wants the chat, so the bridge remembers it for the messages it saw.
+    chats: Mutex<Latest<i32, i64, SEEN_CHATS>>,
+    /// The Bot API sends a replied message only along with the reply, and has no way to read it later, so the bridge
+    /// keeps it under the reply's chat and id.
+    replies: Mutex<Latest<(i64, i32), Arc<Carried>, CARRIED_REPLIES>>,
+    /// Whether the bot's message with this chat and id takes an edit of its caption, not of its text: TL has one
+    /// edit for both, the Bot API refuses the wrong one, and asking for that first would cost a request every time.
+    captioned: Mutex<Latest<(i64, i32), bool, CAPTIONED>>,
     /// The query id and topic of the last button presses in a topic, oldest first.
     pressed: Mutex<VecDeque<(i64, i32)>>,
     /// The forwards that failed partway, oldest first.
@@ -121,20 +137,33 @@ pub(crate) struct Carried {
     pub(crate) chats: Vec<base::Chat>,
 }
 
-/// The Bot API sends a replied message only along with the reply, and has no way to read it later, so the bridge
-/// keeps it under the reply's chat and id, oldest forgotten first.
-#[derive(Default)]
-struct Replies {
-    by_reply: HashMap<(i64, i32), Arc<Carried>>,
-    order: VecDeque<(i64, i32)>,
+/// A map of at most `N` keys, the oldest forgotten first.
+struct Latest<K, V, const N: usize> {
+    by_key: HashMap<K, V>,
+    order: VecDeque<K>,
 }
 
-/// TL's `messages.deleteMessages` names no chat: ids outside channels are unique per account, and the Bot API wants
-/// the chat, so the bridge remembers it for the messages it saw, oldest forgotten first.
-#[derive(Default)]
-struct SeenChats {
-    chats: HashMap<i32, i64>,
-    order: VecDeque<i32>,
+impl<K, V, const N: usize> Default for Latest<K, V, N> {
+    fn default() -> Self {
+        Latest { by_key: HashMap::new(), order: VecDeque::new() }
+    }
+}
+
+impl<K: Copy + Eq + Hash, V: Clone, const N: usize> Latest<K, V, N> {
+    fn insert(&mut self, key: K, value: V) {
+        if self.by_key.insert(key, value).is_none() {
+            self.order.push_back(key);
+            if self.order.len() > N {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.by_key.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    fn get(&self, key: K) -> Option<V> {
+        self.by_key.get(&key).cloned()
+    }
 }
 
 impl Transport {
@@ -143,12 +172,14 @@ impl Transport {
             api,
             updates,
             events,
-            offset: AtomicI64::new(0),
             handed: AtomicI64::new(0),
+            confirmed: AtomicI64::new(0),
+            queued: Mutex::default(),
             failed: Mutex::new(None),
             me: AtomicI64::new(0),
             chats: Mutex::default(),
             replies: Mutex::default(),
+            captioned: Mutex::default(),
             pressed: Mutex::default(),
             partial: Mutex::default(),
         }
@@ -159,25 +190,32 @@ impl Transport {
         self.me.load(Ordering::Relaxed)
     }
 
-    /// Remembers the chat of a message outside channels, so a delete can name it.
+    /// Remembers the chat of a message outside channels, so a delete can name it, and which messages of the bot have
+    /// a caption, so an edit asks for that. A channel post doesn't say whose it is.
     pub(crate) fn saw(&self, message: &types::Message) {
         let chat = get_peer_id(&message.peer_id);
-        if chat <= -CHANNEL_OFFSET {
-            return;
+        let file = matches!(
+            message.media,
+            Some(base::MessageMedia::MessageMediaPhoto(_) | base::MessageMedia::MessageMediaDocument(_))
+        );
+        if file && (message.out || message.post) {
+            self.set_captioned(chat, message.id, true);
         }
-        let mut seen = self.chats.lock().unwrap_or_else(PoisonError::into_inner);
-        if seen.chats.insert(message.id, chat).is_none() {
-            seen.order.push_back(message.id);
-            if seen.order.len() > SEEN_CHATS {
-                if let Some(old) = seen.order.pop_front() {
-                    seen.chats.remove(&old);
-                }
-            }
+        if chat > -CHANNEL_OFFSET {
+            self.chats.lock().unwrap_or_else(PoisonError::into_inner).insert(message.id, chat);
         }
     }
 
     fn chat_of(&self, id: i32) -> Option<i64> {
-        self.chats.lock().unwrap_or_else(PoisonError::into_inner).chats.get(&id).copied()
+        self.chats.lock().unwrap_or_else(PoisonError::into_inner).get(id)
+    }
+
+    fn set_captioned(&self, chat_id: i64, id: i32, captioned: bool) {
+        self.captioned.lock().unwrap_or_else(PoisonError::into_inner).insert((chat_id, id), captioned);
+    }
+
+    fn is_captioned(&self, chat_id: i64, id: i32) -> bool {
+        self.captioned.lock().unwrap_or_else(PoisonError::into_inner).get((chat_id, id)).unwrap_or(false)
     }
 
     /// Keeps the replied message the Bot API sent along with `m`, for `reply_to_message()` of the message `m` is.
@@ -187,20 +225,12 @@ impl Transport {
         let message = convert::message(replied.clone(), &mut peers);
         let carried = Arc::new(Carried { message, users: peers.users, chats: peers.chats });
         let key = (m.chat.id, int(m.message_id));
-        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
-        if replies.by_reply.insert(key, carried).is_none() {
-            replies.order.push_back(key);
-            if replies.order.len() > CARRIED_REPLIES {
-                if let Some(old) = replies.order.pop_front() {
-                    replies.by_reply.remove(&old);
-                }
-            }
-        }
+        self.replies.lock().unwrap_or_else(PoisonError::into_inner).insert(key, carried);
     }
 
     /// The replied message kept for message `id` of `chat_id`, if the Bot API sent one along with it.
     pub(crate) fn carried(&self, chat_id: i64, id: i32) -> Option<Arc<Carried>> {
-        self.replies.lock().unwrap_or_else(PoisonError::into_inner).by_reply.get(&(chat_id, id)).cloned()
+        self.replies.lock().unwrap_or_else(PoisonError::into_inner).get((chat_id, id))
     }
 
     /// Keeps the topic of the message a button was pressed on, for `message_thread_id()` of the press: the TL update
@@ -224,6 +254,11 @@ impl Transport {
     }
 
     async fn call(&self, method: &str, body: Value) -> Result<Value> {
+        self.api.call(method, &body).await
+    }
+
+    /// [`call`](Self::call) with the answer read as `T`, which names only the fields the bridge uses.
+    async fn ask<T: DeserializeOwned>(&self, method: &str, body: Value) -> Result<T> {
         self.api.call(method, &body).await
     }
 
@@ -329,15 +364,18 @@ impl Transport {
     /// `InputUserSelf` is `getMe`; any other user is looked up with `getChat`, and left out when Telegram says it
     /// doesn't know it, as Telegram leaves out a user it doesn't know. Any other refusal fails the request.
     async fn get_users(&self, r: f::users::GetUsers) -> Result<Vec<u8>> {
+        let me = self.me();
+        let other = |user: &base::InputUser| match user {
+            base::InputUser::InputUserSelf => None,
+            user => convert::input_user_id(user, me),
+        };
+        let mut found = self.find_chats(r.id.iter().filter_map(other).collect()).await?.into_iter();
         let mut users = Vec::with_capacity(r.id.len());
         for user in &r.id {
             if matches!(user, base::InputUser::InputUserSelf) {
                 users.push(self.get_me().await?);
-                continue;
-            }
-            let Some(id) = convert::input_user_id(user, self.me()) else { continue };
-            if let Some(chat) = self.find_chat(id).await? {
-                users.push(convert::chat_user(&chat, true));
+            } else if other(user).is_some() {
+                users.extend(found.next().flatten().map(|chat| convert::chat_user(&chat, true)));
             }
         }
         Ok(users.to_bytes())
@@ -384,7 +422,7 @@ impl Transport {
             #[serde(default)]
             needs_inline_query_location: bool,
         }
-        let me = Me::deserialize(&self.call("getMe", json!({})).await?).map_err(invalid)?;
+        let me: Me = self.ask("getMe", json!({})).await?;
         self.me.store(me.id, Ordering::Relaxed);
         let mut user = types::User::new(me.id);
         user.is_self = true;
@@ -432,25 +470,30 @@ impl Transport {
         Ok(base::User::User(Box::new(user)))
     }
 
-    /// `getChat`, with `None` for a chat Telegram says it doesn't know. Any other refusal, such as a chat the bot isn't
-    /// a member of, is an error.
-    async fn find_chat(&self, chat_id: i64) -> Result<Option<bot::Chat>> {
-        match self.call("getChat", json!({ "chat_id": chat_id })).await {
-            Ok(value) => Ok(Some(bot::Chat::deserialize(&value).map_err(invalid)?)),
-            Err(Error::Rpc(e)) if e.code == 400 && matches!(e.name.as_str(), "CHAT_NOT_FOUND" | "USER_NOT_FOUND") => {
-                Ok(None)
+    /// [`find_chat`] for each of `ids`, a few at once, as the Bot API looks up one a request; the answers come in the
+    /// order of `ids`.
+    async fn find_chats(&self, ids: Vec<i64>) -> Result<Vec<Option<bot::Chat>>> {
+        if let [id] = ids[..] {
+            return Ok(vec![find_chat(&self.api, id).await?]);
+        }
+        let mut found = vec![None; ids.len()];
+        let mut waiting = ids.into_iter().enumerate();
+        let mut lookups = JoinSet::new();
+        loop {
+            for (at, id) in waiting.by_ref().take(LOOKUPS - lookups.len()) {
+                let api = self.api.clone();
+                lookups.spawn(async move { (at, find_chat(&api, id).await) });
             }
-            Err(e) => Err(e),
+            // The first refusal fails the request, and dropping the set ends the lookups still out.
+            let Some(done) = lookups.join_next().await else { return Ok(found) };
+            let (at, chat) = done.map_err(Error::other)?;
+            found[at] = chat?;
         }
     }
 
     async fn get_chats(&self, ids: Vec<i64>) -> Result<Vec<u8>> {
-        let mut chats = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(chat) = self.find_chat(id).await?.as_ref().and_then(|c| convert::chat(c, true)) {
-                chats.push(chat);
-            }
-        }
+        let found = self.find_chats(ids).await?;
+        let chats = found.iter().flatten().filter_map(|c| convert::chat(c, true)).collect();
         Ok(types::messages::Chats { chats }.to_bytes())
     }
 
@@ -532,14 +575,14 @@ impl Transport {
         if let Some(effect) = r.effect {
             body.insert("message_effect_id".into(), effect.to_string().into());
         }
-        let sent = self.call("sendMessage", Value::Object(body)).await?;
-        self.sent(vec![sent], false)
+        let sent = self.ask("sendMessage", Value::Object(body)).await?;
+        Ok(self.sent(sent, false))
     }
 
     /// No text and no media is `editMessageReplyMarkup`; text is `editMessageText`, or `editMessageCaption` when
-    /// the message turns out to be a media one, as the Bot API keeps the two apart. Media other than a link preview
-    /// goes to [`edit_media`](Self::edit_media): live locations, checklists and closed polls. A rich message goes to
-    /// [`edit_rich`](Self::edit_rich).
+    /// the message is known to be a media one or turns out to be, as the Bot API keeps the two apart. Media other
+    /// than a link preview goes to [`edit_media`](Self::edit_media): live locations, checklists and closed polls. A
+    /// rich message goes to [`edit_rich`](Self::edit_rich).
     async fn edit_message(&self, mut r: f::messages::EditMessage, business: Option<&str>) -> Result<Vec<u8>> {
         if r.media.as_ref().is_some_and(|media| !matches!(media, base::InputMedia::InputMediaWebPage(_))) {
             return Ok(self.edit_media(r, business).await?.to_bytes());
@@ -555,7 +598,8 @@ impl Transport {
         if let Some(id) = business {
             body.insert("business_connection_id".into(), id.into());
         }
-        body.insert("chat_id".into(), self.chat_id(&r.peer)?.into());
+        let chat_id = self.chat_id(&r.peer)?;
+        body.insert("chat_id".into(), chat_id.into());
         body.insert("message_id".into(), r.id.into());
         if let Some(markup) = &r.reply_markup {
             body.insert("reply_markup".into(), convert::markup_json(markup, me)?);
@@ -565,11 +609,28 @@ impl Transport {
             _ => None,
         };
         let Some(text) = r.message else {
-            let edited = self.call("editMessageReplyMarkup", Value::Object(body)).await?;
-            return self.sent(vec![edited], true);
+            let edited = self.ask("editMessageReplyMarkup", Value::Object(body)).await?;
+            return Ok(self.sent(edited, true));
         };
         let mut caption = body.clone();
-        body.insert("text".into(), text.clone().into());
+        caption.insert("caption".into(), text.clone().into());
+        if let Some(list) = &r.entities {
+            caption.insert("caption_entities".into(), convert::entities_json(list, me));
+        }
+        if r.invert_media {
+            caption.insert("show_caption_above_media".into(), true.into());
+        }
+        let caption = Value::Object(caption);
+        if self.is_captioned(chat_id, r.id) {
+            match self.api.call("editMessageCaption", &caption).await {
+                // Not one after all: asked for as text, as a message nothing is known of.
+                Err(Error::Rpc(e)) if e.name == "THERE_IS_NO_CAPTION_IN_THE_MESSAGE_TO_EDIT" => {
+                    self.set_captioned(chat_id, r.id, false);
+                }
+                edited => return Ok(self.sent(edited?, true)),
+            }
+        }
+        body.insert("text".into(), text.into());
         if let Some(list) = &r.entities {
             body.insert("entities".into(), convert::entities_json(list, me));
         }
@@ -588,18 +649,12 @@ impl Transport {
         if !preview.is_empty() {
             body.insert("link_preview_options".into(), Value::Object(preview));
         }
-        match self.call("editMessageText", Value::Object(body)).await {
-            Ok(edited) => self.sent(vec![edited], true),
+        match self.ask("editMessageText", Value::Object(body)).await {
+            Ok(edited) => Ok(self.sent(edited, true)),
             Err(Error::Rpc(e)) if e.name == "THERE_IS_NO_TEXT_IN_THE_MESSAGE_TO_EDIT" => {
-                caption.insert("caption".into(), text.into());
-                if let Some(list) = &r.entities {
-                    caption.insert("caption_entities".into(), convert::entities_json(list, me));
-                }
-                if r.invert_media {
-                    caption.insert("show_caption_above_media".into(), true.into());
-                }
-                let edited = self.call("editMessageCaption", Value::Object(caption)).await?;
-                self.sent(vec![edited], true)
+                let edited = self.api.call("editMessageCaption", &caption).await?;
+                self.set_captioned(chat_id, r.id, true);
+                Ok(self.sent(edited, true))
             }
             Err(e) => Err(e),
         }
@@ -706,11 +761,9 @@ impl Transport {
         peers: &mut Peers,
     ) -> Result<types::Message> {
         if !copy {
-            let forwarded = self.call("forwardMessage", Value::Object(body)).await?;
-            return Ok(convert::message(bot::Message::deserialize(&forwarded).map_err(invalid)?, peers));
+            return Ok(convert::message(self.ask("forwardMessage", Value::Object(body)).await?, peers));
         }
-        let copied = self.call("copyMessage", Value::Object(body)).await?;
-        let copied = bot::MessageId::deserialize(&copied).map_err(invalid)?;
+        let copied: bot::MessageId = self.ask("copyMessage", Value::Object(body)).await?;
         let mut raw = types::Message::new(int(copied.message_id), get_peer(to), int(now()), String::new());
         raw.out = true;
         Ok(raw)
@@ -886,30 +939,38 @@ impl Transport {
         Ok(true.to_bytes())
     }
 
-    /// The TL answer to a send or an edit: the messages the Bot API returned, as `Updates`.
-    fn sent(&self, messages: Vec<Value>, edit: bool) -> Result<Vec<u8>> {
-        Ok(self.updates(messages, edit)?.to_bytes())
+    /// The TL answer to a send or an edit: the message the Bot API returned, as `Updates`.
+    fn sent(&self, message: bot::Message, edit: bool) -> Vec<u8> {
+        self.updates(vec![message], edit).to_bytes()
     }
 
     /// The messages the Bot API returned for a send or an edit, as the `Updates` that tell of them.
-    pub(super) fn updates(&self, messages: Vec<Value>, edit: bool) -> Result<types::Updates> {
+    pub(super) fn updates(&self, messages: Vec<bot::Message>, edit: bool) -> types::Updates {
         let mut peers = Peers::new(self.me());
-        let mut updates = Vec::with_capacity(messages.len());
-        for value in messages {
-            let raw = self.sent_message(value, &mut peers)?;
-            updates.push(convert::message_update(raw, edit));
-        }
-        Ok(types::Updates { updates, users: peers.users, chats: peers.chats, date: int(now()), seq: 0 })
+        let update = |message| convert::message_update(self.sent_message(message, &mut peers), edit);
+        let updates = messages.into_iter().map(update).collect();
+        types::Updates { updates, users: peers.users, chats: peers.chats, date: int(now()), seq: 0 }
     }
 
     /// One message the Bot API returned, as its TL message, with the users and chats it names added to `peers`. It
-    /// and the message it replies to are kept for replies and deletes.
-    pub(super) fn sent_message(&self, value: Value, peers: &mut Peers) -> Result<types::Message> {
-        let message = bot::Message::deserialize(&value).map_err(invalid)?;
+    /// and the message it replies to are kept for replies, edits and deletes.
+    pub(super) fn sent_message(&self, message: bot::Message, peers: &mut Peers) -> types::Message {
         self.carry(&message);
         let raw = convert::message(message, peers);
         self.saw(&raw);
-        Ok(raw)
+        raw
+    }
+}
+
+/// `getChat`, with `None` for a chat Telegram says it doesn't know. Any other refusal, such as a chat the bot isn't a
+/// member of, is an error.
+async fn find_chat(api: &BotApi, chat_id: i64) -> Result<Option<bot::Chat>> {
+    match api.call("getChat", &json!({ "chat_id": chat_id })).await {
+        Ok(chat) => Ok(Some(chat)),
+        Err(Error::Rpc(e)) if e.code == 400 && matches!(e.name.as_str(), "CHAT_NOT_FOUND" | "USER_NOT_FOUND") => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
     }
 }
 

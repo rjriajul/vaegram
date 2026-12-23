@@ -69,7 +69,12 @@ impl Client {
             .collect();
         let messages = message_ids
             .iter()
-            .map(|&id| found.iter_mut().find(|m| m.as_ref().is_some_and(|m| m.id == id))?.take())
+            .enumerate()
+            .map(|(i, &id)| {
+                let slot = found.iter_mut().find(|m| m.as_ref().is_some_and(|m| m.id == id))?;
+                // Telegram sends a message asked for twice once, so its last slot takes it and the others copy it.
+                if message_ids[i + 1..].contains(&id) { slot.clone() } else { slot.take() }
+            })
             .collect();
         Ok((messages, entities))
     }
@@ -80,8 +85,21 @@ mod tests {
     use crate::Client;
     use crate::client::sent;
     use crate::raw::functions::{channels, messages};
-    use crate::raw::{Identifiable, base, types};
-    use crate::utils::get_channel_id;
+    use crate::raw::{Identifiable, Serializable, base, types};
+    use crate::types::Message;
+    use crate::utils::{get_channel_id, get_peer};
+
+    #[tokio::test]
+    async fn an_id_asked_for_twice_fills_both_slots() {
+        let message = |id| base::Message::Message(Box::new(Message::bare(id, get_peer(-5), 1)));
+        let messages = vec![message(4), message(6)];
+        let page = types::messages::Messages { messages, topics: Vec::new(), chats: Vec::new(), users: Vec::new() };
+        let page = base::messages::Messages::Messages(Box::new(page)).to_bytes();
+        let (client, _sent) = Client::scripted_raw(vec![Ok(page)]);
+        let found = client.get_messages(-5, &[4, 6, 5, 4]).await.unwrap();
+        let ids: Vec<_> = found.iter().map(|m| m.as_ref().map(|m| m.id)).collect();
+        assert_eq!(ids, [Some(4), Some(6), None, Some(4)]);
+    }
 
     #[tokio::test]
     async fn channels_use_channel_methods() {

@@ -35,12 +35,12 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use super::{Plugin, Setup};
+use super::{Gate, Glance, Plugin, Setup};
 use crate::Client;
 use crate::client::Inner;
 use crate::enums::ChatMemberStatus;
 use crate::errors::{Error, Result};
-use crate::handlers::{Next, UpdateContext, UpdateKind};
+use crate::handlers::UpdateKind;
 use crate::types::{ChatMember, ChatMemberUpdated, ChatPrivileges, Message};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(5 * 60);
@@ -101,11 +101,11 @@ impl Plugin for Admins {
         let _ = self.handle.0.bound.set(bound);
         for kind in [UpdateKind::ChatMemberUpdated, UpdateKind::MyChatMember] {
             let handle = self.handle();
-            setup.outer_middleware_for(kind, move |ctx: UpdateContext, next: Next| {
-                if let Some(change) = ctx.event::<ChatMemberUpdated>() {
+            setup.gate_for(kind, move |update: &mut Glance<'_>| {
+                if let Some(change) = update.event::<ChatMemberUpdated>() {
                     handle.forget(change);
                 }
-                next.run(ctx)
+                Gate::pass()
             });
         }
         setup.provide(self.handle);

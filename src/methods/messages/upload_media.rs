@@ -354,9 +354,11 @@ mod tests {
         let (client, mut sent) = Client::recording_raw();
         client.0.me.lock().unwrap().premium = Some(false);
         let media = InputMedia::live_photo(Upload::bytes("a.jpg", b"jpg"), Upload::bytes("a.mp4", b"mp4"));
-        // The recording session never answers, so only parts that went out before the first failure are seen.
+        // The recording session never answers, so only parts that went out before the first failure are seen; each of
+        // them may have gone out again.
         assert!(client.input_media(&base::InputPeer::InputPeerEmpty, &media, None, None).await.is_err());
-        assert_eq!(std::iter::from_fn(|| sent.try_recv().ok()).count(), 2);
+        let parts: std::collections::HashSet<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert_eq!(parts.len(), 2);
     }
 
     #[tokio::test]

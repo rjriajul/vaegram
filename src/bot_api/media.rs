@@ -6,12 +6,13 @@ use std::cell::Cell;
 use std::ops::ControlFlow;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::bridge::{Transport, options as send_flags, reply_parameters, unsupported};
-use super::client::{FileBody, invalid};
+use super::client::FileBody;
 use super::convert::{self, int};
-use super::input_file::{Attachment, marker};
+use super::input_file::{Attachment, Contents, marker};
 use super::raw::types as bot;
 use crate::Client;
 use crate::dispatcher::Entities;
@@ -49,14 +50,10 @@ impl Files {
     }
 
     async fn upload(&mut self, upload: Upload<'_>, name: Option<&str>) -> Result<Value> {
-        // Read once, then moved into the request's part.
-        let data = match upload {
-            Upload::Path(path) => tokio::fs::read(path).await?,
-            Upload::Bytes { data, .. } => data.to_vec(),
-        };
+        let contents = Contents::of(upload).await?;
         let key = format!("file{}", self.0.len());
         let value = marker(&key);
-        self.0.push((key, name.unwrap_or(upload.name()).to_owned(), data));
+        self.0.push((key, name.unwrap_or(upload.name()).to_owned(), contents));
         Ok(value)
     }
 
@@ -183,6 +180,40 @@ async fn input_media(files: &mut Files, client: &Client, me: i64, media: InputMe
     Ok(Value::Object(out))
 }
 
+/// Whether `error` is an answer from Telegram that couldn't be read. The request may well have been done, and would
+/// be done again, a message posted twice, with the answer no more readable, so no retry policy is asked about it. A
+/// proxy's error page isn't one.
+pub(crate) fn unreadable(error: &Error) -> bool {
+    matches!(error, Error::Io(e) if e.get_ref().is_some_and(|e| e.is::<serde_json::Error>()))
+}
+
+/// What `send` answers, sent again while the client's retry policy says so, as `Client::invoke` does with a request
+/// that goes through the session: a FLOOD_WAIT is slept off. For the friendly methods that call the bridge directly.
+pub(crate) async fn retrying<T, F: Future<Output = Result<T>>>(
+    client: &Client,
+    method: &'static str,
+    send: impl Fn() -> F,
+) -> Result<T> {
+    let mut tally = Tally::default();
+    loop {
+        let error = match send().await {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        if unreadable(&error) {
+            return Err(error);
+        }
+        tally.failed(&error);
+        match client.session().should_retry(method, &error, tally, None, false) {
+            ControlFlow::Continue(wait) => {
+                tally.slept += wait;
+                tokio::time::sleep(wait).await;
+            }
+            ControlFlow::Break(()) => return Err(error),
+        }
+    }
+}
+
 /// The chat a request names, without a lookup for an id.
 async fn resolve_chat(client: &Client, chat: &PeerRef) -> Result<i64> {
     match chat {
@@ -225,14 +256,24 @@ impl Transport {
         Ok(body)
     }
 
+    /// Sends `method` with these uploads, [`retrying`] it.
+    pub(super) async fn send_files<T: DeserializeOwned>(
+        &self,
+        client: &Client,
+        method: &'static str,
+        body: &Value,
+        files: &[Attachment],
+    ) -> Result<T> {
+        retrying(client, method, || self.api.call_with_files(method, body, files)).await
+    }
+
     /// The friendly message of one the Bot API returned after a send or an edit.
-    fn message(&self, client: &Client, chat_id: i64, sent: Value, edit: bool) -> Result<Message> {
-        let updates = base::Updates::Updates(Box::new(self.updates(vec![sent], edit)?));
+    fn message(&self, client: &Client, chat_id: i64, sent: bot::Message, edit: bool) -> Result<Message> {
+        let updates = base::Updates::Updates(Box::new(self.updates(vec![sent], edit)));
         Message::from_updates(client, updates, Message::request(chat_id, String::new(), None))
     }
 
     /// `send_photo` and the other senders of one file: `sendPhoto` and the like, with an upload in the same request.
-    /// A FLOOD_WAIT is slept off and the send retried, as `Client::invoke` does for a request without files.
     pub(crate) async fn send_media(
         &self,
         client: &Client,
@@ -242,27 +283,10 @@ impl Transport {
     ) -> Result<Message> {
         let chat_id = resolve_chat(client, chat).await?;
         let (method, key) = send_method(media.kind);
-        // The request consumes its body and uploads, so a retry after a FLOOD_WAIT builds both again; the body is
-        // as it was, and an upload is read again from its path or copied from the same bytes.
-        let mut tally = Tally::default();
-        let sent: Value = loop {
-            let mut body = self.send_body(client, chat_id, &options).await?;
-            let mut files = Files::default();
-            files.describe(client, self.me(), media.clone(), &mut body, (key, "live_photo")).await?;
-            match self.api.call_with_files(method, Value::Object(body), files.0).await {
-                Ok(sent) => break sent,
-                Err(error) => {
-                    tally.failed(&error);
-                    match client.session().should_retry(method, &error, tally, None, false) {
-                        ControlFlow::Continue(wait) => {
-                            tally.slept += wait;
-                            tokio::time::sleep(wait).await;
-                        }
-                        ControlFlow::Break(()) => return Err(error),
-                    }
-                }
-            }
-        };
+        let mut body = self.send_body(client, chat_id, &options).await?;
+        let mut files = Files::default();
+        files.describe(client, self.me(), media, &mut body, (key, "live_photo")).await?;
+        let sent = self.send_files(client, method, &Value::Object(body), &files.0).await?;
         self.message(client, chat_id, sent, false)
     }
 
@@ -283,11 +307,8 @@ impl Transport {
             items.push(input_media(&mut files, client, me, item).await?);
         }
         body.insert("media".into(), Value::Array(items));
-        let sent: Value = self.api.call_with_files("sendMediaGroup", Value::Object(body), files.0).await?;
-        let Value::Array(sent) = sent else {
-            return Err(Error::Unexpected("sendMediaGroup returned no messages"));
-        };
-        let updates = base::Updates::Updates(Box::new(self.updates(sent, false)?));
+        let sent = self.send_files(client, "sendMediaGroup", &Value::Object(body), &files.0).await?;
+        let updates = base::Updates::Updates(Box::new(self.updates(sent, false)));
         let mut messages: Vec<_> = Message::all_from_updates(client, updates).collect();
         if messages.is_empty() {
             return Err(Error::Unexpected("sendMediaGroup returned no messages"));
@@ -319,7 +340,7 @@ impl Transport {
         }
         let mut files = Files::default();
         body.insert("media".into(), input_media(&mut files, client, me, media).await?);
-        let edited: Value = self.api.call_with_files("editMessageMedia", Value::Object(body), files.0).await?;
+        let edited = self.send_files(client, "editMessageMedia", &Value::Object(body), &files.0).await?;
         self.message(client, chat_id, edited, true)
     }
 
@@ -350,8 +371,7 @@ impl Transport {
         if let Some(seconds) = video_start_timestamp {
             body.insert("video_start_timestamp".into(), seconds.into());
         }
-        let copied = self.api.call("copyMessage", &Value::Object(body)).await?;
-        let copied = bot::MessageId::deserialize(&copied).map_err(invalid)?;
+        let copied: bot::MessageId = self.send_files(client, "copyMessage", &Value::Object(body), &[]).await?;
         let mut raw = types::Message::new(int(copied.message_id), get_peer(chat_id), int(now()), text);
         raw.out = true;
         self.saw(&raw);
@@ -380,8 +400,7 @@ impl Transport {
             #[serde(default)]
             thumbnail: Option<bot::PhotoSize>,
         }
-        let value = self.api.call("getStickerSet", &json!({ "name": &name.short_name })).await?;
-        let set: Set = serde_json::from_value(value).map_err(invalid)?;
+        let set: Set = self.api.call("getStickerSet", &json!({ "name": &name.short_name })).await?;
         let thumb = set.thumbnail.ok_or(Error::Unexpected("the sticker set has no thumbnail"))?;
         Ok(thumb.file_id)
     }
@@ -390,8 +409,8 @@ impl Transport {
     /// `getFile` gave. A file over the limit of `api.telegram.org` fails here, before any byte is read.
     pub(crate) async fn open_file(&self, location: &FileLocation) -> Result<(FileBody, Option<i64>)> {
         let file_id = self.file_id_of(location).await?;
-        let file = match self.api.call("getFile", &json!({ "file_id": file_id })).await {
-            Ok(file) => bot::File::deserialize(&file).map_err(invalid)?,
+        let file: bot::File = match self.api.call("getFile", &json!({ "file_id": file_id })).await {
+            Ok(file) => file,
             Err(Error::Rpc(e)) if e.name == "FILE_IS_TOO_BIG" => return Err(Error::InvalidArgument(TOO_BIG)),
             Err(e) => return Err(e),
         };

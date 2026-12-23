@@ -1,7 +1,7 @@
 //! How many connections a file transfer spreads its parts over, and how fast it may send them.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -182,7 +182,7 @@ impl TransferSettings {
 /// when `gated`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Pace<'a> {
-    pub(crate) pacer: Option<&'a Pacer>,
+    pub(crate) pacer: Option<&'a Arc<Pacer>>,
     pub(crate) bytes: u64,
     pub(crate) gated: bool,
 }

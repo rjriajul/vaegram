@@ -1,20 +1,24 @@
-use std::convert::Infallible;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use http_body::{Frame, SizeHint};
+use reqwest::StatusCode;
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
 use tokio::sync::Notify;
 
 use super::Request;
-use super::input_file::{self, Attachment};
+use super::input_file::{self, Attachment, Bytes, Contents};
+use super::polling::Polled;
+use super::raw::types as bot;
 use crate::errors::{Error, Result, RpcError};
 
 const DEFAULT_URL: &str = "https://api.telegram.org";
@@ -87,44 +91,50 @@ impl BotApi {
     /// after the last.
     pub async fn invoke<R: Request>(&self, request: &R) -> Result<R::Response> {
         let (json, uploads) = input_file::collect(request).map_err(invalid)?;
-        self.call_with_files(R::NAME, json, uploads).await
+        self.call_with_files(R::NAME, &json, &uploads).await
     }
 
-    /// Sends `method` with a JSON body built by hand and returns its `result` as it came, for the bridge, which
-    /// reads only the fields it needs.
-    pub(crate) async fn call(&self, method: &str, body: &Value) -> Result<Value> {
-        self.call_within(method, body, self.0.timeout).await
+    /// Sends `method` with a JSON body built by hand and returns its `result`, read as `T`: a type that names only
+    /// the fields the bridge needs, or a [`Value`] for the result as it came.
+    pub(crate) async fn call<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T> {
+        let (status, answer) = receive(self.json(method, body)?.timeout(self.0.timeout)).await?;
+        read(status, &answer)
     }
 
-    /// [`call`](Self::call) for a request Telegram holds open up to `hold` before it answers, as a `getUpdates`
-    /// long poll: it may take that much longer than the builder's timeout.
-    pub(crate) async fn call_holding(&self, method: &str, body: &Value, hold: Duration) -> Result<Value> {
-        self.call_within(method, body, self.0.timeout.saturating_add(hold)).await
+    /// `getUpdates`, which Telegram holds open up to `hold` before it answers: it may take that much longer than the
+    /// builder's timeout.
+    pub(crate) async fn get_updates(&self, body: &Value, hold: Duration) -> Result<Vec<Polled>> {
+        let timeout = self.0.timeout.saturating_add(hold);
+        let (status, answer) = receive(self.json("getUpdates", body)?.timeout(timeout)).await?;
+        if let Ok(updates) = read::<Vec<bot::Update>>(status, &answer) {
+            return Ok(updates.into_iter().map(|update| Polled::Update(Box::new(update))).collect());
+        }
+        // One update that can't be read fails the whole answer, so they are read one by one; an error fails again.
+        Ok(read::<Vec<Value>>(status, &answer)?.into_iter().map(Polled::read).collect())
     }
 
-    async fn call_within(&self, method: &str, body: &Value, timeout: Duration) -> Result<Value> {
+    fn json(&self, method: &str, body: &Value) -> Result<reqwest::RequestBuilder> {
         let url = format!("{}/{method}", self.0.base);
         let body = serde_json::to_vec(body).map_err(invalid)?;
-        let request = self.0.http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
-        read(request.timeout(timeout)).await
+        Ok(self.0.http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body))
     }
 
     /// [`call`](Self::call) with files: with any upload the body goes as `multipart/form-data`, every upload as a
     /// part, else as JSON. `body` names each upload by an [`input_file::marker`].
-    pub(crate) async fn call_with_files<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn call_with_files<T: DeserializeOwned>(
         &self,
         method: &str,
-        body: Value,
-        uploads: Vec<Attachment>,
+        body: &Value,
+        uploads: &[Attachment],
     ) -> Result<T> {
         if uploads.is_empty() {
-            let value = self.call(method, &body).await?;
-            return serde_json::from_value(value).map_err(invalid);
+            return self.call(method, body).await;
         }
         let url = format!("{}/{method}", self.0.base);
         let progress = Arc::new(Notify::new());
-        let request = self.0.http.post(url).multipart(form(body, uploads, &progress));
-        watched(read(request), &progress, self.0.timeout).await
+        let request = self.0.http.post(url).multipart(form(body, uploads, &progress).await?);
+        let (status, answer) = watched(receive(request), &progress, self.0.timeout).await?;
+        read(status, &answer)
     }
 
     /// Starts downloading the file `getFile` named by `file_path`; its bytes are read as they arrive. No byte may
@@ -227,52 +237,97 @@ impl FileBody {
     }
 }
 
-/// The multipart body: an upload's bytes are moved into its part, not copied, and each piece of them reqwest takes
-/// to send marks `progress`.
-fn form(json: Value, uploads: Vec<Attachment>, progress: &Arc<Notify>) -> Form {
-    form_fields(json, uploads).into_iter().fold(Form::new(), |form, field| match field {
-        Field::Text(key, text) => form.text(key, text),
-        Field::File(key, name, data) => {
-            let length = data.len() as u64;
-            let upload = Upload { data: data.into(), progress: progress.clone() };
-            form.part(key, Part::stream_with_length(reqwest::Body::wrap(upload), length).file_name(name))
-        }
-    })
+/// The multipart body: an upload's bytes are shared with its part, not copied, and each piece of them reqwest takes
+/// to send marks `progress`. A file is opened here, so one that is gone fails before anything is sent.
+async fn form(json: &Value, uploads: &[Attachment], progress: &Arc<Notify>) -> Result<Form> {
+    let mut form = Form::new();
+    for field in form_fields(json.clone(), uploads.to_vec()) {
+        form = match field {
+            Field::Text(key, text) => form.text(key, text),
+            Field::File(key, name, contents) => {
+                let (left, source) = match contents {
+                    Contents::Memory(data) => (data.len() as u64, UploadSource::Memory(data)),
+                    Contents::File(path) => open(&path).await?,
+                };
+                let upload = Upload { source, left, progress: progress.clone() };
+                form.part(key, Part::stream_with_length(reqwest::Body::wrap(upload), left).file_name(name))
+            }
+        };
+    }
+    Ok(form)
 }
 
-/// reqwest's byte buffer, named through its body so no other crate is needed for it.
-type Chunk = <reqwest::Body as http_body::Body>::Data;
+/// The file at `path` as it is now, with its length. Some files hold less than the size they report, such as those
+/// under Linux's `/sys`, or report none: one without a byte at its reported end is read whole to learn its length.
+async fn open(path: &Path) -> io::Result<(u64, UploadSource)> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let size = file.metadata().await?.len();
+    if size > 0 {
+        file.seek(io::SeekFrom::Start(size - 1)).await?;
+        let full = file.read(&mut [0u8]).await? == 1;
+        file.rewind().await?;
+        if full {
+            return Ok((size, UploadSource::File(file, Vec::new())));
+        }
+    }
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).await?;
+    Ok((data.len() as u64, UploadSource::Memory(data.into())))
+}
 
 /// The most of an upload handed to reqwest at a time: it takes the next piece once the last is on its way.
 const PIECE: usize = 64 * 1024;
 
-/// An upload's bytes as a body reqwest takes a piece at a time, so a stalled link, which takes no more, can be told
-/// from a slow one.
+/// An upload as a body reqwest takes a piece at a time, so a stalled link, which takes no more, can be told from a
+/// slow one.
 struct Upload {
-    data: Chunk,
+    source: UploadSource,
+    // The bytes still to go: a file that grows meanwhile is sent up to the length the request announced.
+    left: u64,
     progress: Arc<Notify>,
 }
 
-impl http_body::Body for Upload {
-    type Data = Chunk;
-    type Error = Infallible;
+enum UploadSource {
+    Memory(Bytes),
+    /// An open file and the buffer its next piece is read into.
+    File(tokio::fs::File, Vec<u8>),
+}
 
-    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Chunk>, Infallible>>> {
-        if self.data.is_empty() {
+impl http_body::Body for Upload {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        if self.left == 0 {
             return Poll::Ready(None);
         }
-        let length = self.data.len().min(PIECE);
-        let piece = self.data.split_to(length);
+        let most = self.left.min(PIECE as u64) as usize;
+        let piece = match &mut self.source {
+            UploadSource::Memory(data) => data.split_to(most),
+            UploadSource::File(file, buf) => {
+                buf.resize(most, 0);
+                let mut into = ReadBuf::new(buf);
+                ready!(Pin::new(file).poll_read(cx, &mut into))?;
+                let read = into.filled().len();
+                if read == 0 {
+                    let cut = "the file got shorter while it was sent";
+                    return Poll::Ready(Some(Err(io::Error::new(io::ErrorKind::UnexpectedEof, cut))));
+                }
+                buf.truncate(read);
+                std::mem::take(buf).into()
+            }
+        };
+        self.left -= piece.len() as u64;
         self.progress.notify_one();
         Poll::Ready(Some(Ok(Frame::data(piece))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.data.is_empty()
+        self.left == 0
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.data.len() as u64)
+        SizeHint::with_exact(self.left)
     }
 }
 
@@ -295,7 +350,7 @@ async fn watched<T>(answer: impl Future<Output = Result<T>>, progress: &Notify, 
 #[derive(Debug, PartialEq)]
 enum Field {
     Text(String, String),
-    File(String, String, Vec<u8>),
+    File(String, String, Contents),
 }
 
 /// The fields of a multipart body: a top-level field that is an upload's [`input_file::marker`] carries the upload
@@ -325,30 +380,25 @@ fn form_fields(json: Value, uploads: Vec<Attachment>) -> Vec<Field> {
 }
 
 #[derive(Deserialize)]
-struct Envelope {
+struct Envelope<T> {
     ok: bool,
-    #[serde(default)]
-    result: Option<serde_json::Value>,
-    #[serde(default)]
+    result: Option<T>,
     error_code: Option<i32>,
-    #[serde(default)]
     description: Option<String>,
-    #[serde(default)]
     parameters: Option<Parameters>,
 }
 
 #[derive(Deserialize)]
 struct Parameters {
-    #[serde(default)]
     retry_after: Option<u32>,
-    #[serde(default)]
     migrate_to_chat_id: Option<i64>,
 }
 
-impl Envelope {
-    fn into_result<T: serde::de::DeserializeOwned>(self) -> Result<T> {
+impl<T: DeserializeOwned> Envelope<T> {
+    fn into_result(self) -> Result<T> {
         if self.ok {
-            return serde_json::from_value(self.result.unwrap_or(Value::Null)).map_err(invalid);
+            // A `null` result, or none, is still one for a `T` that takes it.
+            return self.result.map_or_else(|| serde_json::from_value(Value::Null).map_err(invalid), Ok);
         }
         let code = self.error_code.unwrap_or(0);
         match self.parameters {
@@ -401,12 +451,24 @@ fn mtproto_name(text: &str) -> Option<&'static str> {
     })
 }
 
-/// Sends `request` and reads the envelope Telegram answers with.
-async fn read<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
+/// Sends `request` and takes in the whole answer.
+async fn receive(request: reqwest::RequestBuilder) -> Result<(StatusCode, Bytes)> {
     let response = request.send().await.map_err(network)?;
-    let body = response.bytes().await.map_err(network)?;
-    let envelope: Envelope = serde_json::from_slice(&body).map_err(invalid)?;
-    envelope.into_result()
+    let status = response.status();
+    Ok((status, response.bytes().await.map_err(network)?))
+}
+
+/// The result in the envelope Telegram answered with.
+fn read<T: DeserializeOwned>(status: StatusCode, answer: &[u8]) -> Result<T> {
+    match serde_json::from_slice::<Envelope<T>>(answer) {
+        Ok(envelope) => envelope.into_result(),
+        // Not Telegram's envelope but the error page of a proxy in front of it: its status says what is wrong.
+        Err(_) if !status.is_success() => {
+            let text = format!("the Bot API server answered {status}");
+            Err(Error::Io(io::Error::new(io::ErrorKind::InvalidData, text)))
+        }
+        Err(e) => Err(invalid(e)),
+    }
 }
 
 pub(super) fn invalid(e: serde_json::Error) -> Error {
@@ -426,11 +488,15 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::{BotApi, Envelope, Field, error_name, form_fields};
-    use crate::bot_api::input_file::marker;
+    use crate::bot_api::input_file::{Contents, marker};
     use crate::errors::Error;
 
-    fn envelope(json: &str) -> Envelope {
+    fn envelope<T: serde::de::DeserializeOwned>(json: &str) -> Envelope<T> {
         serde_json::from_str(json).unwrap()
+    }
+
+    fn memory(data: &[u8]) -> Contents {
+        Contents::Memory(data.to_vec().into())
     }
 
     #[test]
@@ -441,11 +507,11 @@ mod tests {
         let flood = envelope(
             r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}"#,
         );
-        let Err(Error::Rpc(e)) = flood.into_result::<bool>() else { panic!("expected an rpc error") };
+        let Err(Error::Rpc(e)) = Envelope::<bool>::into_result(flood) else { panic!("expected an rpc error") };
         assert_eq!(e.flood_wait(), Some(std::time::Duration::from_secs(7)));
 
         let missing = envelope(r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#);
-        let Err(Error::Rpc(e)) = missing.into_result::<bool>() else { panic!("expected an rpc error") };
+        let Err(Error::Rpc(e)) = Envelope::<bool>::into_result(missing) else { panic!("expected an rpc error") };
         assert_eq!((e.code, e.name.as_str()), (400, "CHAT_NOT_FOUND"));
     }
 
@@ -454,7 +520,7 @@ mod tests {
         let moved = envelope(
             r#"{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1001}}"#,
         );
-        let error = moved.into_result::<bool>().unwrap_err();
+        let error = Envelope::<bool>::into_result(moved).unwrap_err();
         assert!(matches!(error, Error::ChatMigrated { chat_id: -1001 }), "{error}");
         assert!(error.to_string().contains("-1001"), "{error}");
     }
@@ -476,7 +542,7 @@ mod tests {
         let unchanged = envelope(
             r#"{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message"}"#,
         );
-        let error = unchanged.into_result::<bool>().unwrap_err();
+        let error = Envelope::<bool>::into_result(unchanged).unwrap_err();
         assert!(error.is_message_not_modified(), "{error}");
 
         let named = [
@@ -495,7 +561,7 @@ mod tests {
 
     #[test]
     fn top_level_uploads_are_parts_and_nested_ones_go_by_key() {
-        let file = |key: &str, name: &str| (key.to_owned(), name.to_owned(), b"x".to_vec());
+        let file = |key: &str, name: &str| (key.to_owned(), name.to_owned(), memory(b"x"));
         let uploads = vec![file("file0", "a.txt"), file("file1", "b.jpg")];
         let json = json!({
             "chat_id": 5,
@@ -509,22 +575,22 @@ mod tests {
             form_fields(json, uploads),
             [
                 Field::Text("chat_id".into(), "5".into()),
-                Field::File("document".into(), "a.txt".into(), b"x".to_vec()),
+                Field::File("document".into(), "a.txt".into(), memory(b"x")),
                 Field::Text("media".into(), media),
-                Field::File("file1".into(), "b.jpg".into(), b"x".to_vec()),
+                Field::File("file1".into(), "b.jpg".into(), memory(b"x")),
             ]
         );
     }
 
     #[test]
     fn text_that_reads_like_an_attachment_stays_text() {
-        let uploads = vec![("file0".to_owned(), "a.jpg".to_owned(), b"x".to_vec())];
+        let uploads = vec![("file0".to_owned(), "a.jpg".to_owned(), memory(b"x"))];
         let json = json!({ "caption": "attach://file0", "photo": marker("file0") });
         assert_eq!(
             form_fields(json, uploads),
             [
                 Field::Text("caption".into(), "attach://file0".into()),
-                Field::File("photo".into(), "a.jpg".into(), b"x".to_vec()),
+                Field::File("photo".into(), "a.jpg".into(), memory(b"x")),
             ]
         );
     }
@@ -554,8 +620,20 @@ mod tests {
     #[tokio::test]
     async fn a_json_request_is_bounded_as_a_whole() {
         let url = slow_server(vec![&br#"{"ok":true,"result":true}"#[..]], Duration::from_millis(500)).await;
-        let error = api(&url, Duration::from_millis(150)).call("getMe", &json!({})).await.unwrap_err();
+        let error = api(&url, Duration::from_millis(150)).call::<bool>("getMe", &json!({})).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
+    }
+
+    #[test]
+    fn a_proxy_s_error_page_is_reported_by_its_status() {
+        let page = b"<html><head><title>502 Bad Gateway</title></head></html>";
+        let error = super::read::<bool>(reqwest::StatusCode::BAD_GATEWAY, page).unwrap_err();
+        assert!(matches!(error, Error::Io(_)), "{error:?}");
+        assert!(error.to_string().contains("502 Bad Gateway"), "{error}");
+        // An envelope says more than the status it came with.
+        let refused = br#"{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}"#;
+        let error = super::read::<bool>(reqwest::StatusCode::FORBIDDEN, refused).unwrap_err();
+        assert!(error.is_user_is_blocked(), "{error}");
     }
 
     // The margins are wide on purpose: on a loaded 4-CPU machine the head alone once took over 300 ms to come.
@@ -629,26 +707,55 @@ mod tests {
     async fn an_upload_goes_whole_in_many_pieces() {
         let mut data = b"START".to_vec();
         data.extend((0..300_000u32).map(|i| i as u8));
+        let path = std::env::temp_dir().join(format!("vaegram-bot-api-upload-{}", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let from_disk = Contents::of(crate::types::Upload::Path(&path)).await.unwrap();
+        assert!(matches!(from_disk, Contents::File(_)), "a file is read into memory whole");
+        for contents in [memory(&data), from_disk] {
+            let (url, request) = receiving_server(true).await;
+            let uploads = [("file0".to_owned(), "a.bin".to_owned(), contents)];
+            let json = json!({ "chat_id": 1, "document": marker("file0") });
+            let sent: bool =
+                api(&url, Duration::from_secs(5)).call_with_files("sendDocument", &json, &uploads).await.unwrap();
+            assert!(sent);
+
+            let request = request.await.unwrap();
+            let start = request.windows(5).position(|w| w == b"START").expect("the upload isn't in the request");
+            assert_eq!(request.get(start..start + data.len()), Some(&data[..]));
+        }
+        std::fs::remove_file(&path).unwrap();
+        let gone = Contents::of(crate::types::Upload::Path(&path)).await.unwrap_err();
+        assert!(matches!(&gone, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound), "{gone:?}");
+    }
+
+    // A file under `/sys` reports 4096 bytes, whatever it holds.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_file_shorter_than_the_size_it_reports_goes_whole() {
+        let path = std::path::Path::new("/sys/devices/system/cpu/online");
+        let data = std::fs::read(path).unwrap();
+        assert!(std::fs::metadata(path).unwrap().len() > data.len() as u64, "the file reports its real size");
         let (url, request) = receiving_server(true).await;
-        let uploads = vec![("file0".to_owned(), "a.bin".to_owned(), data.clone())];
+        let uploads =
+            [("file0".to_owned(), "a.txt".to_owned(), Contents::of(crate::types::Upload::Path(path)).await.unwrap())];
         let json = json!({ "chat_id": 1, "document": marker("file0") });
         let sent: bool =
-            api(&url, Duration::from_secs(5)).call_with_files("sendDocument", json, uploads).await.unwrap();
+            api(&url, Duration::from_secs(5)).call_with_files("sendDocument", &json, &uploads).await.unwrap();
         assert!(sent);
 
+        let part = [&b"\r\n\r\n"[..], &data[..], &b"\r\n--"[..]].concat();
         let request = request.await.unwrap();
-        let start = request.windows(5).position(|w| w == b"START").expect("the upload isn't in the request");
-        assert_eq!(request.get(start..start + data.len()), Some(&data[..]));
+        assert!(request.windows(part.len()).any(|w| w == part), "the file isn't in the request as it is");
     }
 
     #[tokio::test]
     async fn an_upload_left_unanswered_times_out() {
         let (url, _request) = receiving_server(false).await;
-        let uploads = vec![("file0".to_owned(), "a.txt".to_owned(), b"x".to_vec())];
+        let uploads = [("file0".to_owned(), "a.txt".to_owned(), memory(b"x"))];
         let json = json!({ "chat_id": 1, "document": marker("file0") });
         let api = api(&url, Duration::from_millis(150));
         let sent =
-            tokio::time::timeout(Duration::from_secs(5), api.call_with_files::<bool>("sendDocument", json, uploads));
+            tokio::time::timeout(Duration::from_secs(5), api.call_with_files::<bool>("sendDocument", &json, &uploads));
         let error = sent.await.expect("the upload waited for ever").unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error:?}");
     }

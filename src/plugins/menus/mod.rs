@@ -53,9 +53,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use self::page::Resolved;
+use self::press::show;
 use super::{Plugin, Setup};
+use crate::dispatcher::router::Target;
 use crate::errors::{Error, Result};
-use crate::handlers::{Next, Router, UpdateContext};
+use crate::filters;
+use crate::handlers::{BoxFuture, Router, UpdateContext};
 
 /// Adds an inline [`Menu`] to a bot, with [`Client::plugin`](crate::Client::plugin).
 ///
@@ -116,39 +119,36 @@ impl Plugin for Menus {
         }
         self.menu.validate()?;
         self.menu.mark_installed();
+        // Decided on what Telegram sent, so any other press passes the menu without being parsed for it.
+        let own = filters::data_prefix(self.menu.prefix());
         let menus = Arc::new(self);
+        let press = move |ctx: UpdateContext| Box::pin(pressed(menus.clone(), ctx)) as BoxFuture;
         let mut router = Router::new();
-        router
-            .callback_query()
-            .outer_middleware(move |ctx: UpdateContext, next: Next| pressed(menus.clone(), ctx, next));
+        router.callback_query().route(own, Target::Handle(Arc::new(press)));
         setup.include_router(router).stop();
         Ok(())
     }
 }
 
-/// Handles a press of one of the menu's buttons, and hands any other press on.
-async fn pressed(menus: Arc<Menus>, mut ctx: UpdateContext, next: Next) -> Result<()> {
-    let owned = ctx.callback_query().and_then(|query| {
-        let resolved = menus.menu.resolve(&query.data)?;
-        Some((query.clone(), resolved))
-    });
-    let Some((query, resolved)) = owned else {
-        return next.run(ctx).await;
-    };
+/// Handles a press of one of the menu's buttons.
+async fn pressed(menus: Arc<Menus>, mut ctx: UpdateContext) -> Result<()> {
+    // The route gets presses alone.
+    let Some(query) = ctx.callback_query() else { return Ok(()) };
     if menus.only.as_ref().is_some_and(|ids| !ids.contains(&query.from_user.id)) {
         return query.answer().text(menus.only_alert.as_str()).alert().await;
     }
     // A press from while the bot was down can't be answered any more, but still counts: a failed answer is reported
     // after the work, unless that failed too.
-    match resolved {
+    match menus.menu.resolve(&query.data) {
         Ok(Resolved::Handler { page, payload, handler }) => {
             let answered = if menus.menu.auto_answers() { query.answer().await } else { Ok(()) };
-            ctx.provide(MenuPress::new(page, payload, query));
+            let press = MenuPress::new(page, payload, query.clone());
+            ctx.provide(press);
             handler(ctx).await.and(answered)
         }
         Ok(Resolved::Show(page)) => {
             let answered = query.answer().await;
-            MenuPress::new(page, String::new(), query).refresh().await.and(answered)
+            show(&page, query).await.and(answered)
         }
         Err(error) => {
             // No handler gets this press, so without an answer here the button would keep loading.

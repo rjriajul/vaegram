@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use vaegram::dialogue::{DialogueKey, DialogueMemoryStorage, DialogueRecord, DialogueStorage};
 use vaegram::enums::ClientEvent;
-use vaegram::handlers::{Next, UpdateContext};
+use vaegram::handlers::{FromContext, Next, UpdateContext};
 use vaegram::plugins::{I18n, Lang, Plugin, Setup};
 use vaegram::prelude::*;
 use vaegram::storage::StorageFuture;
@@ -145,6 +145,35 @@ async fn choices_in_a_storage_survive_a_restart() {
     let (_client, recorder) = bot(I18n::new("en").locale("en", EN).unwrap().storage(storage));
     recorder.feed(TestMessage::private(UNKNOWN, "bye")).await;
     assert_eq!(recorder.sent_texts(UNKNOWN), ["Bye"]);
+}
+
+/// Notes the language a middleware of its own finds.
+struct Watch(Arc<Mutex<Vec<String>>>);
+
+impl Plugin for Watch {
+    fn name(&self) -> &str {
+        "watch"
+    }
+
+    fn install(self, setup: &mut Setup) -> Result<()> {
+        setup.outer_middleware(move |ctx: UpdateContext, next: Next| {
+            let lang = Dep::<Lang>::from_context(&ctx).map(|lang| lang.code().to_owned());
+            self.0.lock().unwrap().push(lang.unwrap_or_default());
+            next.run(ctx)
+        });
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn another_plugins_middleware_takes_the_language_of_the_user() {
+    let (client, recorder) = bot(texts());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    client.plugin(Watch(seen.clone())).unwrap();
+    recorder.feed(TestCallbackQuery::new(UNKNOWN, UNKNOWN, 9, "hi")).await;
+    recorder.feed(TestMessage::private(UNKNOWN, "bye")).await;
+    recorder.feed(TestMessage::private(BRAZILIAN, "bye")).await;
+    assert_eq!(*seen.lock().unwrap(), ["en", "hi", "pt"]);
 }
 
 struct Broken;

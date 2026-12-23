@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
@@ -204,10 +205,29 @@ impl<T> Criteria<T> {
         self.places(id) && fits(&self.users, id.user.as_ref())
     }
 
+    /// Whether it waits for presses on certain messages only.
+    fn pinned(&self) -> bool {
+        !self.messages.is_empty() || !self.inline.is_empty()
+    }
+
+    /// Hands `add` every spot the listener goes on a shelf under. Every update it could match, or alert the sender
+    /// of, comes looking under one of them.
+    fn each_spot(&self, mut add: impl FnMut(Spot)) {
+        let user = match self.users[..] {
+            // It alerts every other user who presses its button, so it has to see their presses too.
+            [_] if self.pinned() && self.alert.is_some() => None,
+            [user] => Some(user),
+            _ => None,
+        };
+        if self.chats.is_empty() {
+            add((None, user));
+        }
+        self.chats.iter().for_each(|&chat| add((Some(chat), user)));
+    }
+
     /// The alert for someone else pressing a button this listener is pinned to.
     fn stranger(&self, id: &Identity<'_>) -> Option<Arc<str>> {
-        let pinned = !self.messages.is_empty() || !self.inline.is_empty();
-        let alert = self.alert.as_ref().filter(|_| pinned && !self.users.is_empty())?;
+        let alert = self.alert.as_ref().filter(|_| self.pinned() && !self.users.is_empty())?;
         (self.places(id) && !fits(&self.users, id.user.as_ref())).then(|| alert.clone())
     }
 
@@ -255,9 +275,93 @@ pub(crate) type Feeder<T> = Box<dyn Fn(T) -> std::result::Result<(), TrySendErro
 /// that request can sleep off flood waits for minutes while a busy chat keeps talking.
 const MAX_HELD: usize = 64;
 
+/// The chat and the user a listener waits for, `None` for any.
+type Spot = (Option<i64>, Option<i64>);
+
 struct Shelf<T> {
-    entries: Vec<Entry<T>>,
+    // By the turn each was added in, so the oldest comes first.
+    entries: BTreeMap<u64, Entry<T>>,
+    // Never given out twice, not even after a close: an update being offered remembers turns.
+    next_turn: u64,
+    turns: HashMap<u64, u64>,
+    // The turns under each spot, in ascending order, so an update looks only at the listeners it could concern.
+    spots: HashMap<Spot, Vec<u64>>,
+    // When the entries `lapse` drops are over.
+    deadlines: BTreeSet<(Instant, u64)>,
     closed: bool,
+}
+
+impl<T> Shelf<T> {
+    fn new(next_turn: u64, closed: bool) -> Shelf<T> {
+        Shelf {
+            entries: BTreeMap::new(),
+            next_turn,
+            turns: HashMap::new(),
+            spots: HashMap::new(),
+            deadlines: BTreeSet::new(),
+            closed,
+        }
+    }
+
+    fn add(&mut self, entry: Entry<T>) {
+        let turn = self.next_turn;
+        self.next_turn += 1;
+        self.turns.insert(entry.id, turn);
+        entry.criteria.each_spot(|spot| {
+            let turns = self.spots.entry(spot).or_default();
+            // A chat can be listed twice.
+            if turns.last() != Some(&turn) {
+                turns.push(turn);
+            }
+        });
+        // Waiters and holders remove themselves when their timer fires or their owner drops them; expired next-step
+        // handlers and feeds (none has a deadline today) have nobody to do that.
+        if let (Sink::Call(_) | Sink::Feed(_), Some(deadline)) = (&entry.sink, entry.criteria.deadline) {
+            self.deadlines.insert((deadline, turn));
+        }
+        self.entries.insert(turn, entry);
+    }
+
+    fn take(&mut self, turn: u64) -> Option<Entry<T>> {
+        let entry = self.entries.remove(&turn)?;
+        self.turns.remove(&entry.id);
+        entry.criteria.each_spot(|spot| {
+            let Some(turns) = self.spots.get_mut(&spot) else { return };
+            if let Ok(at) = turns.binary_search(&turn) {
+                turns.remove(at);
+            }
+            if turns.is_empty() {
+                self.spots.remove(&spot);
+            }
+        });
+        if let Some(deadline) = entry.criteria.deadline {
+            self.deadlines.remove(&(deadline, turn));
+        }
+        Some(entry)
+    }
+
+    /// Takes the expired entries nobody else removes. They are handed back, so the caller drops their callbacks after
+    /// unlocking.
+    fn lapse(&mut self, now: Instant) -> Vec<Entry<T>> {
+        let mut expired = Vec::new();
+        while let Some(&(_, turn)) = self.deadlines.first().filter(|(deadline, _)| *deadline <= now) {
+            expired.extend(self.take(turn));
+        }
+        expired
+    }
+
+    /// The turns of the listeners an update from `id` could concern, oldest first.
+    fn turns_at(&self, id: &Identity<'_>) -> Vec<u64> {
+        let (chats, users) = ([id.chat, None], [id.user, None]);
+        let mut turns = Vec::new();
+        for &chat in &chats[usize::from(id.chat.is_none())..] {
+            for &user in &users[usize::from(id.user.is_none())..] {
+                turns.extend(self.spots.get(&(chat, user)).into_iter().flatten());
+            }
+        }
+        turns.sort_unstable();
+        turns
+    }
 }
 
 /// The listeners of one update kind, oldest first.
@@ -297,7 +401,7 @@ pub(crate) enum Offer<T> {
 
 impl<T> Book<T> {
     fn waking(wake: Arc<Notify>) -> Book<T> {
-        let shelf = Mutex::new(Shelf { entries: Vec::new(), closed: false });
+        let shelf = Mutex::new(Shelf::new(0, false));
         Book { shelf, waiting: AtomicUsize::new(0), returned: Mutex::new(Vec::new()), wake }
     }
 
@@ -320,8 +424,8 @@ impl<T> Book<T> {
             if shelf.closed {
                 return Err(Error::ListenerStopped);
             }
-            let expired = prune(&mut shelf, Instant::now());
-            shelf.entries.push(entry);
+            let expired = shelf.lapse(Instant::now());
+            shelf.add(entry);
             self.count(&shelf);
             expired
         };
@@ -331,10 +435,10 @@ impl<T> Book<T> {
 
     fn take(&self, id: u64) -> Option<Entry<T>> {
         let mut shelf = self.shelf();
-        let at = shelf.entries.iter().position(|e| e.id == id)?;
-        let entry = shelf.entries.remove(at);
+        let turn = *shelf.turns.get(&id)?;
+        let entry = shelf.take(turn);
         self.count(&shelf);
-        Some(entry)
+        entry
     }
 
     /// Removes the listener; what it held goes back to the dispatcher.
@@ -353,7 +457,7 @@ impl<T> Book<T> {
     fn sweep(&self) {
         let expired = {
             let mut shelf = self.shelf();
-            let expired = prune(&mut shelf, Instant::now());
+            let expired = shelf.lapse(Instant::now());
             self.count(&shelf);
             expired
         };
@@ -367,9 +471,9 @@ impl<T> Book<T> {
     fn close(&self) {
         let entries = {
             let mut shelf = self.shelf();
-            shelf.closed = true;
+            let empty = Shelf::new(shelf.next_turn, true);
             self.waiting.store(0, Ordering::Release);
-            mem::take(&mut shelf.entries)
+            mem::replace(&mut *shelf, empty)
         };
         drop(entries);
         // Nobody routes them after a stop.
@@ -380,7 +484,10 @@ impl<T> Book<T> {
     /// want them (`evicted` when a full hold pushed them out). Handed to the dispatcher to route again, unless the
     /// listeners are closed.
     fn give_back(&self, items: impl IntoIterator<Item = T>, evicted: bool) {
-        if self.shelf().closed {
+        // Held until the updates are in: a `close` in between would clear out `returned` before they got there, and
+        // the next run would route them.
+        let shelf = self.shelf();
+        if shelf.closed {
             return;
         }
         // No user code runs under this lock either.
@@ -389,6 +496,7 @@ impl<T> Book<T> {
         returned.extend(items.into_iter().map(|item| Returned { item, evicted }));
         let added = returned.len() > before;
         drop(returned);
+        drop(shelf);
         if added {
             self.wake.notify_one();
         }
@@ -436,8 +544,8 @@ impl<T> Book<T> {
         let stopped: Vec<Entry<T>> = {
             let mut shelf = self.shelf();
             let covered = |e: &Entry<T>| !matches!(e.sink, Sink::Feed(_)) && pattern.includes(&e.criteria);
-            let (stopped, kept) = mem::take(&mut shelf.entries).into_iter().partition(covered);
-            shelf.entries = kept;
+            let turns: Vec<u64> = shelf.entries.iter().filter(|(_, e)| covered(e)).map(|(&turn, _)| turn).collect();
+            let stopped = turns.into_iter().filter_map(|turn| shelf.take(turn)).collect();
             self.count(&shelf);
             stopped
         };
@@ -484,8 +592,8 @@ impl<T: Listened> Book<T> {
         let (answer, rest) = {
             let mut shelf = self.shelf();
             // Gone when `stop` or `close` ended it first.
-            let at = shelf.entries.iter().position(|e| e.id == id).ok_or(Error::ListenerStopped)?;
-            let entry = &mut shelf.entries[at];
+            let turn = *shelf.turns.get(&id).ok_or(Error::ListenerStopped)?;
+            let entry = shelf.entries.get_mut(&turn).ok_or(Error::ListenerStopped)?;
             let Sink::Hold(held) = &mut entry.sink else { return Err(Error::ListenerStopped) };
             let mut held = mem::take(held);
             (entry.criteria.after, entry.criteria.deadline) = (Some(after), deadline);
@@ -494,7 +602,7 @@ impl<T: Listened> Book<T> {
             let answer = match first {
                 Some(first) => {
                     let answer = held.remove(first);
-                    shelf.entries.remove(at);
+                    shelf.take(turn);
                     self.count(&shelf);
                     Some(answer)
                 }
@@ -528,15 +636,19 @@ impl<T: Listened> Book<T> {
         let (mut candidates, stranger, expired, chat) = {
             let Some(identity) = item.identity(me) else { return Offer::Unclaimed(item) };
             let mut shelf = self.shelf();
-            let expired = prune(&mut shelf, now);
-            self.count(&shelf);
-            let mut live = shelf.entries.iter().filter(|e| e.criteria.live(now));
-            let candidates: Vec<(u64, Option<Arc<Filter<T>>>)> = live
-                .clone()
-                .filter(|e| (holds || !matches!(e.sink, Sink::Hold(_))) && e.criteria.matches(&identity))
-                .map(|e| (e.id, e.criteria.filter.clone()))
-                .collect();
-            let stranger = live.find_map(|e| e.criteria.stranger(&identity));
+            let expired = shelf.lapse(now);
+            if !expired.is_empty() {
+                self.count(&shelf);
+            }
+            let (mut candidates, mut stranger) = (Vec::new(), None);
+            for turn in shelf.turns_at(&identity) {
+                let Some(entry) = shelf.entries.get(&turn).filter(|e| e.criteria.live(now)) else { continue };
+                if !entry.criteria.matches(&identity) {
+                    stranger = stranger.or_else(|| entry.criteria.stranger(&identity));
+                } else if holds || !matches!(entry.sink, Sink::Hold(_)) {
+                    candidates.push((turn, entry.criteria.filter.clone()));
+                }
+            }
             (candidates, stranger, expired, identity.chat)
         };
         drop(expired);
@@ -546,11 +658,10 @@ impl<T: Listened> Book<T> {
             let test = |f: &Filter<T>| guard(events, T::KIND, chat, || f.eval(&facts, &item)).unwrap_or(false);
             candidates.retain(|(_, filter)| filter.as_deref().is_none_or(test));
         }
-        for (id, _) in candidates {
+        for (turn, _) in candidates {
             let entry = {
                 let mut shelf = self.shelf();
-                let Some(at) = shelf.entries.iter().position(|e| e.id == id) else { continue };
-                let entry = &mut shelf.entries[at];
+                let Some(entry) = shelf.entries.get_mut(&turn) else { continue };
                 // The filters ran unlocked, and `release` may have changed the criteria meanwhile.
                 let current = entry.criteria.live(now) && item.identity(me).is_some_and(|i| entry.criteria.matches(&i));
                 if !current {
@@ -572,7 +683,7 @@ impl<T: Listened> Book<T> {
                         // The conversation ended without removing its listener: it goes, outside the lock.
                         Err(TrySendError::Closed(back)) => {
                             item = back;
-                            let gone = shelf.entries.remove(at);
+                            let gone = shelf.take(turn);
                             self.count(&shelf);
                             drop(shelf);
                             drop(gone);
@@ -580,7 +691,7 @@ impl<T: Listened> Book<T> {
                     }
                     continue;
                 }
-                let entry = shelf.entries.remove(at);
+                let Some(entry) = shelf.take(turn) else { continue };
                 self.count(&shelf);
                 entry
             };
@@ -599,19 +710,6 @@ impl<T: Listened> Book<T> {
             None => Offer::Unclaimed(item),
         }
     }
-}
-
-// Waiters and holders remove themselves when their timer fires or their owner drops them; expired next-step handlers
-// and feeds (none has a deadline today) have nobody to do that. They are handed back, so the caller drops their
-// callbacks after unlocking.
-fn prune<T>(shelf: &mut Shelf<T>, now: Instant) -> Vec<Entry<T>> {
-    let keep = |e: &Entry<T>| matches!(e.sink, Sink::Wait(_) | Sink::Hold(_)) || e.criteria.live(now);
-    if shelf.entries.iter().all(keep) {
-        return Vec::new();
-    }
-    let (kept, expired) = mem::take(&mut shelf.entries).into_iter().partition(keep);
-    shelf.entries = kept;
-    expired
 }
 
 struct Guard<'a, T> {
@@ -719,7 +817,7 @@ pub(crate) mod tests {
 
     /// Whether a listener in `book` still holds what it matches.
     pub(crate) fn holding<T>(book: &Book<T>) -> bool {
-        book.shelf().entries.iter().any(|e| matches!(e.sink, Sink::Hold(_)))
+        book.shelf().entries.values().any(|e| matches!(e.sink, Sink::Hold(_)))
     }
 
     pub(crate) fn entries<T>(book: &Book<T>) -> usize {
@@ -741,7 +839,7 @@ pub(crate) mod tests {
         for _ in 0..1000 {
             let released = {
                 let shelf = book.shelf();
-                !shelf.entries.is_empty() && !shelf.entries.iter().any(|e| matches!(e.sink, Sink::Hold(_)))
+                !shelf.entries.is_empty() && !shelf.entries.values().any(|e| matches!(e.sink, Sink::Hold(_)))
             };
             if released {
                 return;
@@ -775,7 +873,9 @@ pub(crate) mod tests {
         assert!(back.iter().all(|r| r.evicted), "pushed out by the cap");
         assert_eq!(ids(back), [1, 2]);
         let shelf = book.shelf();
-        let Sink::Hold(held) = &shelf.entries[0].sink else { panic!("the hold ended") };
+        let Some(Entry { sink: Sink::Hold(held), .. }) = shelf.entries.values().next() else {
+            panic!("the hold ended")
+        };
         assert_eq!((held.len(), held[0].id, held[MAX_HELD - 1].id), (MAX_HELD, 3, last));
     }
 
@@ -801,7 +901,7 @@ pub(crate) mod tests {
         assert_eq!(*seen.lock().unwrap(), [1], "the handlers get it");
         let shelf = messages.shelf();
         let held: Vec<usize> =
-            shelf.entries.iter().map(|e| if let Sink::Hold(held) = &e.sink { held.len() } else { 0 }).collect();
+            shelf.entries.values().map(|e| if let Sink::Hold(held) = &e.sink { held.len() } else { 0 }).collect();
         assert_eq!(held, [MAX_HELD, 0], "the other hold doesn't take it");
     }
 
@@ -849,6 +949,142 @@ pub(crate) mod tests {
         assert!(claimed(book.offer(message(&client, 2, 7, None, false), &me())));
         assert_eq!((first.try_recv().unwrap().id, second.try_recv().unwrap().id), (1, 2));
         assert!(!book.waiting());
+    }
+
+    /// What a listener of the test below waits for, to build its criteria from and to check them without the shelf.
+    #[derive(Clone, Debug)]
+    struct Wants {
+        id: u64,
+        chats: Vec<i64>,
+        users: Vec<i64>,
+        messages: Vec<i32>,
+        alert: bool,
+        expired: bool,
+        stays: bool,
+    }
+
+    impl Wants {
+        fn criteria(&self, now: Instant) -> Criteria<CallbackQuery> {
+            Criteria {
+                chats: self.chats.clone(),
+                users: self.users.clone(),
+                messages: self.messages.clone(),
+                alert: self.alert.then(|| self.id.to_string().into()),
+                deadline: self.expired.then_some(now),
+                ..Criteria::default()
+            }
+        }
+    }
+
+    #[test]
+    fn the_shelf_finds_the_listener_a_walk_over_all_would() {
+        let (client, book) = (Client::offline(), Book::<CallbackQuery>::default());
+        let (now, took) = (Instant::now(), Arc::new(Mutex::new(Vec::new())));
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut pick = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) % n
+        };
+        // Every listener on the shelf, oldest first; waiters come with the end their update arrives at.
+        let mut all: Vec<(Wants, Option<oneshot::Receiver<CallbackQuery>>)> = Vec::new();
+        let (mut claims, mut strangers) = (0, 0);
+        for id in 1..=20_000 {
+            if all.len() < 12 {
+                let ids = |n: u64, pick: &mut dyn FnMut(u64) -> u64| -> Vec<i64> {
+                    (0..n).map(|_| 1 + pick(4) as i64).collect()
+                };
+                let (chats, users) = (pick(3), pick(3));
+                let wants = Wants {
+                    id,
+                    chats: ids(chats, &mut pick),
+                    users: ids(users, &mut pick),
+                    messages: if pick(3) == 0 { vec![1 + pick(3) as i32] } else { Vec::new() },
+                    alert: pick(2) == 0,
+                    expired: pick(8) == 0,
+                    stays: pick(2) == 0,
+                };
+                let rx = if wants.stays {
+                    let took = Arc::clone(&took);
+                    #[allow(clippy::result_large_err)]
+                    let feeder = move |_| {
+                        took.lock().unwrap().push(id);
+                        Ok(())
+                    };
+                    book.feed(id, wants.criteria(now), Box::new(feeder)).unwrap();
+                    None
+                } else {
+                    Some(book.wait(id, wants.criteria(now)).unwrap())
+                };
+                all.push((wants, rx));
+            }
+            if pick(8) == 0 {
+                let (gone, _) = all.remove(pick(all.len() as u64) as usize);
+                // An expired feed may have gone already.
+                assert!(book.remove(gone.id) || (gone.stays && gone.expired), "{gone:?}");
+            }
+
+            // Half of the presses in no chat, as on inline messages.
+            let (user, message) = (1 + pick(5) as i64, 1 + pick(4) as i32);
+            let press = match pick(2) {
+                0 => query(&client, user, 1 + pick(5) as i64, message),
+                _ => inline_query(&client, user, message),
+            };
+            let identity = press.identity(&me()).unwrap();
+            let live = || all.iter().map(|(wants, _)| wants).filter(|wants| !wants.expired);
+            let winner = live().find(|wants| wants.criteria(now).matches(&identity)).map(|wants| wants.id);
+            let alert = live().find_map(|wants| wants.criteria(now).stranger(&identity));
+
+            let offer = book.offer(press.clone(), &me());
+            match winner {
+                Some(winner) => {
+                    assert!(claimed(offer), "listener {winner} of {all:?} missed {press:?}");
+                    let at = all.iter().position(|(wants, _)| wants.id == winner).unwrap();
+                    if all[at].0.stays {
+                        assert_eq!(took.lock().unwrap().pop(), Some(winner));
+                    } else {
+                        assert!(all.remove(at).1.unwrap().try_recv().is_ok(), "another than {winner} took it");
+                    }
+                    assert!(took.lock().unwrap().is_empty());
+                    claims += 1;
+                }
+                None => match (offer, alert) {
+                    (Offer::Stranger(_, given), Some(alert)) => {
+                        assert_eq!(given, alert);
+                        strangers += 1;
+                    }
+                    (Offer::Unclaimed(_), None) => {}
+                    (_, alert) => panic!("{press:?} should give {alert:?} with {all:?}"),
+                },
+            }
+        }
+        assert!(claims > 1000 && strangers > 100, "{claims} claims, {strangers} strangers");
+        for (wants, _) in &all {
+            book.remove(wants.id);
+        }
+        let shelf = book.shelf();
+        assert!(shelf.entries.is_empty() && shelf.turns.is_empty(), "a listener was left behind");
+        assert!(shelf.spots.is_empty() && shelf.deadlines.is_empty(), "the index kept a listener that is gone");
+    }
+
+    #[test]
+    fn an_update_given_back_as_the_listeners_close_is_not_kept() {
+        let client = Client::offline();
+        for id in 1..=3000 {
+            let book = Book::<Message>::default();
+            let update = message(&client, id, 7, None, false);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    book.hand_back(update);
+                });
+                start.wait();
+                book.close();
+            });
+            assert!(book.take_returned().is_empty(), "update {id} waits for the next run");
+        }
     }
 
     #[test]

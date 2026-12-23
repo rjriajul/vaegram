@@ -235,7 +235,8 @@ impl Shared {
         let key = (kind, message.chat.id, group);
         let due = Instant::now() + self.wait;
         let mut state = self.lock();
-        if let Some(at) = state.waiting.iter().position(|album| album.key == key) {
+        // From the back: the parts of an album come close together, so theirs is most likely the newest.
+        if let Some(at) = state.waiting.iter().rposition(|album| album.key == key) {
             let album = &mut state.waiting[at];
             album.due = due;
             // A message that came twice is in there already.

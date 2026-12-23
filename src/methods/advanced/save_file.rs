@@ -1,4 +1,5 @@
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use crate::crypto::random;
 use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
 use crate::session::Session;
-use crate::session::pacer::{Direction, Pace, Pacer};
+use crate::session::pacer::{Direction, LARGE, Pace, Pacer};
 use crate::session::transfer::{Progress, Report, invoke_saved_part, part_timeout, take, try_join_all, workers};
 use crate::types::Upload;
 
@@ -58,7 +59,7 @@ impl<'a> SaveFile<'a> {
             Input::Upload(upload @ Upload::Path(path)) => {
                 let disk = tokio::fs::File::open(path).await?;
                 let size = disk.metadata().await?.len();
-                (Source::File(tokio::sync::Mutex::new(disk)), size, upload.name())
+                (Source::File(Arc::new(disk.into_std().await)), size, upload.name())
             }
             Input::Upload(upload @ Upload::Bytes { data, .. }) => {
                 (Source::Bytes(data), data.len() as u64, upload.name())
@@ -82,7 +83,7 @@ impl<'a> SaveFile<'a> {
         // Premium changes the shape only, which upload_limits already took.
         let plan = self.client.transfer_plan(Direction::Upload, false, Some(size));
         let pacer = self.client.pacer(home.id, Direction::Upload, plan);
-        let send = |i: usize| upload.send(&sessions[i % sessions.len()], &next, &progress, pacer.as_deref());
+        let send = |i: usize| upload.send(&sessions[i % sessions.len()], &next, &progress, pacer.as_ref());
         try_join_all((0..workers).map(send)).await?;
         Ok(upload.input_file(name))
     }
@@ -92,14 +93,23 @@ into_future!(SaveFile, base::InputFile);
 
 impl Client {
     async fn upload_limits(&self, size: u64) -> Result<(i32, usize, usize)> {
-        let premium = match self.is_premium().await {
-            Err(e) if size > MAX_PARTS * PART_SIZE => return Err(e),
-            premium => premium.unwrap_or(false),
+        let limits = |premium| -> Result<(i32, usize, usize)> {
+            let parts = part_count(size, premium)?;
+            let shape = self.transfer_plan(Direction::Upload, premium, Some(size)).shape;
+            let workers = workers(parts, PART_SIZE, shape.in_flight(PART_SIZE));
+            Ok((parts, workers, workers.min(shape.connections)))
         };
-        let parts = part_count(size, premium)?;
-        let shape = self.transfer_plan(Direction::Upload, premium, Some(size)).shape;
-        let workers = workers(parts, PART_SIZE, shape.in_flight(PART_SIZE));
-        Ok((parts, workers, workers.min(shape.connections)))
+        // A file of a few parts goes the same way with Premium, so it doesn't wait for the lookup.
+        if size < LARGE {
+            let regular = limits(false)?;
+            if regular == limits(true)? {
+                return Ok(regular);
+            }
+        }
+        match self.is_premium().await {
+            Err(e) if size > MAX_PARTS * PART_SIZE => Err(e),
+            premium => limits(premium.unwrap_or(false)),
+        }
     }
 }
 
@@ -112,9 +122,45 @@ fn part_count(size: u64, premium: bool) -> Result<i32> {
 }
 
 enum Source<'a> {
-    File(tokio::sync::Mutex<tokio::fs::File>),
+    // Shared with the blocking threads that read it: each part is read at its own offset, so the workers don't wait
+    // for each other's.
+    File(Arc<std::fs::File>),
     Stream(tokio::sync::Mutex<Pin<Box<dyn AsyncRead + Send + 'a>>>),
     Bytes(&'a [u8]),
+}
+
+/// Fills `buf` from byte `at` of `file` on, wherever its cursor is.
+#[cfg(unix)]
+fn read_whole_at(file: &std::fs::File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, at)
+}
+
+#[cfg(windows)]
+fn read_whole_at(file: &std::fs::File, mut buf: &mut [u8], mut at: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, at) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+// No positional read here, so a cursor serves one part at a time, as for the writes of a download.
+#[cfg(not(any(unix, windows)))]
+fn read_whole_at(mut file: &std::fs::File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    static CURSOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // The lock guards no data, so a panic elsewhere while holding it leaves nothing to distrust.
+    let _one_at_a_time = CURSOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    file.seek(SeekFrom::Start(at))?;
+    file.read_exact(buf)
 }
 
 struct Parts<'a> {
@@ -133,7 +179,15 @@ impl Parts<'_> {
 
     async fn read(&self, next: &AtomicI32, buf: &mut Vec<u8>) -> Result<Option<i32>> {
         match &self.source {
-            Source::File(file) => self.read_locked(file, next, buf).await,
+            Source::File(file) => {
+                let Some(part) = take(next, self.count) else { return Ok(None) };
+                let (file, at) = (file.clone(), part as u64 * PART_SIZE);
+                let mut bytes = std::mem::take(buf);
+                bytes.resize(self.len(part), 0);
+                let read = tokio::task::spawn_blocking(move || read_whole_at(&file, &mut bytes, at).map(|()| bytes));
+                *buf = read.await.map_err(std::io::Error::other)??;
+                Ok(Some(part))
+            }
             Source::Stream(stream) => self.read_locked(stream, next, buf).await,
             Source::Bytes(data) => {
                 let Some(part) = take(next, self.count) else { return Ok(None) };
@@ -164,7 +218,7 @@ impl Parts<'_> {
         session: &Session,
         next: &AtomicI32,
         progress: &Progress<'_>,
-        pacer: Option<&Pacer>,
+        pacer: Option<&Arc<Pacer>>,
     ) -> Result<()> {
         let (file_id, mut bytes) = (self.id, Vec::with_capacity(PART_SIZE.min(self.size) as usize));
         while let Some(file_part) = self.read(next, &mut bytes).await? {
@@ -305,6 +359,20 @@ mod tests {
         let parts = Parts { source, size: 10, count: 1, big: false, id: 7, timeout: MIN_PART_TIMEOUT };
         let e = parts.read(&AtomicI32::new(0), &mut Vec::new()).await.err();
         assert!(matches!(&e, Some(Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_of_a_few_parts_goes_without_looking_premium_up() {
+        let (client, mut sent) = Client::scripted_raw((0..4).map(|_| Ok(true.to_bytes())).collect());
+        {
+            let mut me = client.0.me.lock().unwrap();
+            (me.is_bot, me.premium) = (false, None);
+        }
+        on_eight(&client);
+        client.save_file(Upload::bytes("a.jpg", &vec![1; 4 * PART_SIZE as usize])).await.unwrap();
+        let get_users = GetUsers::CONSTRUCTOR_ID.to_le_bytes();
+        let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert_eq!((sent.len(), sent.iter().filter(|b| b[..4] == get_users).count()), (4, 0));
     }
 
     #[tokio::test]

@@ -18,7 +18,8 @@ pub struct Message<'a> {
 pub fn parse(body: &[u8]) -> Result<Vec<Message<'_>>, Error> {
     let mut buf = body.get(4..).ok_or(Error::UnexpectedEof)?;
     let count = u32::deserialize(&mut buf)?;
-    let mut messages = Vec::new();
+    // `count` comes from the network: a message takes 16 bytes or more, so the input caps the allocation.
+    let mut messages = Vec::with_capacity((count as usize).min(buf.len() / 16));
     for _ in 0..count {
         let msg_id = i64::deserialize(&mut buf)?;
         let seq_no = i32::deserialize(&mut buf)?;

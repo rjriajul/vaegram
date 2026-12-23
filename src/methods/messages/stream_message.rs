@@ -14,6 +14,7 @@ use crate::errors::{Error, Result};
 use crate::observe::carry_tag;
 use crate::raw::base;
 use crate::types::{InputRichMessage, Message, MessageText, PeerRef, ReplyMarkup};
+use crate::utils::utf16_len;
 
 // Drafts disappear after 30 seconds, so a stalled stream re-sends its preview before that.
 const KEEPALIVE: Duration = Duration::from_secs(20);
@@ -223,7 +224,7 @@ impl State {
         if chunk.is_empty() {
             return;
         }
-        let mut units = chunk.encode_utf16().count();
+        let mut units = utf16_len(chunk);
         if self.kind == Kind::Text && self.units + units > MAX_UTF16 && !self.text.is_empty() {
             self.next_part();
         }

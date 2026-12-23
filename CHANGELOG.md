@@ -36,11 +36,13 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   id.
 - `variant_name` on every raw enum: the variant's name, such as `MessageMediaPhoto`, without matching each one.
 - `AppConfig::limit`: a limit for accounts with or without Premium, by name.
+- `on_unhandled_update` takes the chat and text filters, such as `filters::text()`.
 - Plugins, in beta behind the `plugins` feature: `Client::plugin` adds a ready-made feature in one line, and the
   `Plugin` trait lets anyone write one, with handlers, middleware around the whole bot, start and stop hooks,
   background work and a look at what the client sends. Fifteen come with it: `Admins`, `Albums`, `AutoDelete`,
   `Broadcast`, `Calls`, `Captcha`, `ErrorReports`, `FloodLimit`, `ForceJoin`, `I18n`, `Menus`, `Pager`, `Scheduler`,
-  `Sessions` and `SuggestCommand`.
+  `Sessions` and `SuggestCommand`. A plugin's `Setup::gate` looks at an update before vaegram parses it, so an update no
+  handler wants stays cheap.
 
 ### Changed
 
@@ -57,7 +59,14 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   compares names must follow, for example `BOT_WAS_BLOCKED_BY_THE_USER` is now `USER_IS_BLOCKED`, and
   `MESSAGE_TO_EDIT_NOT_FOUND` is `MESSAGE_ID_INVALID`.
 - Bot API mode: a press on a business message arrives as `UpdateBusinessBotCallbackQuery`, as over MTProto.
-- Bot API mode: another `getUpdates` of the same bot is reported as `ClientEvent::DifferenceFailed`.
+- Bot API mode: another `getUpdates` of the same bot, or three polls in a row that failed, is reported as
+  `ClientEvent::DifferenceFailed`.
+- Bot API mode: `run` tells Telegram which updates it took before it returns, which can take up to 5 seconds.
+- Reading updates, matching commands, parsing HTML and Markdown, and unpacking compressed answers take less time and
+  memory. Many open conversations no longer slow down every update.
+- Downloads to a file or to memory ask for all their first parts at once.
+- Once Telegram no longer knows the session's key, every later request fails with that error, `Transport(404)`, and no
+  longer with `Disconnected`.
 
 ### Fixed
 
@@ -71,6 +80,27 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   mode it works there without `replace_callback_query_message` too.
 - The docs of `answer_ephemeral` say that the press still needs `answer`; they said that the message answers it.
 - `RichButton` keeps the custom emoji icon of its keyboard button.
+- Requests sent again after a new salt or a new session keep their order, and only the lost ones are sent again.
+- A request given up on before it went out, as after a timeout during a reconnect, is no longer sent.
+- A slow link that is still bringing a big answer is no longer taken for dead, and neither is a connection whose answer
+  the program was too busy to read.
+- A server that refuses every connection with -429 is dialed less and less often.
+- Setting the computer's clock back no longer shuts out the server's messages for minutes.
+- A large download no longer hangs beside a stream nobody reads, and one goes on after its data center lost the key.
+- Edits and deletions skipped after a long time away no longer leave old messages in the message cache.
+- A widget that changes in a channel no longer moves the account's own update counter.
+- `Text::split` ends on an entity that starts inside an emoji, and unclosed `<a:` tags no longer make parsing slow.
+- `get_messages` with the same id twice fills both places.
+- `click` on a reply button in a forum topic answers in that topic.
+- A storage engine that fails no longer starts a full write for each new user, and one that never answers no longer
+  keeps `run` from returning.
+- A name a user gave up no longer finds them until the next save, and a slow lookup no longer brings back older data.
+- `connect` can be tried again right after it failed: the session file's lock is let go of first.
+- Bot API mode: a handler that stops the bot no longer gets the same update again at the next start.
+- Bot API mode: update ids that start again lower after a quiet week are followed.
+- Bot API mode: a FLOOD_WAIT on an album, a media edit, a copy, a deletion or a download is slept off too.
+- Webhooks: an update whose request Telegram gave up on is taken when it comes again, and one that comes while the bot
+  stops is left to Telegram.
 
 ## [0.4.0] - 2026-12-05
 

@@ -174,7 +174,7 @@ async fn a_transport_404_ends_the_session_instead_of_reconnecting() {
     assert_eq!(error.to_string(), "transport error 404: auth key not found; delete the session file");
     assert!(!client.is_connected());
     let Err(next) = client.invoke(&functions::Ping { ping_id: 2 }).await else { panic!("the session took a call") };
-    assert!(matches!(next, Error::Disconnected), "{next:?}");
+    assert!(matches!(next, Error::Transport(404)), "{next:?}");
     assert_eq!(dc.shared.connections(), 1, "the client reconnected on a refused key");
 }
 

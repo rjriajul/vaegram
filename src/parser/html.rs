@@ -1,55 +1,68 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write;
 
 use super::{Kind, MAX_NESTING, Markup};
 use crate::types::Text;
 
-fn is_known(name: &str) -> bool {
-    matches!(
-        name,
-        "b" | "strong"
-            | "i"
-            | "em"
-            | "u"
-            | "ins"
-            | "s"
-            | "strike"
-            | "del"
-            | "tg-spoiler"
-            | "span"
-            | "code"
-            | "pre"
-            | "a"
-            | "blockquote"
-            | "tg-emoji"
-            | "emoji"
-            | "spoiler"
-            | "tg-time"
-    )
-}
+const TAGS: [&str; 19] = [
+    "b",
+    "strong",
+    "i",
+    "em",
+    "u",
+    "ins",
+    "s",
+    "strike",
+    "del",
+    "tg-spoiler",
+    "span",
+    "code",
+    "pre",
+    "a",
+    "blockquote",
+    "tg-emoji",
+    "emoji",
+    "spoiler",
+    "tg-time",
+];
 
-struct Tag {
-    name: String,
+struct Tag<'a> {
+    name: &'a str,
     closing: bool,
     self_closing: bool,
-    attrs: Vec<(String, String)>,
+    attrs: &'a str,
 }
 
-impl Tag {
-    fn attr(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+impl<'a> Tag<'a> {
+    /// The value of the first attribute `key`, empty for one without a value.
+    fn attr(&self, key: &str) -> Option<Cow<'a, str>> {
+        let mut s = self.attrs;
+        loop {
+            s = s.trim_start();
+            let key_end = s.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(s.len());
+            if key_end == 0 {
+                return None;
+            }
+            let found = s[..key_end].eq_ignore_ascii_case(key);
+            s = s[key_end..].trim_start();
+            let mut value = "";
+            if let Some(v) = s.strip_prefix('=').map(str::trim_start) {
+                (value, s) = match v.chars().next() {
+                    Some(q @ ('"' | '\'')) => v[1..].split_once(q).unwrap_or((&v[1..], "")),
+                    _ => v.split_at(v.find(char::is_whitespace).unwrap_or(v.len())),
+                };
+            }
+            if found {
+                return Some(decode(value));
+            }
+        }
     }
 }
 
-/// What an open span was opened by: an HTML tag, or a Markdown delimiter in the mode that reads both.
-#[derive(PartialEq)]
-pub(super) enum Name {
-    Tag(String),
-    Delimiter(&'static str),
-}
-
 struct Open {
-    name: Name,
+    /// The HTML tag or the Markdown delimiter that opened the span; no two are written the same.
+    name: &'static str,
     start: i32,
     kind: Option<Kind>,
 }
@@ -61,13 +74,13 @@ pub(super) struct Stack {
     open: Vec<Open>,
     // Tags opened past MAX_NESTING, by name. They are always the innermost ones (every tag opened while some are
     // left goes here too), so a closing tag pairs with them first and never ends an outer tag early.
-    deeper: HashMap<String, usize>,
+    deeper: HashMap<&'static str, usize>,
     deeper_left: usize,
 }
 
 impl Stack {
-    pub(super) fn has(&self, name: &Name) -> bool {
-        self.open.iter().any(|o| o.name == *name)
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.open.iter().any(|o| o.name == name)
     }
 
     /// Inside an HTML `code` or `pre`, where Markdown is plain text.
@@ -75,13 +88,13 @@ impl Stack {
         self.open.iter().any(|o| matches!(o.kind, Some(Kind::Code | Kind::Pre(_))))
     }
 
-    pub(super) fn delimiter(&mut self, delimiter: &'static str, kind: Kind, out: &Text) {
-        self.open.push(Open { name: Name::Delimiter(delimiter), start: out.len, kind: Some(kind) });
+    pub(super) fn delimiter(&mut self, name: &'static str, kind: Kind, out: &Text) {
+        self.open.push(Open { name, start: out.len, kind: Some(kind) });
     }
 
     /// Ends the innermost open `name`, if there is one.
-    pub(super) fn close(&mut self, name: &Name, out: &mut Text) -> bool {
-        let Some(i) = self.open.iter().rposition(|o| o.name == *name) else { return false };
+    pub(super) fn close(&mut self, name: &str, out: &mut Text) -> bool {
+        let Some(i) = self.open.iter().rposition(|o| o.name == name) else { return false };
         let Open { start, kind, .. } = self.open.remove(i);
         for inner in &mut self.open[i..] {
             if let Some(kind) = &inner.kind {
@@ -95,38 +108,64 @@ impl Stack {
         true
     }
 
-    fn tag(&mut self, tag: Tag, out: &mut Text) {
+    fn tag(&mut self, tag: &Tag, out: &mut Text) {
         // Unknown tags format nothing; kept off the stack, unclosed ones can't use up MAX_NESTING.
-        if !is_known(&tag.name) {
-            return;
-        }
+        let Some(&name) = TAGS.iter().find(|name| name.eq_ignore_ascii_case(tag.name)) else { return };
         // `<b/>` opens nothing: it is closed by its own `/`, so it must not leave a span open for the rest of the
         // text nor close an earlier one.
         if tag.self_closing {
             return;
         }
         if tag.closing {
-            if let Some(n) = self.deeper.get_mut(&tag.name).filter(|n| **n > 0) {
+            if let Some(n) = self.deeper.get_mut(name).filter(|n| **n > 0) {
                 (*n, self.deeper_left) = (*n - 1, self.deeper_left - 1);
             } else {
-                self.close(&Name::Tag(tag.name), out);
+                self.close(name, out);
             }
         } else if self.deeper_left == 0 && self.open.len() < MAX_NESTING {
-            let kind = kind_of(&tag, &mut self.open);
-            self.open.push(Open { name: Name::Tag(tag.name), start: out.len, kind });
+            let kind = kind_of(name, tag, &mut self.open);
+            self.open.push(Open { name, start: out.len, kind });
         } else {
-            *self.deeper.entry(tag.name).or_default() += 1;
+            *self.deeper.entry(name).or_default() += 1;
             self.deeper_left += 1;
         }
     }
 }
 
-/// Reads the tag or entity `rest` starts with, if it has one, and returns how many bytes it took.
-pub(super) fn read_markup(rest: &str, stack: &mut Stack, out: &mut Text) -> Option<usize> {
+/// Every `<` of a text whose tag no `>` ends, by how many bytes the text has left there, in ascending order. Filled
+/// when the first one is met: each would be scanned to the end of the text otherwise, which takes a time quadratic
+/// in the text's length.
+#[derive(Default)]
+pub(super) struct Unclosed(Vec<usize>);
+
+impl Unclosed {
+    fn has(&self, rest: &str) -> bool {
+        self.0.binary_search(&rest.len()).is_ok()
+    }
+
+    /// Finds the ones in `rest` in one pass from its end.
+    fn fill(&mut self, rest: &str) {
+        // Whether a `>` ends a tag when read from here on outside quotes, inside `"` and inside `'`.
+        let (mut bare, mut double, mut single) = (false, false, false);
+        for (i, b) in rest.bytes().enumerate().rev() {
+            match b {
+                b'>' => bare = true,
+                b'"' => std::mem::swap(&mut bare, &mut double),
+                b'\'' => std::mem::swap(&mut bare, &mut single),
+                b'<' if !bare => self.0.push(rest.len() - i),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Reads the tag or entity `rest` starts with, if it has one, and returns how many bytes it took. `unclosed` belongs
+/// to the text `rest` is the end of.
+pub(super) fn read_markup(rest: &str, stack: &mut Stack, unclosed: &mut Unclosed, out: &mut Text) -> Option<usize> {
     match rest.as_bytes().first()? {
         b'<' => {
-            let (tag, len) = read_tag(rest)?;
-            stack.tag(tag, out);
+            let (tag, len) = read_tag(rest, unclosed)?;
+            stack.tag(&tag, out);
             Some(len)
         }
         b'&' => {
@@ -139,106 +178,88 @@ pub(super) fn read_markup(rest: &str, stack: &mut Stack, out: &mut Text) -> Opti
 }
 
 pub(super) fn parse(src: &str) -> Text {
-    let mut out = Text::default();
-    let mut stack = Stack::default();
+    let mut out = Text::with_capacity(src.len());
+    let (mut stack, mut unclosed) = (Stack::default(), Unclosed::default());
     let mut rest = src;
-    while let Some(c) = rest.chars().next() {
-        if let Some(len) = read_markup(rest, &mut stack, &mut out) {
+    while !rest.is_empty() {
+        let plain = rest.bytes().position(|b| matches!(b, b'<' | b'&')).unwrap_or(rest.len());
+        out.push_str(&rest[..plain]);
+        rest = &rest[plain..];
+        if let Some(len) = read_markup(rest, &mut stack, &mut unclosed, &mut out) {
             rest = &rest[len..];
-            continue;
+        } else if let Some(c) = rest.chars().next() {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
         }
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
     }
     out
 }
 
-fn kind_of(tag: &Tag, open: &mut [Open]) -> Option<Kind> {
-    Some(match tag.name.as_str() {
+fn kind_of(name: &str, tag: &Tag, open: &mut [Open]) -> Option<Kind> {
+    Some(match name {
         "b" | "strong" => Kind::Bold,
         "i" | "em" => Kind::Italic,
         "u" | "ins" => Kind::Underline,
         "s" | "strike" | "del" => Kind::Strike,
         // `spoiler` and `emoji id=` are alternative spellings of the Bot API's tags.
         "tg-spoiler" | "spoiler" => Kind::Spoiler,
-        "span" if tag.attr("class") == Some("tg-spoiler") => Kind::Spoiler,
+        "span" if tag.attr("class").as_deref() == Some("tg-spoiler") => Kind::Spoiler,
         "code" => {
             if let Some(Open { kind: Some(Kind::Pre(language)), .. }) = open.last_mut() {
-                if let Some(lang) = tag.attr("class").and_then(|c| c.strip_prefix("language-")) {
+                if let Some(lang) = tag.attr("class").as_deref().and_then(|c| c.strip_prefix("language-")) {
                     *language = lang.to_owned();
                 }
                 return None;
             }
             Kind::Code
         }
-        "pre" => Kind::Pre(tag.attr("language").unwrap_or_default().to_owned()),
-        "a" => Kind::link(tag.attr("href")?.to_owned()),
+        "pre" => Kind::Pre(tag.attr("language").unwrap_or_default().into_owned()),
+        "a" => Kind::link(tag.attr("href")?.into_owned()),
         "blockquote" => Kind::Blockquote(tag.attr("expandable").is_some()),
         "tg-emoji" => Kind::CustomEmoji(tag.attr("emoji-id")?.parse().ok()?),
         "emoji" => Kind::CustomEmoji(tag.attr("id")?.parse().ok()?),
-        "tg-time" => Kind::date_time(tag.attr("unix")?.parse().ok()?, tag.attr("format").unwrap_or_default()),
+        "tg-time" => Kind::date_time(tag.attr("unix")?.parse().ok()?, &tag.attr("format").unwrap_or_default()),
         _ => return None,
     })
 }
 
-fn read_tag(s: &str) -> Option<(Tag, usize)> {
-    let after = s[1..].chars().next()?;
-    if !after.is_ascii_alphabetic() && after != '/' {
+fn read_tag<'a>(s: &'a str, unclosed: &mut Unclosed) -> Option<(Tag<'a>, usize)> {
+    let closing = s[1..].starts_with('/');
+    let after = &s[1 + usize::from(closing)..];
+    let name_end = after.bytes().position(|b| !b.is_ascii_alphanumeric() && b != b'-').unwrap_or(after.len());
+    let (name, after) = after.split_at(name_end);
+    // Checked before looking for the `>`, so a `<` that starts no tag costs no scan of the text after it.
+    let named = if closing { !name.is_empty() } else { name.starts_with(|c: char| c.is_ascii_alphabetic()) };
+    let ends = after.starts_with(|c: char| c == '>' || c.is_whitespace()) || after.starts_with("/>");
+    if !named || !ends || unclosed.has(s) {
         return None;
     }
     let mut quote = None;
-    let end = s.char_indices().skip(1).find_map(|(i, c)| {
-        match (quote, c) {
-            (None, '>') => return Some(i),
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
+    let end = after.bytes().position(|b| {
+        match (quote, b) {
+            (None, b'>') => return true,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), b) if b == q => quote = None,
             _ => {}
         }
-        None
-    })?;
-    let body = &s[1..end];
-    let (self_closing, inner) = match body.strip_suffix('/') {
-        Some(i) if !i.contains(char::is_whitespace) || i.ends_with([' ', '"', '\'']) => (true, i),
+        false
+    });
+    let Some(end) = end else {
+        unclosed.fill(s);
+        return None;
+    };
+    let body = &after[..end];
+    let (self_closing, attrs) = match body.strip_suffix('/') {
+        Some(attrs) if attrs.is_empty() || attrs.ends_with([' ', '"', '\'']) => (true, attrs),
         _ => (false, body),
     };
-    let (closing, inner) = match inner.strip_prefix('/') {
-        Some(i) => (true, i),
-        None => (false, inner),
-    };
-    let name_end = inner.find(char::is_whitespace).unwrap_or(inner.len());
-    let name = inner[..name_end].to_ascii_lowercase();
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return None;
-    }
-    Some((Tag { name, closing, self_closing, attrs: read_attrs(&inner[name_end..]) }, end + 1))
+    Some((Tag { name, closing, self_closing, attrs }, s.len() - after.len() + end + 1))
 }
 
-fn read_attrs(mut s: &str) -> Vec<(String, String)> {
-    let mut attrs = Vec::new();
-    loop {
-        s = s.trim_start();
-        let key_end = s.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(s.len());
-        if key_end == 0 {
-            return attrs;
-        }
-        let key = s[..key_end].to_ascii_lowercase();
-        s = s[key_end..].trim_start();
-        let value = match s.strip_prefix('=').map(str::trim_start) {
-            Some(v) => {
-                let (value, rest) = match v.chars().next() {
-                    Some(q @ ('"' | '\'')) => v[1..].split_once(q).unwrap_or((&v[1..], "")),
-                    _ => v.split_at(v.find(char::is_whitespace).unwrap_or(v.len())),
-                };
-                s = rest;
-                decode(value)
-            }
-            None => String::new(),
-        };
-        attrs.push((key, value));
+fn decode(s: &str) -> Cow<'_, str> {
+    if !s.contains('&') {
+        return Cow::Borrowed(s);
     }
-}
-
-fn decode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
@@ -246,7 +267,7 @@ fn decode(s: &str) -> String {
         out.push(c);
         rest = &rest[len..];
     }
-    out
+    Cow::Owned(out)
 }
 
 fn read_entity(s: &str) -> Option<(char, usize)> {

@@ -81,7 +81,7 @@ impl Transport {
         flag(&mut item, "show_caption_above_media", r.invert_media);
         flag(&mut item, "has_spoiler", media.spoiler);
         body.insert("media".into(), Value::Object(item));
-        let _: Value = self.api.call_with_files("editEphemeralMessageMedia", Value::Object(body), files.0).await?;
+        let _: Value = self.api.call_with_files("editEphemeralMessageMedia", &Value::Object(body), &files.0).await?;
         let mut edited = ephemeral(me, chat_id, receiver, r.id, r.message.unwrap_or_default());
         edited.entities = r.entities.filter(|list| !list.is_empty());
         edited.reply_markup = r.reply_markup;

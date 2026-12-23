@@ -165,6 +165,21 @@ async fn without_the_right_to_delete_commands_the_bots_own_messages_still_go() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn one_due_sooner_than_those_waiting_goes_on_time() {
+    let plugin = AutoDelete::new();
+    let auto_delete = plugin.handle();
+    let (client, recorder) = start(plugin);
+    let slow = client.send_message(GROUP, "slow").await.unwrap();
+    let quick = client.send_message(GROUP, "quick").await.unwrap();
+    auto_delete.after(&slow, 10 * MINUTE).unwrap();
+    // The task sleeps until the first is due by now.
+    wait(5).await;
+    auto_delete.after(&quick, MINUTE).unwrap();
+    wait(62).await;
+    assert_eq!(deletes(recorder.calls()), [(None, vec![quick.id])]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_queue_deletes_the_message_due_first_early() {
     let plugin = AutoDelete::new();
     let auto_delete = plugin.handle();
@@ -187,6 +202,42 @@ async fn a_delay_past_what_telegram_allows_is_refused() {
     let message = client.send_message(GROUP, "x").await.unwrap();
     let auto_delete = AutoDelete::new().handle();
     assert!(matches!(auto_delete.after(&message, TWO_DAYS), Err(Error::InvalidArgument(_))));
+}
+
+// A channel's direct messages are one person's chat with it, though Telegram calls the chat a supergroup.
+#[cfg(feature = "unstable-raw")]
+#[tokio::test(start_paused = true)]
+async fn a_command_in_a_channels_direct_messages_stays() {
+    use vaegram::raw::{base, types};
+    use vaegram::test::TestUpdate;
+    use vaegram::utils::{get_channel_id, get_peer};
+
+    let (_client, recorder) = start(AutoDelete::new().commands(MINUTE));
+    for (id, monoforum) in [(10, true), (11, false)] {
+        let channel = types::Channel {
+            megagroup: true,
+            monoforum,
+            access_hash: Some(1),
+            ..types::Channel::new(i64::from(id), "Chat".into(), base::ChatPhoto::ChatPhotoEmpty, 0)
+        };
+        let message = types::Message {
+            from_id: Some(get_peer(7)),
+            saved_peer_id: monoforum.then(|| get_peer(7)),
+            ..types::Message::new(id, get_peer(get_channel_id(i64::from(id))), 1, "/ping".into())
+        };
+        let message = base::Message::Message(Box::new(message));
+        let new = types::UpdateNewChannelMessage { message, pts: 1, pts_count: 0 };
+        let updates = types::Updates {
+            updates: vec![base::Update::UpdateNewChannelMessage(Box::new(new))],
+            users: Vec::new(),
+            chats: vec![base::Chat::Channel(Box::new(channel))],
+            date: 1,
+            seq: 0,
+        };
+        recorder.feed(TestUpdate::Raw(base::Updates::Updates(Box::new(updates)))).await;
+    }
+    wait(120).await;
+    assert_eq!(deletes(recorder.calls()), [(Some(get_channel_id(11)), vec![11])]);
 }
 
 // A scheduled message's id counts apart from the chat's, so deleting by it would take another message.

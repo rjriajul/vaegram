@@ -46,8 +46,16 @@ pub struct VaultStorage {
     token: HeaderValue,
     namespace: Option<HeaderValue>,
     data: Box<dyn Storage>,
-    // The secret's version as last read or written; None until it has been read.
-    version: Mutex<Option<u64>>,
+    // None until the secret has been read.
+    known: Mutex<Option<Known>>,
+}
+
+/// The secret as last read or written.
+#[derive(Clone)]
+struct Known {
+    version: u64,
+    // The session string of a write over `version` that got no clear answer: it may have landed as the next version.
+    unanswered: Option<String>,
 }
 
 impl VaultStorage {
@@ -96,7 +104,7 @@ impl VaultStorage {
             token,
             namespace: None,
             data: Box::new(MemoryStorage::new()),
-            version: Mutex::new(None),
+            known: Mutex::new(None),
         })
     }
 
@@ -157,7 +165,11 @@ impl VaultStorage {
     }
 
     fn set_version(&self, version: Option<u64>) {
-        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version;
+        self.set_known(version.map(|version| Known { version, unanswered: None }));
+    }
+
+    fn set_known(&self, known: Option<Known>) {
+        *self.known.lock().unwrap_or_else(PoisonError::into_inner) = known;
     }
 
     async fn send(&self, method: Method, url: &Url, body: Option<String>) -> io::Result<(StatusCode, Value)> {
@@ -180,12 +192,18 @@ impl VaultStorage {
 
     /// Reads the login and notes the secret's version. A secret vaegram didn't write is an error.
     async fn read(&self) -> io::Result<Option<SessionData>> {
+        let (version, session) = self.fetch().await?;
+        self.set_version(Some(version));
+        Ok(session)
+    }
+
+    /// The secret's version and login, with nothing noted.
+    async fn fetch(&self) -> io::Result<(u64, Option<SessionData>)> {
         let (status, json) = self.send(Method::GET, &self.data_url, None).await?;
         let version = json["data"]["metadata"]["version"].as_u64();
         if status == StatusCode::NOT_FOUND {
             // A deleted latest version keeps its number: the next write has to name it.
-            self.set_version(Some(version.unwrap_or(0)));
-            return Ok(None);
+            return Ok((version.unwrap_or(0), None));
         }
         if !status.is_success() {
             return Err(failed(status, &json));
@@ -200,29 +218,40 @@ impl VaultStorage {
         let session = fields["session"].as_str().ok_or_else(|| invalid(MALFORMED))?;
         let session = session_string::parse(session)
             .map_err(|why| invalid(if why == session_string::NEWER_VAEGRAM { NEWER } else { MALFORMED }))?;
-        self.set_version(Some(version.ok_or_else(|| invalid(MALFORMED))?));
-        Ok(Some(session))
+        Ok((version.ok_or_else(|| invalid(MALFORMED))?, Some(session)))
     }
 
     async fn write(&self, session: &SessionData) -> io::Result<()> {
-        let known = *self.version.lock().unwrap_or_else(PoisonError::into_inner);
-        let cas = match known {
-            Some(version) => version,
-            None => {
-                self.read().await?;
-                self.version.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(0)
+        let changed = || io::Error::new(io::ErrorKind::InvalidData, CHANGED);
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let base = match known {
+            None => Known { version: self.fetch().await?.0, unanswered: None },
+            Some(Known { version, unanswered: Some(sent) }) => {
+                let (now, found) = self.fetch().await?;
+                let landed = now == version + 1 && found.is_some_and(|s| session_string::export(&s) == sent);
+                if now == version {
+                    Known { version, unanswered: Some(sent) }
+                } else if landed {
+                    Known { version: now, unanswered: None }
+                } else {
+                    return Err(changed());
+                }
             }
+            Some(known) => known,
         };
+        let session = session_string::export(session);
         let body = json!({
-            "options": { "cas": cas },
-            "data": { "vaegram": FORMAT, "session": session_string::export(session) },
+            "options": { "cas": base.version },
+            "data": { "vaegram": FORMAT, "session": session },
         });
+        // Noted before it is sent: whatever goes wrong from here, the next write first looks whether this one landed.
+        self.set_known(Some(Known { version: base.version, unanswered: Some(session) }));
         let (status, json) = self.send(Method::POST, &self.data_url, Some(body.to_string())).await?;
         if !status.is_success() {
-            // Whatever happened, the version is no longer known: the next write reads it again.
-            self.set_version(None);
             if status == StatusCode::BAD_REQUEST && first_error(&json).contains("check-and-set") {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, CHANGED));
+                // This one didn't land. The version stays, so trying again is refused too, until the secret is read.
+                self.set_known(Some(base));
+                return Err(changed());
             }
             return Err(failed(status, &json));
         }
@@ -383,6 +412,10 @@ mod tests {
         // path -> (version, data of the latest version, None once deleted)
         secrets: HashMap<String, (u64, Option<Value>)>,
         fail_writes: bool,
+        // Writes land, and the connection closes without a reply.
+        lose_replies: bool,
+        // Connections close before anything is done.
+        lose_requests: bool,
         tokens: Vec<String>,
         namespaces: Vec<String>,
     }
@@ -476,8 +509,15 @@ mod tests {
         let namespace = headers.get("x-vault-namespace").cloned().unwrap_or_default();
         let (status, reply) = {
             let mut kv = kv.lock().unwrap();
+            if kv.lose_requests {
+                return;
+            }
             kv.namespaces.push(namespace);
-            handle(&mut kv, &method, &target, &token, body)
+            let answer = handle(&mut kv, &method, &target, &token, body);
+            if kv.lose_replies {
+                return;
+            }
+            answer
         };
         let reply = if reply.is_null() { String::new() } else { reply.to_string() };
         let response = format!(
@@ -610,7 +650,7 @@ mod tests {
         let error = storage.save_session(&session(2)).await.unwrap_err();
         assert!(error.to_string().contains("changed since it was read"), "{error}");
         assert_eq!(vault.secret(), Some((2, Some(json!({ "password": "theirs" })))));
-        assert!(storage.save_session(&session(2)).await.is_err(), "reading it again finds it foreign");
+        assert!(storage.save_session(&session(2)).await.is_err(), "trying again overwrote it");
     }
 
     #[tokio::test]
@@ -625,6 +665,36 @@ mod tests {
         storage.save_session(&session(2)).await.unwrap();
         assert_eq!(storage.load_session().await.unwrap().map(|s| s.user_id), Some(2));
         assert_eq!(vault.secret().map(|(version, _)| version), Some(2));
+    }
+
+    // The retry named the version from before the write that landed, and was refused as another client's change.
+    #[tokio::test]
+    async fn a_write_whose_reply_was_lost_can_be_tried_again() {
+        let vault = MiniVault::start().await;
+        let storage = vault.storage();
+        storage.save_session(&session(1)).await.unwrap();
+        vault.kv.lock().unwrap().lose_replies = true;
+        assert!(storage.save_session(&session(2)).await.is_err());
+        vault.kv.lock().unwrap().lose_replies = false;
+        storage.save_session(&session(2)).await.unwrap();
+        assert_eq!(storage.load_session().await.unwrap().map(|s| s.user_id), Some(2));
+    }
+
+    // The retry read the other client's version and wrote its own login over it.
+    #[tokio::test]
+    async fn a_retry_after_a_lost_request_leaves_another_clients_login() {
+        let vault = MiniVault::start().await;
+        let (ours, theirs) = (vault.storage(), vault.storage());
+        ours.save_session(&session(1)).await.unwrap();
+        vault.kv.lock().unwrap().lose_requests = true;
+        assert!(ours.save_session(&session(2)).await.is_err());
+        vault.kv.lock().unwrap().lose_requests = false;
+        theirs.save_session(&session(9)).await.unwrap();
+        for _ in 0..2 {
+            let refused = ours.save_session(&session(2)).await.map_err(|e| e.to_string());
+            assert!(refused.as_ref().is_err_and(|e| e.contains("changed since it was read")), "{refused:?}");
+        }
+        assert_eq!(theirs.load_session().await.unwrap().map(|s| s.user_id), Some(9));
     }
 
     #[tokio::test]

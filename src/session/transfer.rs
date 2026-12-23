@@ -6,15 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use tokio::sync::oneshot;
+
 use super::internals::data_center::Dc;
 use super::pacer::{Direction, Pace, Pacer};
-use super::{Events, Known, Salt, Session, Tally, WeakSession, init_connection};
+use super::{Events, Known, Request, Salt, Session, Tally, WeakSession, init_connection};
 use crate::client::quiet;
 use crate::connection::{MIN_RATE, Options};
 use crate::crypto::rsa::PublicKey;
 use crate::enums::ClientEvent;
 use crate::errors::{Error, Result};
-use crate::raw::{RemoteCall, base, functions};
+use crate::raw::{Deserializable, RemoteCall, base, functions};
 
 const IDLE: Duration = Duration::from_secs(15);
 // The least a part gets: two 512 KiB parts at MIN_RATE, what an upload connection carries.
@@ -24,6 +26,10 @@ const MAX_TIMEOUTS: usize = 3;
 // second after the first and two after the second.
 const MAX_DIALS: u32 = 3;
 const DIAL_PAUSE: Duration = Duration::from_secs(1);
+// How much longer than the first connection to open the others of a lease may take. A lost SYN goes again after a
+// second and once more two seconds later, so a connection that is still opening then most likely never will, and the
+// transfer starts on the ones it has rather than wait out CONNECT_TIMEOUT three times.
+const STRAGGLER: Duration = Duration::from_secs(3);
 // Server errors a part waits out, a second for the first and twice as long for each after it: 63 s in all, about
 // the minute other clients give a file part.
 const MAX_SERVER_ERRORS: u32 = 6;
@@ -64,6 +70,14 @@ struct State {
     sessions: HashMap<Dc, Vec<WeakSession>>,
     // Numbers handed out so far, so an observer can tell this DC's connections apart.
     opened: u32,
+    // How long the latest connection took to open, which through a slow proxy can be more than STRAGGLER.
+    opens_in: Duration,
+}
+
+impl Slot {
+    fn live(&self, dc: Dc) -> Vec<Session> {
+        self.state.lock().unwrap().sessions.get(&dc).into_iter().flatten().filter_map(WeakSession::upgrade).collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +103,16 @@ impl TransferPool {
 
     pub(crate) fn forget(&self, dc: Dc) {
         self.slots.lock().unwrap().remove(&(dc.id, dc.test));
+    }
+
+    /// [`forget`](Self::forget), once the DC turned `key` down, so the next lease makes a new one and imports the
+    /// authorization again; not when another transfer has already done that.
+    pub(crate) fn forget_key(&self, dc: Dc, key: &[u8; 256]) {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = slots.get(&(dc.id, dc.test));
+        if slot.is_some_and(|slot| slot.state.lock().unwrap().auth_key.as_ref() == Some(key)) {
+            slots.remove(&(dc.id, dc.test));
+        }
     }
 
     /// Closes every file connection, also the ones a lease is still opening, and forgets the keys, so the next
@@ -149,13 +173,8 @@ impl TransferPool {
     /// A lease of the sessions this pool already has for `dc`, or else of the home session when `dc` is home; it
     /// dials nothing. `None` when there is neither.
     fn local_lease(&self, dc: Dc, count: usize, auth: Auth<'_>) -> Option<Lease> {
-        let mut sessions: Vec<Session> = match self.slots.lock().unwrap().get(&(dc.id, dc.test)) {
-            Some(slot) => {
-                let state = slot.state.lock().unwrap();
-                state.sessions.get(&dc).into_iter().flatten().filter_map(WeakSession::upgrade).collect()
-            }
-            None => Vec::new(),
-        };
+        let mut sessions =
+            self.slots.lock().unwrap().get(&(dc.id, dc.test)).map_or_else(Vec::new, |slot| slot.live(dc));
         if let Auth::Home(home, _) = auth {
             if sessions.is_empty() && home.dc_id() == dc.id {
                 sessions.push(home.clone());
@@ -206,22 +225,29 @@ impl TransferPool {
             let mut map = self.slots.lock().unwrap();
             (self.epoch.load(Ordering::Acquire), map.entry((dc.id, dc.test)).or_default().clone())
         };
+        // Connections that are open serve a lease of no more than them at once, also while a larger one opens others.
+        let mut sessions = slot.live(dc);
+        if sessions.len() >= count.max(1) {
+            sessions.truncate(count);
+            return Ok(Lease { sessions, linger: true });
+        }
+        drop(sessions);
         let _opening = slot.opening.lock().await;
         let number = || {
             let mut state = slot.state.lock().unwrap();
             state.opened += 1;
             state.opened
         };
-        let (mut sessions, key) = {
+        let mut sessions = slot.live(dc);
+        let (key, mut opens_in) = {
             let state = slot.state.lock().unwrap();
-            let live: Vec<Session> =
-                state.sessions.get(&dc).into_iter().flatten().filter_map(WeakSession::upgrade).collect();
             let home = match auth {
                 Auth::Home(home, _) if home.dc_id() == dc.id => Some(home.known_key()),
                 _ => None,
             };
-            let salt = live.first().map_or(state.salt, Session::salt);
-            (live, home.or(state.auth_key.map(|key| Known { key, salt, made: state.key_made })))
+            let salt = sessions.first().map_or(state.salt, Session::salt);
+            let known = state.auth_key.map(|key| Known { key, salt, made: state.key_made });
+            (home.or(known), state.opens_in)
         };
         // A refused CDN isn't dialed again: the master DC serves its file.
         let redial = matches!(auth, Auth::Home(..)) && options.retry.0.retries_file_parts();
@@ -238,7 +264,10 @@ impl TransferPool {
                 let dial = || Session::connect_transfer(main, None, cdn_key, options, events.clone(), rebind(), n);
                 let mut round = 1;
                 let session = loop {
-                    match self.open(epoch, options, &dial).await {
+                    let start = tokio::time::Instant::now();
+                    let opened = self.open(epoch, options, &dial).await;
+                    opens_in = start.elapsed();
+                    match opened {
                         Err(e) if redial && round < MAX_DIALS && is_refusal(&e) => {}
                         opened => break opened?,
                     }
@@ -273,12 +302,18 @@ impl TransferPool {
         let connect = |_: usize| {
             let n = number();
             let dial = move || Session::connect_transfer(dc, Some(key), None, options, events.clone(), rebind(), n);
-            let opening = self.open(epoch, options, dial);
+            let (opening, slot) = (self.open(epoch, options, dial), &slot);
             async move {
+                let start = tokio::time::Instant::now();
                 match opening.await {
                     // The pool closed meanwhile: that ends the lease, not one connection of it.
                     Err(Error::Disconnected) => Err(Error::Disconnected),
-                    opened => Ok(opened),
+                    opened => {
+                        if opened.is_ok() {
+                            slot.state.lock().unwrap().opens_in = start.elapsed();
+                        }
+                        Ok(opened)
+                    }
                 }
             }
         };
@@ -286,7 +321,9 @@ impl TransferPool {
         let (mut dialing, mut round) = (missing, 1);
         loop {
             let mut refused = Vec::new();
-            for opened in try_join_all((0..dialing).map(&connect)).await? {
+            // With connections open already, the new ones get the time those took on top.
+            let late = (!sessions.is_empty()).then(|| tokio::time::Instant::now() + opens_in + STRAGGLER);
+            for opened in open_all((0..dialing).map(&connect), late).await? {
                 match opened {
                     Ok(session) => sessions.push(session),
                     Err(e) if is_refusal(&e) => refused.push(e),
@@ -374,6 +411,48 @@ impl TransferPool {
         tokio::select! {
             () = tokio::time::sleep(pause) => Ok(()),
             () = closing => Err(Error::Disconnected),
+        }
+    }
+}
+
+/// What each of `dials` came to, once all have ended or it is `late`: STRAGGLER after the first that opened, unless
+/// given. The ones still opening then are given up on.
+async fn open_all<F: Future<Output = Result<Result<Session>>>>(
+    dials: impl Iterator<Item = F>,
+    mut late: Option<tokio::time::Instant>,
+) -> Result<Vec<Result<Session>>> {
+    let mut dials: Vec<_> = dials.map(|dial| Some(Box::pin(dial))).collect();
+    let mut ended = Vec::with_capacity(dials.len());
+    loop {
+        let next = poll_fn(|cx| {
+            for dial in &mut dials {
+                let Some(opening) = dial else { continue };
+                if let Poll::Ready(opened) = opening.as_mut().poll(cx) {
+                    *dial = None;
+                    return Poll::Ready(Some(opened));
+                }
+            }
+            if dials.iter().all(Option::is_none) { Poll::Ready(None) } else { Poll::Pending }
+        });
+        let next = match late {
+            Some(late) => tokio::time::timeout_at(late, next).await,
+            None => Ok(next.await),
+        };
+        match next {
+            Ok(Some(opened)) => {
+                let opened = opened?;
+                if opened.is_ok() {
+                    late.get_or_insert_with(|| tokio::time::Instant::now() + STRAGGLER);
+                }
+                ended.push(opened);
+            }
+            Ok(None) => return Ok(ended),
+            Err(_) => {
+                let slow =
+                    || std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting took longer than the others");
+                ended.extend(dials.iter().flatten().map(|_| Err(slow().into())));
+                return Ok(ended);
+            }
         }
     }
 }
@@ -474,20 +553,26 @@ async fn invoke_part_on<R: RemoteCall>(
     // And whether the part went on to such a connection before.
     let (mut left, mut moved) = (timeout, false);
     loop {
-        // Taken before the pacer, so a part waits its turn with its connection already its own.
-        let gate = if pace.gated { Some(session.gate().enter().await) } else { None };
-        if let Some(pacer) = pace.pacer {
-            pacer.pace(pace.bytes).await;
-        }
         // Read before the request is queued, so a timeout tells a part that went down with its connection from one
         // that went on to the connection that came up after a drop.
-        let reconnects = session.reconnects();
-        let result = session.invoke_with_timeout(request, left).await;
+        let (reconnects, result) = if pace.gated {
+            invoke_gated(session, request, left, pace).await?
+        } else {
+            if let Some(pacer) = pace.pacer {
+                pacer.pace(pace.bytes).await;
+            }
+            (session.reconnects(), session.invoke_with_timeout(request, left).await)
+        };
         left = timeout;
+        // A part that came after the connection ended, or went out on an earlier one, hears of a lost key too: it is
+        // safe to send again even if it ran, which is all that `Disconnected` leaves open.
+        let result = match result {
+            Err(Error::Disconnected) => Err(session.ended()),
+            result => result,
+        };
         let e = match &result {
             Ok(answer) if refused(answer) && own && !cdn && server_errors < MAX_SERVER_ERRORS => {
                 server_errors += 1;
-                drop(gate);
                 let wait = FIRST_SERVER_ERROR_WAIT * 2u32.pow(server_errors - 1);
                 tally.slept += wait;
                 tokio::time::sleep(wait).await;
@@ -524,6 +609,14 @@ async fn invoke_part_on<R: RemoteCall>(
                 }
                 Duration::ZERO
             }
+            // A connection that comes back under a new temporary key fails what it had asked for under the old one,
+            // as it can't tell whether that ran. A part may run twice, and the connection is there for it.
+            ControlFlow::Break(())
+                if own && matches!(e, Error::Disconnected) && still_open(session) && timeouts + 1 < MAX_TIMEOUTS =>
+            {
+                timeouts += 1;
+                Duration::ZERO
+            }
             // Clients commonly send a part again after a pause: Telegram's trouble, not the
             // request's.
             ControlFlow::Break(()) if own && !cdn && is_server_error(e) && server_errors < MAX_SERVER_ERRORS => {
@@ -532,11 +625,53 @@ async fn invoke_part_on<R: RemoteCall>(
             }
             ControlFlow::Break(()) => return result,
         };
-        // A part sleeping off a flood lets another have its connection meanwhile, and waits for it again after.
-        drop(gate);
         tally.slept += wait;
         tokio::time::sleep(wait).await;
     }
+}
+
+/// One send of a part that holds its connection's gate, and before it goes waits its turn on the pacer with the gate
+/// already its own; it gives the gate up once answered, so a part sleeping off a flood lets another go meanwhile.
+/// Returns the connection's [`Session::reconnects`] when it went out, with the answer.
+///
+/// It runs on a task of its own, which ends when the caller stops waiting: the reader of a stream may take its next
+/// chunk much later or never, and nothing polls the download until then. Held by the download itself, the gates would
+/// stop every other large download from the DC for as long.
+async fn invoke_gated<R: RemoteCall>(
+    session: &Session,
+    request: &R,
+    timeout: Duration,
+    pace: Pace<'_>,
+) -> Result<(u64, Result<R::Return>)> {
+    let (session, pacer, bytes) = (session.clone(), pace.pacer.cloned(), pace.bytes);
+    let (answer, answered) = oneshot::channel();
+    let request = Request { name: R::NAME, body: request.to_bytes(), tag: crate::observe::current_tag(), answer };
+    let (mut done, sent) = oneshot::channel();
+    tokio::spawn(async move {
+        let send = async {
+            let _gate = session.gate().enter().await;
+            if let Some(pacer) = pacer {
+                pacer.pace(bytes).await;
+            }
+            let reconnects = session.reconnects();
+            let answer = match session.requests.send(request) {
+                Ok(()) => tokio::time::timeout(timeout, answered).await.map_err(|_| Error::Timeout),
+                Err(_) => Ok(Ok(Err(Error::Disconnected))),
+            };
+            (reconnects, answer.and_then(|answer| answer.map_err(|_| Error::Disconnected)?))
+        };
+        tokio::select! {
+            sent = send => drop(done.send(sent)),
+            () = done.closed() => {}
+        }
+    });
+    let (reconnects, answer) = sent.await.map_err(|_| Error::Disconnected)?;
+    Ok((reconnects, answer.and_then(|body| Ok(R::Return::from_bytes(&body)?))))
+}
+
+/// Whether the session goes on: neither closed nor ended, though it may be reconnecting.
+fn still_open(session: &Session) -> bool {
+    !session.control.closed() && !session.requests.is_closed()
 }
 
 // A 500 such as INTERNAL or WORKER_BUSY_TOO_LONG_RETRY, or a negative code such as -503 Timeout.
@@ -770,7 +905,7 @@ mod tests {
         let ok = || Ok(true.to_bytes());
         let (session, mut sent) = Session::scripted(vec![rpc_error(420, "FLOOD_WAIT_3"), ok(), ok(), ok(), ok()]);
         // A part a second.
-        let pacer = Pacer::new(PART);
+        let pacer = Arc::new(Pacer::new(PART));
         let start = tokio::time::Instant::now();
         let pace = Pace { pacer: Some(&pacer), bytes: PART, gated: false };
         let send = |file_part| {
@@ -1325,7 +1460,7 @@ mod tests {
     #[tokio::test]
     async fn a_lease_opening_during_close_all_is_closed_too() {
         let client = Client::offline();
-        // Nothing listens here: the lease must get by on the session it already has.
+        // Nothing listens here, and the lease wants one connection more than there is.
         let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
         let (foreign, _sent) = Session::scripted(Vec::new());
         let pool = Arc::new(TransferPool::default());
@@ -1335,7 +1470,7 @@ mod tests {
         let lease = tokio::spawn({
             let (pool, home, options, events) =
                 (pool.clone(), client.session(), client.0.options.clone(), client.0.events.clone());
-            async move { pool.lease(dc, 1, Auth::Home(&home, 1), &options, &events).await.map(|l| l.sessions.len()) }
+            async move { pool.lease(dc, 2, Auth::Home(&home, 1), &options, &events).await.map(|l| l.sessions.len()) }
         });
         for _ in 0..10 {
             tokio::task::yield_now().await;
@@ -1343,6 +1478,130 @@ mod tests {
         pool.close_all();
         drop(opening);
         assert!(matches!(lease.await.unwrap(), Err(Error::Disconnected)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_the_open_connections_serve_doesnt_wait_for_one_that_is_dialing() {
+        let client = Client::offline();
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let (open, _sent) = Session::scripted(Vec::new());
+        let pool = TransferPool::default();
+        pool.insert(dc, &open);
+        let slot = pool.slots.lock().unwrap()[&(4, false)].clone();
+        // Held for as long as a lease opens its connections.
+        let _opening = slot.opening.lock().await;
+        let home = client.session();
+        let lease = pool.lease(dc, 1, Auth::Home(&home, 1), &client.0.options, &client.0.events);
+        let lease = tokio::time::timeout(Duration::from_secs(60), lease).await.expect("waited for the other lease");
+        assert_eq!(lease.unwrap().sessions.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_never_opens_holds_the_others_up_for_3_seconds() {
+        let (dials, held) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        // The first of the four never gets through, as when the server drops its SYN; the others open at once.
+        let factory = move |_: std::net::SocketAddr| {
+            let lost = dials.fetch_add(1, Ordering::SeqCst) == 0;
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            held.lock().unwrap().push(theirs);
+            async move {
+                if lost {
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, std::io::Error>(ours)
+            }
+        };
+        let options = Options::new().transport(Transport::Intermediate).connection_factory(factory);
+        let dc = Dc { id: 4, addr: ([127, 0, 0, 1], 1).into(), test: false, media: false };
+        let client = Client::offline();
+        let events = client.0.events.record();
+        let pool = TransferPool::default();
+        pool.insert(dc, &Session { auth_key: [7; 256], ..Session::offline() });
+        let start = tokio::time::Instant::now();
+        let home = Session::offline();
+        let lease = pool.lease(dc, 4, Auth::Home(&home, 1), &options, &client.0.events).await.unwrap();
+        assert_eq!((lease.sessions.len(), start.elapsed()), (3, Duration::from_secs(3)));
+        let failed = events.try_iter().filter(|e| matches!(e, ClientEvent::ConnectFailed { dc: 4, .. })).count();
+        assert_eq!(failed, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_part_a_new_temporary_key_failed_goes_again_but_not_on_a_closed_connection() {
+        // What `Runner::resend_pending` answers the requests of the old key with, the session going on.
+        let replies = || vec![Err(Error::Disconnected), Ok(true.to_bytes())];
+        let (session, mut sent) = Session::scripted(replies());
+        assert!(invoke_part(&session, &part(), MIN_PART_TIMEOUT).await.unwrap());
+        assert_eq!(count(&mut sent), 2);
+
+        let (session, mut sent) = Session::scripted(replies());
+        session.close();
+        assert!(matches!(invoke_part(&session, &part(), MIN_PART_TIMEOUT).await, Err(Error::Disconnected)));
+        assert_eq!(count(&mut sent), 1);
+    }
+
+    /// A session on DC 4's key that takes one request, ends as the runner does when the DC lost that key, and only
+    /// then answers it with `answer`; `before` runs just ahead of that.
+    fn losing_its_key(answer: Error, before: impl FnOnce() + Send + 'static) -> Session {
+        let (requests, mut rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
+        let session = Session { auth_key: [7; 256], ..Session::local(requests) };
+        let control = Arc::clone(&session.control);
+        tokio::spawn(async move {
+            let Some(request) = rx.recv().await else { return };
+            before();
+            control.end(404);
+            drop(rx);
+            let _ = request.answer.send(Err(answer));
+        });
+        session
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_part_of_every_download_goes_on_under_a_new_key() {
+        const CHUNK: usize = 512 << 10;
+        // The part in flight gets the 404, or `Disconnected` when it went out on an earlier connection.
+        for answer in [Error::Transport(404), Error::Disconnected] {
+            let client = Client::offline();
+            let dc = client.dc(4).unwrap();
+            let file =
+                types::upload::File { r#type: base::storage::FileType::FilePartial, mtime: 0, bytes: vec![1; CHUNK] };
+            let file = base::upload::File::File(Box::new(file)).to_bytes();
+            let (fresh, _sent) = Session::scripted((0..32).map(|_| Ok(file.clone())).collect());
+            let fresh = Session { auth_key: [8; 256], ..fresh };
+            // The new key is in the pool by then, as when a third transfer has already made it: nothing is dialed.
+            // The pool holds its connections weakly, so `fresh` stays here too, as the third transfer's lease would.
+            let (pool, made) = (client.clone(), fresh.clone());
+            let lost = losing_its_key(answer, move || {
+                pool.0.transfers.forget(dc);
+                (0..8).for_each(|_| pool.0.transfers.insert(dc, &made));
+            });
+            // One connection to both downloads, so all their parts but the first wait at its gate when it ends.
+            (0..8).for_each(|_| client.0.transfers.insert(dc, &lost));
+            let download = |id| {
+                let location = types::InputDocumentFileLocation {
+                    id,
+                    access_hash: 2,
+                    file_reference: Vec::new(),
+                    thumb_size: String::new(),
+                };
+                let location = base::InputFileLocation::InputDocumentFileLocation(Box::new(location));
+                client.download_media(FileLocation { location, dc_id: Some(4), file_size: Some(16 * CHUNK as i64) })
+            };
+            let (one, two) = (download(1), download(2));
+            let (one, two) = tokio::join!(async { one.await }, async { two.await });
+            assert_eq!((one.unwrap().len(), two.unwrap().len()), (16 * CHUNK, 16 * CHUNK));
+        }
+    }
+
+    #[tokio::test]
+    async fn no_retries_sends_a_call_once_when_the_dc_lost_the_key() {
+        let mut client = Client::offline();
+        client.set_options(Options::new().retry(Retry::new(NoRetries)));
+        let lost = losing_its_key(Error::Transport(404), || {});
+        client.0.transfers.insert(client.dc(4).unwrap(), &lost);
+        // An offline client opens no connection, so a second try would fail with `Disconnected`.
+        let answer = client.invoke_in_dc(4, &functions::Ping { ping_id: 1 }).await;
+        assert!(matches!(answer, Err(Error::Transport(404))), "{answer:?}");
+        assert!(client.0.transfers.slots.lock().unwrap().is_empty(), "the lost key is still in the pool");
     }
 
     #[test]

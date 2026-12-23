@@ -97,8 +97,10 @@
 //!
 //! - Without [`I18n::storage`], choices live in memory: a restart loses them, and past 10,000 users the oldest choice
 //!   makes room for the next.
-//! - Handlers get [`Lang`] with [`Observer::handle`](crate::handlers::Observer::handle), as above. Of the other
-//!   plugins' middleware, only that of plugins added after this one does.
+//! - Handlers get [`Lang`] with [`Observer::handle`](crate::handlers::Observer::handle), as above. It is worked out only
+//!   when it is asked for, so `ctx.data()` doesn't hold it: a middleware takes it with
+//!   `Dep::<Lang>::from_context(&ctx)` of [`FromContext`](crate::handlers::FromContext).
+//! - With [`I18n::storage`], only handlers and the middleware of routers get it, and no plugin's `outer_middleware`.
 //! - Updates without a user, such as channel posts, get the default locale.
 //! - Numbers are written as they are, without separators for thousands.
 
@@ -199,7 +201,8 @@ impl I18n {
 
     /// Keeps the users' choices in `storage` in place of memory, so they survive a restart: `JsonFileStorage` (feature
     /// `dialogue-json`) for a file, or a [`DialogueStorage`] of your own. It may be one the bot's dialogues use too,
-    /// shared as an `Arc`: the choices are under the namespace `vg:i18n`. It is asked once for every update.
+    /// shared as an `Arc`: the choices are under the namespace `vg:i18n`. It is asked once for every update a handler
+    /// takes.
     ///
     /// When it fails on an update, the user gets their app's language, and the client's
     /// [`on_event`](crate::Client::on_event) the error as
@@ -234,12 +237,16 @@ impl I18n {
     /// The locale the user chose, if it is still there.
     async fn chosen(&self, user_id: i64) -> io::Result<Option<usize>> {
         Ok(match &self.choices {
-            Choices::Memory(memory) => lock(memory).chosen.get(&user_id).and_then(|(_, code)| self.find(code)),
+            Choices::Memory(memory) => self.remembered(memory, user_id),
             Choices::Storage(storage) => {
                 let record: Option<DialogueRecord<String>> = storage.get(&storage_key(user_id)).await?;
                 record.and_then(|record| self.find(&record.state))
             }
         })
+    }
+
+    fn remembered(&self, memory: &Mutex<Memory>, user_id: i64) -> Option<usize> {
+        lock(memory).chosen.get(&user_id).and_then(|(_, code)| self.find(code))
     }
 
     fn pick(&self, chosen: Option<usize>, language_code: Option<&str>) -> Lang {
@@ -257,7 +264,7 @@ impl I18n {
         }
     }
 
-    /// The language for the handlers of an update.
+    /// The language for the handlers of an update, with the choices in a storage.
     async fn of(&self, ctx: &UpdateContext) -> Lang {
         let Some(user) = sender(ctx) else { return self.pick(None, None) };
         let chosen = self.chosen(user.id).await.unwrap_or_else(|error| {
@@ -288,14 +295,27 @@ impl Plugin for I18n {
             ));
         }
         let i18n = self.clone();
-        setup.outer_middleware(move |mut ctx: UpdateContext, next: Next| {
-            let i18n = i18n.clone();
-            async move {
-                let lang = i18n.of(&ctx).await;
-                ctx.provide(lang);
-                next.run(ctx).await
+        match &self.choices {
+            // Nothing to wait for, so the language is only looked up for a handler that takes it.
+            Choices::Memory(memory) => {
+                let memory = memory.clone();
+                setup.provide_with(move |ctx: &UpdateContext| {
+                    let user = sender(ctx);
+                    let chosen = user.and_then(|user| i18n.remembered(&memory, user.id));
+                    i18n.pick(chosen, user.and_then(|user| user.language_code.as_deref()))
+                });
             }
-        });
+            Choices::Storage(_) => {
+                setup.around_handlers(move |mut ctx: UpdateContext, next: Next| {
+                    let i18n = i18n.clone();
+                    async move {
+                        let lang = i18n.of(&ctx).await;
+                        ctx.provide(lang);
+                        next.run(ctx).await
+                    }
+                });
+            }
+        }
         setup.provide(self);
         Ok(())
     }
@@ -416,6 +436,10 @@ impl<'a> Translation<'a> {
         [self.lang.own, 0].into_iter().find_map(|index| locales[index].text(self.key, self.count))
     }
 
+    fn plain(&self) -> String {
+        self.source().map_or_else(|| self.key.to_owned(), |source| self.fill(source, false))
+    }
+
     fn fill(&self, source: &str, html: bool) -> String {
         let mut out = String::with_capacity(source.len());
         for piece in pieces(source) {
@@ -435,16 +459,13 @@ impl<'a> Translation<'a> {
 /// The plain text.
 impl fmt::Display for Translation<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.source() {
-            Some(source) => f.write_str(&self.fill(source, false)),
-            None => f.write_str(self.key),
-        }
+        f.write_str(&self.plain())
     }
 }
 
 impl From<Translation<'_>> for String {
     fn from(translation: Translation<'_>) -> Self {
-        translation.to_string()
+        translation.plain()
     }
 }
 
@@ -452,7 +473,7 @@ impl From<Translation<'_>> for String {
 impl From<Translation<'_>> for Text {
     fn from(translation: Translation<'_>) -> Self {
         // `plain` marks it as built: a `Text` made straight from a string would be parsed with the client's mode.
-        Text::new().plain(translation.to_string())
+        Text::new().plain(translation.plain())
     }
 }
 

@@ -198,9 +198,10 @@ impl Caches {
 
     /// Learns from an update before it's routed: new and edited messages are kept, deleted ones dropped, an edited
     /// topic forgotten, and a business connection's account and data center remembered. Reactions, views, forwards,
-    /// pins and widget data change a message without an edit, so they drop it too; a later read asks Telegram. A link
-    /// preview Telegram finishes later is filled into the cached messages that show it. Other flag-only changes (a
-    /// voice note marked listened, say) aren't tracked, so a cached message can show them stale.
+    /// pins, widget data and paid media that was bought change a message without an edit, so they drop it too; a later
+    /// read asks Telegram. A channel's history hidden up to a message takes the messages up to it. A link preview
+    /// Telegram finishes later is filled into the cached messages that show it. Other flag-only changes (a voice note
+    /// marked listened, say) aren't tracked, so a cached message can show them stale.
     pub(crate) fn observe(&self, update: &base::Update, entities: &Arc<Entities>) {
         use base::Update as U;
         match update {
@@ -217,6 +218,8 @@ impl Caches {
             U::UpdatePinnedMessages(u) => self.evict_ids(channel_of(&u.peer), &u.messages),
             U::UpdatePinnedChannelMessages(u) => self.evict_ids(u.channel_id, &u.messages),
             U::UpdateMessageWidgetData(u) => self.evict_ids(channel_of(&u.peer), &[u.msg_id]),
+            U::UpdateMessageExtendedMedia(u) => self.evict_ids(channel_of(&u.peer), &[u.msg_id]),
+            U::UpdateChannelAvailableMessages(u) => self.evict_box_up_to(u.channel_id, u.available_min_id),
             U::UpdateEditForumTopic(u) => self.evict_topic(crate::utils::get_peer_id(&u.peer), u.topic_id),
             U::UpdateMessagePoll(u) => {
                 if let Some(poll) = &u.poll {
@@ -271,6 +274,21 @@ impl Caches {
         let Some(messages) = &self.messages else { return };
         let mut messages = messages.lock().unwrap();
         ids.iter().for_each(|&id| messages.remove(&(channel, id)));
+    }
+
+    fn evict_box_up_to(&self, channel: i64, last: i32) {
+        if let Some(messages) = &self.messages {
+            messages.lock().unwrap().retain(|&(of, id), _| of != channel || id > last);
+        }
+    }
+
+    /// Drops the messages and topics of `channel`, or with 0 those of every chat outside channels: updates of theirs
+    /// were skipped, so an edit or a deletion of any of them may never arrive.
+    pub(crate) fn evict_skipped(&self, channel: i64) {
+        self.evict_box_up_to(channel, i32::MAX);
+        if let Some(topics) = &self.topics {
+            topics.lock().unwrap().retain(|&(chat, _), _| channel_of_chat(chat) != channel);
+        }
     }
 
     /// Drops messages this account deleted itself: Telegram answers those with a pts count, not a delete update.
@@ -760,6 +778,23 @@ mod tests {
             (cached_ids(&caches, 7, &[2, 5]), cached_ids(&caches, channel, &[4])),
             (vec![false, true], vec![false])
         );
+    }
+
+    #[test]
+    fn hidden_history_and_bought_media_evict() {
+        let caches = Caches::new(10, 0);
+        let channel = get_channel_id(9);
+        for (id, chat) in [(1, 7), (2, 7), (3, channel), (4, channel), (5, channel), (3, get_channel_id(8))] {
+            caches.store(&raw(id, chat), &Arc::default());
+        }
+        let hidden = types::UpdateChannelAvailableMessages { channel_id: 9, available_min_id: 4 };
+        caches.observe(&base::Update::UpdateChannelAvailableMessages(Box::new(hidden)), &Arc::default());
+        assert_eq!(cached_ids(&caches, channel, &[3, 4, 5]), [false, false, true]);
+        assert_eq!(cached_ids(&caches, get_channel_id(8), &[3]), [true]);
+
+        let bought = types::UpdateMessageExtendedMedia { peer: get_peer(7), msg_id: 1, extended_media: Vec::new() };
+        caches.observe(&base::Update::UpdateMessageExtendedMedia(Box::new(bought)), &Arc::default());
+        assert_eq!(cached_ids(&caches, 7, &[1, 2]), [false, true]);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::future::poll_fn;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -12,10 +12,10 @@ use crate::Client;
 use crate::crypto::random;
 use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
-use crate::session::Session;
 use crate::session::cdn::Cdn;
-use crate::session::pacer::{Direction, Pace, Pacer, Shape};
-use crate::session::transfer::{Progress, Report, part_timeout, take, try_join_all, workers};
+use crate::session::internals::data_center::Dc;
+use crate::session::pacer::{Direction, LARGE, Pace, Pacer, Plan, Shape};
+use crate::session::transfer::{Lease, Progress, Report, part_timeout, take, try_join_all, workers};
 use crate::types::FileLocation;
 
 // https://core.telegram.org/api/files#downloading-files: a limit that divides 1 MB, at offsets that are
@@ -189,67 +189,37 @@ impl<'a> DownloadMedia<'a> {
         // Held until the download ends; a stream keeps it until it's dropped or finishes.
         let _slot = client.download_slot().await;
         let progress = Progress::new(self.progress, window.len());
-        let premium = client.is_premium().await.unwrap_or(false);
         // A bounded range of a big file is as small as the bytes it asks for. Without a size, as for anything
         // fetched by file_id, a download goes as before whatever the account, so it counts as small.
-        let plan = client.transfer_plan(Direction::Download, premium, size.map(|_| window.len()).filter(|&n| n > 0));
-        let workers = workers_in(plan.shape, &window, size);
-        let mut request = functions::upload::GetFile {
-            precise: false,
-            // A CDN connection can't carry the takeout wrapper, and CDNs have no WebSocket endpoint.
-            cdn_supported: client.1.is_none() && !client.0.options.uses_websocket(),
-            location: location.location,
-            offset: window.first_offset(),
-            limit: CHUNK,
+        let bytes = size.map(|_| window.len()).filter(|&n| n > 0);
+        let plan = |premium| client.transfer_plan(Direction::Download, premium, bytes);
+        let spread = |premium| {
+            let shape = plan(premium).shape;
+            let workers = workers_in(shape, &window, size);
+            (workers, workers.min(shape.connections))
         };
+        // A file of a few chunks goes the same way with Premium, so it doesn't wait for the lookup.
+        let same = bytes.is_none_or(|bytes| bytes < LARGE) && spread(false) == spread(true);
+        let premium = !same && client.is_premium().await.unwrap_or(false);
+        let (plan, (workers, connections)) = (plan(premium), spread(premium));
         if let Sink::Stream { sent, .. } = sink {
             sent.send_replace(window.first_offset() as u64);
         }
-        let mut dc_id = location.dc_id.unwrap_or_else(|| client.session().dc_id());
-        let (mut migrations, mut refreshed) = (0, false);
-        let (lease, pacer, file) = loop {
-            let lease = client.transfer_sessions(client.media_dc(dc_id)?, workers.min(plan.shape.connections)).await?;
-            let pacer = client.pacer(dc_id, Direction::Download, plan);
-            let pace = Pace { pacer: pacer.as_deref(), bytes: chunk_cost(request.offset, size), gated: plan.gated };
-            // The first chunk goes out alone.
-            match client.invoke_file_part(&lease.sessions[0], &request, part_timeout(CHUNK as u64), pace).await {
-                Ok(file) => break (lease, pacer, file),
-                Err(Error::Rpc(e)) if e.is("FILE_MIGRATE") && migrations < MAX_MIGRATIONS => {
-                    dc_id = e.migrate_dc().ok_or(Error::Unexpected("FILE_MIGRATE without a DC number"))?;
-                    migrations += 1;
-                }
-                Err(Error::Rpc(e)) if e.name.starts_with("FILE_REFERENCE_") && !refreshed => {
-                    refreshed = true;
-                    if !refresh(client, self.source, &mut request.location).await? {
-                        return Err(Error::Rpc(e));
-                    }
-                }
-                Err(e) => return Err(e),
-            }
+        let dc_id = location.dc_id.unwrap_or_else(|| client.session().dc_id());
+        let master = Master { client, source: self.source, size, plan, workers, connections };
+        let route = master.route_to(dc_id, location.location).await?;
+        let run = Run {
+            master,
+            route: Mutex::new(route),
+            rerouting: tokio::sync::Mutex::new(()),
+            cdn: OnceLock::new(),
+            cdn_shape: client.0.transfer_settings.cdn_shape(premium),
+            window,
+            sink,
+            progress,
+            next: AtomicI32::new(window.first),
         };
-        let master = Master {
-            // A connection carries its share of the workers' chunks at once, more of them when it opened fewer.
-            timeout: part_timeout(workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64),
-            client,
-            sessions: &lease.sessions,
-            source: self.source,
-            location: Mutex::new((request.location, 0)),
-            renewing: tokio::sync::Mutex::new(()),
-            pacer,
-            gated: plan.gated,
-            size,
-        };
-        let master = &master;
-        match file {
-            base::upload::File::File(f) => {
-                let part = move |i, offset| master.part(i, offset);
-                write_all(f.bytes, &window, size, workers, sink, &progress, part).await
-            }
-            base::upload::File::FileCdnRedirect(r) => {
-                let shape = client.0.transfer_settings.cdn_shape(premium);
-                from_cdn(master, *r, &window, size, shape, sink, &progress).await
-            }
-        }
+        run.all().await
     }
 
     /// A download of a client in Bot API mode: `getFile`, then the file from the Bot API's file server, cut into the
@@ -261,7 +231,8 @@ impl<'a> DownloadMedia<'a> {
         if Window::new(self.offset, self.limit, location.file_size.and_then(|s| u64::try_from(s).ok())).is_none() {
             return Ok(());
         }
-        let (mut file, size) = bot.open_file(&location).await?;
+        let open = || bot.open_file(&location);
+        let (mut file, size) = crate::bot_api::media::retrying(self.client, "getFile", open).await?;
         let Some(window) = Window::new(self.offset, self.limit, size.and_then(|s| u64::try_from(s).ok())) else {
             return Ok(());
         };
@@ -290,57 +261,243 @@ impl<'a> DownloadMedia<'a> {
     }
 }
 
-/// The DC that stores the file. Chunks share its file_reference, renewed once when several expire together.
+/// How the file's own DC is asked for it, whichever DC that turns out to be.
 struct Master<'a> {
     client: &'a Client,
-    sessions: &'a [Session],
     source: Option<DownloadSource>,
-    location: Mutex<(base::InputFileLocation, usize)>,
-    renewing: tokio::sync::Mutex<()>,
-    timeout: Duration,
-    // Shared with every download from this DC; `size` tells it a short last chunk.
-    pacer: Option<Arc<Pacer>>,
-    // Whether each getFile holds its connection's gate; see `Pace`.
-    gated: bool,
     size: Option<i64>,
+    plan: Plan,
+    workers: usize,
+    connections: usize,
+}
+
+/// What a chunk is asked for with. The workers share one: the first of them told that something in it is out of
+/// date puts it right for all.
+#[derive(Clone)]
+struct Route {
+    dc_id: i32,
+    location: base::InputFileLocation,
+    lease: Arc<Lease>,
+    // Shared with every download from this DC.
+    pacer: Option<Arc<Pacer>>,
+    timeout: Duration,
+    // Goes up with every change, so one worker's error under an older route changes nothing again.
+    changes: usize,
+}
+
+/// What an answer said is out of date in a [`Route`].
+enum Stale {
+    /// The file is in this DC.
+    Dc(i32),
+    Reference,
+    /// The DC no longer takes the key, or the login on it.
+    Key,
 }
 
 impl Master<'_> {
-    async fn part(&self, worker: usize, offset: i64) -> Result<Vec<u8>> {
-        let session = &self.sessions[worker % self.sessions.len()];
-        let mut renewed = false;
-        loop {
-            let (location, seen) = self.location.lock().unwrap().clone();
-            let request =
-                functions::upload::GetFile { precise: false, cdn_supported: false, location, offset, limit: CHUNK };
-            let pace = Pace { pacer: self.pacer.as_deref(), bytes: chunk_cost(offset, self.size), gated: self.gated };
-            match self.client.invoke_file_part(session, &request, self.timeout, pace).await {
-                Ok(base::upload::File::File(f)) => return Ok(f.bytes),
-                Ok(base::upload::File::FileCdnRedirect(_)) => {
-                    return Err(Error::Unexpected("upload.getFile redirected to a CDN without cdn_supported"));
+    async fn route_to(&self, dc_id: i32, location: base::InputFileLocation) -> Result<Route> {
+        let lease = self.client.transfer_sessions(self.client.media_dc(dc_id)?, self.connections).await?;
+        // A connection carries its share of the workers' chunks at once, more of them when it opened fewer.
+        let timeout = part_timeout(self.workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64);
+        let pacer = self.client.pacer(dc_id, Direction::Download, self.plan);
+        Ok(Route { dc_id, location, lease: Arc::new(lease), pacer, timeout, changes: 0 })
+    }
+
+    /// `route` with what is `stale` in it put right; `None` when it can't be.
+    async fn reroute(&self, mut route: Route, stale: Stale) -> Result<Option<Route>> {
+        let changes = route.changes + 1;
+        let route = match stale {
+            Stale::Dc(dc_id) => self.route_to(dc_id, route.location).await?,
+            Stale::Reference => match refresh(self.client, self.source, &mut route.location).await? {
+                true => route,
+                false => return Ok(None),
+            },
+            Stale::Key => {
+                let dc = self.client.dc(route.dc_id)?;
+                self.client.0.transfers.forget_key(dc, route.lease.sessions[0].auth_key());
+                self.route_to(route.dc_id, route.location).await?
+            }
+        };
+        Ok(Some(Route { changes, ..route }))
+    }
+}
+
+/// One download under way, which its workers go through together.
+struct Run<'r, 'a> {
+    master: Master<'r>,
+    route: Mutex<Route>,
+    rerouting: tokio::sync::Mutex<()>,
+    // Set once the CDN the file's DC named has served a chunk.
+    cdn: OnceLock<FromCdn<'r>>,
+    cdn_shape: Shape,
+    window: Window,
+    sink: &'r Sink,
+    progress: Progress<'a>,
+    next: AtomicI32,
+}
+
+impl<'r> Run<'r, '_> {
+    async fn all(&self) -> Result<()> {
+        let mut total = 0;
+        // Whoever reads a stream waits for its first chunk, which would share the link with the ones beside it, so
+        // it goes alone. A file or a buffer is worth nothing before its last chunk: all of its workers start at once.
+        let alone = matches!(self.sink, Sink::Stream { .. });
+        if alone {
+            total = self.work(0, 1).await?;
+        }
+        if !alone || total == CHUNK as u64 {
+            let workers = (0..self.master.workers).map(|worker| self.work(worker, usize::MAX));
+            total += try_join_all(workers).await?.into_iter().sum::<u64>();
+        }
+        if let Some(size) = self.master.size {
+            let first = self.window.first_offset() as u64;
+            let end = chunk(self.window.bound).0 as u64;
+            if u64::try_from(size).ok().map(|size| end.min(size).saturating_sub(first)) != Some(total) {
+                return Err(Error::Unexpected("upload.getFile returned fewer bytes than the file size"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches and writes up to `most` chunks, one after another, and returns their bytes.
+    async fn work(&self, worker: usize, most: usize) -> Result<u64> {
+        let mut total = 0;
+        for _ in 0..most {
+            // A CDN gets fewer chunks at once than the file's DC, so the workers past its share stop there.
+            if self.cdn.get().is_some_and(|cdn| worker >= cdn.workers) {
+                break;
+            }
+            let Some(n) = take(&self.next, self.window.bound) else { break };
+            let (offset, _) = chunk(n);
+            let bytes = self.part(worker, n).await?;
+            fits(offset, &bytes, self.master.size)?;
+            let len = bytes.len();
+            self.progress.add(self.sink.write_at(&self.window, offset as u64, bytes).await?);
+            total += len as u64;
+            if len < CHUNK as usize {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Chunk `n`. Only the first one tells the file's DC that a CDN will do; when that names one, the rest come from
+    /// there from when it serves that chunk on, and from the DC itself until then.
+    async fn part(&self, worker: usize, n: i32) -> Result<Vec<u8>> {
+        let (client, (offset, _)) = (self.master.client, chunk(n));
+        if n == self.window.first {
+            // A CDN connection can't carry the takeout wrapper, and CDNs have no WebSocket endpoint.
+            let cdn_supported = client.1.is_none() && !client.0.options.uses_websocket();
+            let redirect = match self.ask(worker, offset, cdn_supported).await? {
+                base::upload::File::File(f) => return Ok(f.bytes),
+                base::upload::File::FileCdnRedirect(redirect) => *redirect,
+            };
+            if let Ok(cdn) = self.open_cdn(redirect).await {
+                if let Some(bytes) = cdn.part(worker, offset).await {
+                    // Its first request alone carries initConnection, so no other goes out before that is answered.
+                    let _ = self.cdn.set(cdn);
+                    return Ok(bytes);
                 }
-                Err(Error::Rpc(e)) if e.name.starts_with("FILE_REFERENCE_") && !renewed => {
-                    renewed = true;
-                    if !self.renew(seen).await? {
-                        return Err(Error::Rpc(e));
-                    }
-                }
-                Err(e) => return Err(e),
+            }
+        } else if let Some(cdn) = self.cdn.get() {
+            if let Some(bytes) = cdn.part(worker, offset).await {
+                return Ok(bytes);
+            }
+        }
+        match self.ask(worker, offset, false).await? {
+            base::upload::File::File(f) => Ok(f.bytes),
+            base::upload::File::FileCdnRedirect(_) => {
+                Err(Error::Unexpected("upload.getFile redirected to a CDN without cdn_supported"))
             }
         }
     }
 
-    async fn renew(&self, seen: usize) -> Result<bool> {
-        let _one_at_a_time = self.renewing.lock().await;
-        let mut location = match &*self.location.lock().unwrap() {
-            (_, renewals) if *renewals != seen => return Ok(true),
-            (location, _) => location.clone(),
-        };
-        if !refresh(self.client, self.source, &mut location).await? {
-            return Ok(false);
+    /// Asks the file's DC for the chunk at `offset`, again when the answer is that the route there is out of date.
+    async fn ask(&self, worker: usize, offset: i64, cdn_supported: bool) -> Result<base::upload::File> {
+        let client = self.master.client;
+        let (mut migrations, mut renewed, mut rekeyed) = (0, false, false);
+        loop {
+            let Route { dc_id, location, lease, pacer, timeout, changes } = self.route.lock().unwrap().clone();
+            let request = functions::upload::GetFile { precise: false, cdn_supported, location, offset, limit: CHUNK };
+            let bytes = chunk_cost(offset, self.master.size);
+            let pace = Pace { pacer: pacer.as_ref(), bytes, gated: self.master.plan.gated };
+            let session = &lease.sessions[worker % lease.sessions.len()];
+            let e = match client.invoke_file_part(session, &request, timeout, pace).await {
+                Ok(file) => return Ok(file),
+                Err(e) => e,
+            };
+            let stale = match &e {
+                Error::Rpc(e) if e.is("FILE_MIGRATE") && migrations < MAX_MIGRATIONS => {
+                    migrations += 1;
+                    Stale::Dc(e.migrate_dc().ok_or(Error::Unexpected("FILE_MIGRATE without a DC number"))?)
+                }
+                Error::Rpc(e) if e.name.starts_with("FILE_REFERENCE_") && !renewed => {
+                    renewed = true;
+                    Stale::Reference
+                }
+                // At home the key is the client's own login, which nothing here can replace.
+                e if (e.is_unauthorized() || matches!(e, Error::Transport(404)))
+                    && !rekeyed
+                    && dc_id != client.session().dc_id() =>
+                {
+                    rekeyed = true;
+                    Stale::Key
+                }
+                _ => return Err(e),
+            };
+            let _one_at_a_time = self.rerouting.lock().await;
+            let route = self.route.lock().unwrap().clone();
+            if route.changes == changes {
+                let Some(route) = self.master.reroute(route, stale).await? else { return Err(e) };
+                *self.route.lock().unwrap() = route;
+            }
         }
-        *self.location.lock().unwrap() = (location, seen + 1);
-        Ok(true)
+    }
+
+    async fn open_cdn(&self, redirect: types::upload::FileCdnRedirect) -> Result<FromCdn<'r>> {
+        let (client, size) = (self.master.client, self.master.size);
+        let route = self.route.lock().unwrap().clone();
+        let cdn = Cdn::new(route.lease.sessions[0].clone(), redirect, (client.0.api_id, &client.0.options))?;
+        let dc = client.dc(cdn.dc_id)?;
+        let workers = workers_in(self.cdn_shape, &self.window, size);
+        // CDN chunks are neither paced nor gated, and get the connections they had before pacing whatever the
+        // account, unless the builder set them: nothing is measured on a CDN, and one that floods soon hands its
+        // chunks to the master DC.
+        let lease = client.cdn_sessions(dc, workers.min(self.cdn_shape.connections)).await?;
+        // A CDN part also waits on the master DC's connection for hashes, behind its chunks.
+        let timeout = part_timeout(workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64).max(route.timeout);
+        Ok(FromCdn { client, cdn, dc, lease, timeout, workers, size, failed: AtomicBool::new(false) })
+    }
+}
+
+/// The CDN that holds a copy of the file. The DC that named it is trusted and it isn't, so once it fails in any way
+/// (FILE_TOKEN_INVALID, a lost key, a bad hash, a chunk that doesn't fit the known size) that DC serves the chunk that
+/// failed and every later one; chunks already written stay as they are.
+struct FromCdn<'a> {
+    client: &'a Client,
+    cdn: Cdn<'a>,
+    dc: Dc,
+    lease: Lease,
+    timeout: Duration,
+    workers: usize,
+    size: Option<i64>,
+    failed: AtomicBool,
+}
+
+impl FromCdn<'_> {
+    /// `None` when the file's own DC has to serve the chunk.
+    async fn part(&self, worker: usize, offset: i64) -> Option<Vec<u8>> {
+        if self.failed.load(Ordering::Acquire) {
+            return None;
+        }
+        let session = &self.lease.sessions[worker % self.lease.sessions.len()];
+        match self.cdn.part(session, offset, CHUNK, self.timeout).await {
+            Ok(bytes) if fits(offset, &bytes, self.size).is_ok() => return Some(bytes),
+            Err(Error::Transport(404)) => self.client.forget_cdn(self.dc),
+            _ => {}
+        }
+        self.failed.store(true, Ordering::Release);
+        None
     }
 }
 
@@ -361,104 +518,6 @@ impl MediaStream<'_> {
         })
         .await
     }
-}
-
-// The master DC is trusted, so once the CDN fails in any way (FILE_TOKEN_INVALID, a lost key, a bad hash, a chunk
-// that doesn't fit the known size) it serves the chunk that failed and every later one; chunks already written stay
-// as they are.
-async fn from_cdn(
-    master: &Master<'_>,
-    redirect: types::upload::FileCdnRedirect,
-    window: &Window,
-    size: Option<i64>,
-    shape: Shape,
-    sink: &Sink,
-    progress: &Progress<'_>,
-) -> Result<()> {
-    let client = master.client;
-    let workers = workers_in(shape, window, size);
-    let cdn = async {
-        let cdn = Cdn::new(&master.sessions[0], redirect, (client.0.api_id, &client.0.options))?;
-        let dc = client.dc(cdn.dc_id)?;
-        // CDN chunks are neither paced nor gated, and get the connections they had before pacing whatever the
-        // account, unless the builder set them: nothing is measured on a CDN, and one that floods soon hands its
-        // chunks to the master DC.
-        let lease = client.cdn_sessions(dc, workers.min(shape.connections)).await?;
-        // A CDN part also waits on the master DC's connection for hashes, behind its chunks.
-        let timeout = part_timeout(workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64).max(master.timeout);
-        Ok::<_, Error>((cdn, dc, lease, timeout))
-    }
-    .await
-    .ok();
-    let (cdn, failed) = (&cdn, &AtomicBool::new(cdn.is_none()));
-    let part = move |i: usize, offset: i64| async move {
-        if let (Some((cdn, dc, lease, timeout)), false) = (cdn, failed.load(Ordering::Acquire)) {
-            match cdn.part(&lease.sessions[i % lease.sessions.len()], offset, CHUNK, *timeout).await {
-                Ok(bytes) if fits(offset, &bytes, size).is_ok() => return Ok(bytes),
-                Ok(_) => failed.store(true, Ordering::Release),
-                Err(e) => {
-                    if let Error::Transport(404) = e {
-                        client.forget_cdn(*dc);
-                    }
-                    failed.store(true, Ordering::Release);
-                }
-            }
-        }
-        master.part(i, offset).await
-    };
-    write_all(part(0, window.first_offset()).await?, window, size, workers, sink, progress, part).await
-}
-
-async fn write_all<F: Future<Output = Result<Vec<u8>>>>(
-    first: Vec<u8>,
-    window: &Window,
-    size: Option<i64>,
-    workers: usize,
-    sink: &Sink,
-    progress: &Progress<'_>,
-    part: impl Fn(usize, i64) -> F,
-) -> Result<()> {
-    let offset = window.first_offset();
-    fits(offset, &first, size)?;
-    let len = first.len();
-    progress.add(sink.write_at(window, offset as u64, first).await?);
-    let mut total = len as u64;
-    if len == CHUNK as usize {
-        let (next, part) = (AtomicI32::new(window.first.saturating_add(1)), &part);
-        let workers = (0..workers).map(|i| chunks(&next, window, size, sink, progress, move |offset| part(i, offset)));
-        total += try_join_all(workers).await?.into_iter().sum::<u64>();
-    }
-    if let Some(size) = size {
-        let fetched =
-            u64::try_from(size).ok().map(|s| (chunk(window.bound).0 as u64).min(s).saturating_sub(offset as u64));
-        if fetched != Some(total) {
-            return Err(Error::Unexpected("upload.getFile returned fewer bytes than the file size"));
-        }
-    }
-    Ok(())
-}
-
-async fn chunks<F: Future<Output = Result<Vec<u8>>>>(
-    next: &AtomicI32,
-    window: &Window,
-    size: Option<i64>,
-    sink: &Sink,
-    progress: &Progress<'_>,
-    part: impl Fn(i64) -> F,
-) -> Result<u64> {
-    let mut total = 0;
-    while let Some(n) = take(next, window.bound) {
-        let (offset, _) = chunk(n);
-        let bytes = part(offset).await?;
-        fits(offset, &bytes, size)?;
-        let len = bytes.len();
-        progress.add(sink.write_at(window, offset as u64, bytes).await?);
-        total += len as u64;
-        if len < CHUNK as usize {
-            break;
-        }
-    }
-    Ok(total)
 }
 
 fn chunk_count(size: Option<i64>) -> Option<i32> {
@@ -616,12 +675,16 @@ impl Sink {
                 let mut out = out.lock().unwrap();
                 let start = usize::try_from(at).map_err(|_| TOO_BIG)?;
                 let end = start.checked_add(bytes.len()).ok_or(TOO_BIG)?;
-                if out.len() < end {
-                    let more = end - out.len();
-                    out.try_reserve(more).map_err(|_| out_of_memory())?;
-                    out.resize(end, 0);
+                let more = end.saturating_sub(out.len());
+                out.try_reserve(more).map_err(|_| out_of_memory())?;
+                // Zeros hold the place of the chunks before this one that are still on their way. What reaches past
+                // the end is appended, not zeroed first.
+                if out.len() < start {
+                    out.resize(start, 0);
                 }
-                out[start..end].copy_from_slice(&bytes);
+                let held = (out.len() - start).min(bytes.len());
+                out[start..start + held].copy_from_slice(&bytes[..held]);
+                out.extend_from_slice(&bytes[held..]);
             }
             Sink::File(file) => {
                 if !bytes.is_empty() {
@@ -695,7 +758,7 @@ mod tests {
     use tokio::sync::{mpsc, watch};
     use tokio::time::Instant;
 
-    use super::{CHUNK, DownloadMedia, DownloadSource, Master, MediaStream, Sink, Window, chunk, chunk_count, fits};
+    use super::{CHUNK, DownloadMedia, DownloadSource, MediaStream, Sink, Window, chunk, chunk_count, fits};
     use crate::Client;
     use crate::client::Transmissions;
     use crate::crypto::{aes, sha256};
@@ -704,6 +767,7 @@ mod tests {
     use crate::raw::{Identifiable, Serializable, base, functions, types};
     use crate::session::Session;
     use crate::session::pacer::Lane;
+    use crate::session::test_dc::{IMPORT_AUTHORIZATION, TestDc};
     use crate::session::transfer::{take, try_join_all};
     use crate::types::messages_and_media::media::tests::document_media;
     use crate::types::{FileLocation, Message, Story};
@@ -1081,27 +1145,43 @@ mod tests {
 
     #[tokio::test]
     async fn workers_hitting_the_same_expiry_renew_it_once() {
-        let expired = || error("FILE_REFERENCE_EXPIRED");
-        let replies = vec![expired(), expired(), messages(), file(b"a".into()), file(b"b".into())];
+        let (c, expired) = (CHUNK as usize, || error("FILE_REFERENCE_EXPIRED"));
+        let replies = vec![expired(), expired(), messages(), file(vec![1; c]), file(b"hi".into())];
         let (client, mut rx) = Client::scripted_raw(replies);
-        let sessions = [client.session()];
-        let master = Master {
-            timeout: crate::session::transfer::MIN_PART_TIMEOUT,
-            client: &client,
-            sessions: &sessions,
-            source: Some(DownloadSource::Message(-5, 5)),
-            location: Mutex::new((get_file(b"old", 0, false).location, 0)),
-            renewing: tokio::sync::Mutex::new(()),
-            pacer: None,
-            gated: false,
-            size: None,
-        };
-        let parts = try_join_all([master.part(0, 0), master.part(1, i64::from(CHUNK))].into_iter()).await.unwrap();
+        let (result, _) = download(&client, Some(c as i64 + 2), Some(DownloadSource::Message(-5, 5))).await;
+        assert_eq!(result, Ok([vec![1; c], b"hi".to_vec()].concat()));
         let get_messages = functions::messages::GetMessages::CONSTRUCTOR_ID.to_le_bytes();
         let sent = drain(&mut rx);
         let renewals = sent.iter().filter(|b| b[..4] == get_messages).count();
-        assert_eq!((parts, renewals, sent.len()), (vec![b"a".to_vec(), b"b".to_vec()], 1, 5));
-        assert_eq!(master.location.lock().unwrap().1, 1);
+        assert_eq!((renewals, sent.len()), (1, 5));
+    }
+
+    #[tokio::test]
+    async fn workers_told_the_file_moved_follow_it_together() {
+        let c = CHUNK as usize;
+        let moved = || Err(Error::Rpc(RpcError::parse(303, "FILE_MIGRATE_4")));
+        let (client, mut rx) = Client::scripted_raw(vec![moved(), moved()]);
+        let (there, mut there_rx) = Session::scripted(vec![file(vec![1; c]), file(b"hi".into())]);
+        (0..2).for_each(|_| client.0.transfers.insert(client.dc(4).unwrap(), &there));
+        let (result, done) = download(&client, Some(c as i64 + 2), None).await;
+        assert_eq!(result, Ok([vec![1; c], b"hi".to_vec()].concat()));
+        assert_eq!((done.len(), drain(&mut rx).len(), drain(&mut there_rx).len()), (2, 2, 2));
+    }
+
+    #[tokio::test]
+    async fn a_dc_that_lost_the_key_gets_a_new_one_and_the_login_again() {
+        let dc = TestDc::start([5; 256], false).await;
+        let client = dc.client([5; 256]).await;
+        // What a request gets when the server no longer knows the connection's key, and then every later one would.
+        let (stale, _stale_rx) = Session::scripted(vec![Err(Error::Transport(404))]);
+        client.0.transfers.insert(client.dc(4).unwrap(), &stale);
+        let location = FileLocation { dc_id: Some(4), ..location(Some(2)) };
+        let e = to_file(&client, Ok(location)).await.unwrap_err();
+        // The test DC has no files, so its own refusal shows the chunk got to it, under a key made just now.
+        assert!(matches!(&e, Error::Rpc(e) if e.is("NOT_IN_THE_TEST_DC")), "{e:?}");
+        assert_eq!(dc.handshakes(), [(2, 4, false)]);
+        let imports = dc.seen().into_iter().filter(|s| s.ids.contains(&IMPORT_AUTHORIZATION)).map(|s| s.connection);
+        assert_eq!(imports.collect::<Vec<_>>(), [2]);
     }
 
     /// Chunk 0 comes from the CDN, chunk 1 gets `second` from it and `master` from the master DC if it falls back;
@@ -1137,10 +1217,37 @@ mod tests {
         let (client, mut rx) = Client::scripted_raw(replies);
         client.serve_cdn(203, &cdn);
         client.0.transfers.insert(client.dc(203).unwrap(), &cdn);
-        let (result, done) = download(&client, size, None).await;
-        let total = (c + master.len()) as u64;
-        assert_eq!((result, done), (Ok([plain, master].concat()), vec![c as u64, total]));
+        // As a stream, whose first chunk goes alone, so the next one goes to the CDN with a size too.
+        let mut stream = client.download_media(located(&client, size)).stream();
+        let mut got = Vec::new();
+        while let Some(chunk) = stream.next().await.unwrap() {
+            got.extend(chunk);
+        }
+        assert_eq!(got, [plain, master].concat());
         (drain(&mut rx), drain(&mut cdn_rx).len())
+    }
+
+    #[tokio::test]
+    async fn chunks_beside_the_first_come_from_the_master_dc_until_the_cdn_serves_one() {
+        let c = CHUNK as usize;
+        let redirect = types::upload::FileCdnRedirect {
+            dc_id: 203,
+            file_token: b"token".to_vec(),
+            encryption_key: vec![1; 32],
+            encryption_iv: vec![2; 16],
+            file_hashes: Vec::new(),
+        };
+        let redirect = Ok(base::upload::File::FileCdnRedirect(Box::new(redirect)).to_bytes());
+        // The CDN refuses the first chunk, so the master DC serves that one too, after the second.
+        let (cdn, mut cdn_rx) = Session::scripted(vec![error("FILE_TOKEN_INVALID")]);
+        let (client, mut rx) = Client::scripted_raw(vec![redirect, file(b"hi".into()), file(vec![1; c])]);
+        client.serve_cdn(203, &cdn);
+        client.0.transfers.insert(client.dc(203).unwrap(), &cdn);
+        let (result, _) = download(&client, Some(c as i64 + 2), None).await;
+        assert_eq!(result, Ok([vec![1; c], b"hi".to_vec()].concat()));
+        let at = i64::from(CHUNK);
+        let asked = [(0, true), (at, false), (0, false)].map(|(at, cdn)| get_file(b"old", at, cdn).to_bytes());
+        assert_eq!((drain(&mut rx), drain(&mut cdn_rx).len()), (asked.to_vec(), 1));
     }
 
     #[tokio::test]
@@ -1496,13 +1603,50 @@ mod tests {
         assert_eq!(client.download_media(document(2, 16 * c)).await.unwrap().len(), 16 * c);
         let requests = requests(&mut dc, start);
         assert!(requests.iter().all(|r| r.2 == 1), "{requests:?}");
-        // The first chunk alone; once it's in, a second later, one on each connection in turn.
-        assert_eq!((requests.len(), requests[0].1), (16, Duration::ZERO));
-        for (k, &(_, at, _)) in requests[1..9].iter().enumerate() {
-            let turn = Duration::from_secs(1) + chunk_time() * k as u32;
-            assert!(turn <= at && at <= turn + Duration::from_millis(1), "request {k} went at {at:?}, not {turn:?}");
+        // One on each connection in turn, from the start.
+        assert_eq!(requests.len(), 16);
+        in_turn(&requests[..8].iter().map(|r| r.1).collect::<Vec<_>>());
+        assert_eq!(requests[..8].iter().map(|r| r.0).collect::<HashSet<_>>().len(), 8);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_download_goes_on_beside_a_stream_nobody_reads() {
+        let (client, c) = (Client::offline(), CHUNK as usize);
+        let _dc = slow_dc(&client, 8);
+        // Its reader takes the first chunk and stops, as a paused player does, with a getFile out on each of the 8
+        // connections the other download needs too.
+        let mut stream = client.download_media(document(2, 32 * c)).stream();
+        assert!(stream.next().await.unwrap().is_some());
+        let other = async { client.download_media(document(2, 16 * c)).await };
+        let other = tokio::time::timeout(Duration::from_secs(60), other).await.expect("waits for the stream's reader");
+        assert_eq!(other.unwrap().len(), 16 * c);
+        assert!(stream.next().await.unwrap().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_streams_first_chunk_goes_alone() {
+        let (client, c) = (Client::offline(), CHUNK as usize);
+        as_user(&client);
+        let mut dc = slow_dc(&client, 4);
+        let start = Instant::now();
+        let mut stream = client.download_media(document(2, 3 * c)).stream();
+        while stream.next().await.unwrap().is_some() {}
+        let (zero, second) = (Duration::ZERO, Duration::from_secs(1));
+        assert_eq!(requests(&mut dc, start).iter().map(|r| r.1).collect::<Vec<_>>(), [zero, second, second]);
+    }
+
+    #[tokio::test]
+    async fn a_file_of_a_few_chunks_or_of_unknown_size_goes_without_looking_premium_up() {
+        for size in [Some(2), None] {
+            let (client, mut rx) = Client::scripted_raw(vec![file(b"hi".into())]);
+            let location = located(&client, size);
+            {
+                let mut me = client.0.me.lock().unwrap();
+                (me.is_bot, me.premium) = (false, None);
+            }
+            assert_eq!(client.download_media(location).await.unwrap(), b"hi");
+            assert_eq!(drain(&mut rx), [get_file(b"old", 0, true).to_bytes()]);
         }
-        assert_eq!(requests[1..9].iter().map(|r| r.0).collect::<HashSet<_>>().len(), 8);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1513,10 +1657,9 @@ mod tests {
         let start = Instant::now();
         assert_eq!(client.download_media(document(2, 16 * c)).await.unwrap().len(), 16 * c);
         let requests = requests(&mut dc, start);
-        // The first chunk alone; once it's in, a second later, 8 at once.
-        let second = Duration::from_secs(1);
-        let at: Vec<_> = requests[..9].iter().map(|r| r.1).collect();
-        assert_eq!((at[0], &at[1..]), (Duration::ZERO, &[second; 8][..]));
+        // 8 at once from the start, and 8 more when those are in, a second later.
+        let at: Vec<_> = requests.iter().map(|r| r.1).collect();
+        assert_eq!(at, [[Duration::ZERO; 8], [Duration::from_secs(1); 8]].concat());
         // No connection ever has a third chunk asked for, so 8 on 4 connections are 2 on each.
         assert_eq!(requests.iter().map(|r| r.2).max(), Some(2), "{requests:?}");
         assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4);
@@ -1526,7 +1669,7 @@ mod tests {
     async fn a_bots_download_under_8_mib_goes_ungated_on_4_connections_with_one_chunk_on_each() {
         let c = CHUNK as usize;
         // A bot keeps one chunk in flight on each connection, a user account two.
-        for (bot, last) in [(true, 2), (false, 1)] {
+        for (bot, last) in [(true, 1), (false, 0)] {
             let client = Client::offline();
             if !bot {
                 as_user(&client);
@@ -1535,11 +1678,11 @@ mod tests {
             let start = Instant::now();
             assert_eq!(client.download_media(document(2, 6 * c)).await.unwrap().len(), 6 * c);
             let requests = requests(&mut dc, start);
-            // The first chunk alone, and 4 at once on 4 connections when it's in. The last goes with them on a user
-            // account, and when one of those is in on a bot.
-            let second = Duration::from_secs(1);
+            // 4 at once on 4 connections. The last two go with them on a user account, and when two of those are in
+            // on a bot.
+            let last = Duration::from_secs(last);
             let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-            assert_eq!(at, [Duration::ZERO, second, second, second, second, last * second], "bot: {bot}");
+            assert_eq!(at, [[Duration::ZERO; 4].as_slice(), &[last; 2]].concat(), "bot: {bot}");
             assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4, "bot: {bot}");
         }
     }
@@ -1609,16 +1752,11 @@ mod tests {
         let mut dc = slow_dc(&client, 8);
         let start = Instant::now();
         let client = &client;
-        // 1 MiB of a 64 MiB file, four times at once: ungated, so each first chunk goes at once, and unpaced, so
-        // each second one goes the moment its first is in.
+        // 1 MiB of a 64 MiB file, four times at once: ungated and unpaced, so both chunks of each go at once.
         let download = |_| async move { client.download_media(document(2, 128 * c)).offset(0).limit(1 << 20).await };
         let ranges = try_join_all((0..4).map(download)).await.unwrap();
         assert!(ranges.iter().all(|r| r.len() == 2 * c));
-        let requests = requests(&mut dc, start);
-        let second = Duration::from_secs(1);
-        let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-        let zero = Duration::ZERO;
-        assert_eq!(at, [zero, zero, zero, zero, second, second, second, second]);
+        assert_eq!(requests(&mut dc, start).iter().map(|r| r.1).collect::<Vec<_>>(), [Duration::ZERO; 8]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1635,13 +1773,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn downloads_from_two_dcs_are_paced_apart() {
         let c = CHUNK as usize;
-        let (client, mut rx) = Client::scripted_raw((0..32).map(|_| file(vec![1; c])).collect());
-        let (start, two, four) = (Instant::now(), on_eight(&client, 2, 16 * c), on_eight(&client, 4, 16 * c));
+        let replies = || (0..16).map(|_| file(vec![1; c])).collect();
+        let (client, mut rx) = Client::scripted_raw(replies());
+        let (away, mut away_rx) = Session::scripted(replies());
+        (0..8).for_each(|_| client.0.transfers.insert(client.dc(4).unwrap(), &away));
+        let (start, two, four) = (Instant::now(), on_eight(&client, 2, 16 * c), document(4, 16 * c));
         let (two, four) = (async { client.download_media(two).await }, async { client.download_media(four).await });
-        let (two, four, after) = tokio::join!(two, four, sent_after(&mut rx, start, 2));
+        let sent = async { tokio::join!(sent_after(&mut rx, start, 16), sent_after(&mut away_rx, start, 16)) };
+        let (two, four, (home, away)) = tokio::join!(two, four, sent);
         assert!(two.is_ok() && four.is_ok());
-        // Each DC's first chunk goes at once.
-        assert_eq!(after, [Duration::ZERO; 2]);
+        in_turn(&home);
+        in_turn(&away);
     }
 
     #[tokio::test(start_paused = true)]

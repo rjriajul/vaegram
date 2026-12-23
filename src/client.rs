@@ -620,7 +620,7 @@ impl ClientBuilder {
     pub async fn start(self) -> Result<Client> {
         let (client, login) = self.open().await?;
         if client.0.me.lock().unwrap().id == 0 {
-            client.authorize(login).await?;
+            client.or_close(client.authorize(login).await).await?;
         }
         Ok(client)
     }
@@ -699,7 +699,14 @@ impl ClientBuilder {
             }
             result => result,
         };
-        let (session, updates, dc_options) = result?;
+        let (session, updates, dc_options) = match result {
+            Ok(connected) => connected,
+            Err(error) => {
+                // Lets go of the session file's lock, so a `connect` tried again at once can open it.
+                store.close(None).await;
+                return Err(error);
+            }
+        };
         let mut inner = Inner::new(session, updates, store);
         self.configure(&mut inner);
         inner.peers.get_mut().unwrap_or_else(PoisonError::into_inner).load(warm);
@@ -726,10 +733,10 @@ impl ClientBuilder {
                 Ok(me) => client.set_me(&me),
                 // The key isn't signed in: `start` logs in as for a fresh session.
                 Err(Error::Rpc(e)) if e.code == 401 => {}
-                Err(e) => return Err(e),
+                Err(e) => client.or_close(Err(e)).await?,
             }
         }
-        client.save().await?;
+        client.or_close(client.save().await).await?;
         Ok((client, self.login))
     }
 
@@ -1408,10 +1415,23 @@ impl Client {
         request: &R,
         chat: Option<(&RateLimiter, i64)>,
     ) -> Result<R::Return> {
-        let lease = self.transfer_sessions(dc, 1).await?;
         // A reopened file connection hasn't sent its layer, and the answer can carry users.
         let request = init_connection(self.0.api_id, &self.0.options, Borrowed(request));
-        invoke_sleeping_floods(&lease.sessions[0], name, &request, self.0.options.request_timeout, chat).await
+        let timeout = self.0.options.request_timeout;
+        let lease = self.transfer_sessions(dc, 1).await?;
+        let answer = invoke_sleeping_floods(&lease.sessions[0], name, &request, timeout, chat).await;
+        if !matches!(answer, Err(Error::Transport(404))) || dc.id == self.session().dc_id() {
+            return answer;
+        }
+        // The DC lost the key. The 404 is the answer to a request that only went out on the connection that got it, so
+        // it didn't run: once more under a new key, unless the policy sends nothing again (`NoRetries`). The key is
+        // forgotten either way, for the requests after this one.
+        self.0.transfers.forget_key(dc, lease.sessions[0].auth_key());
+        if !self.0.options.retry.0.retries_file_parts() {
+            return answer;
+        }
+        let lease = self.transfer_sessions(dc, 1).await?;
+        invoke_sleeping_floods(&lease.sessions[0], name, &request, timeout, chat).await
     }
 
     pub(crate) fn session_data(&self) -> SessionData {
@@ -1430,6 +1450,15 @@ impl Client {
 
     pub(crate) async fn save(&self) -> Result<()> {
         Ok(self.0.store.save_session(self.session_data()).await?)
+    }
+
+    /// `result` of a step in connecting, once a failed one has let go of the session file's lock: the next `connect`
+    /// may come at once.
+    async fn or_close<T>(&self, result: Result<T>) -> Result<T> {
+        if result.is_err() {
+            self.0.close_store().await;
+        }
+        result
     }
 }
 

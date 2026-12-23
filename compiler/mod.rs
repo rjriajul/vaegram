@@ -300,14 +300,25 @@ fn gen_enum_json(out: &mut String, ty: &str, ctors: &[&Def]) {
     writeln!(out, "        }}\n    }}\n}}").unwrap();
 }
 
+/// Readers of a constructor's fields, from after its id. One its enum keeps in a `Box` is built in that box: some are
+/// hundreds of bytes, and returning one by value would copy it on the way there.
 fn gen_deserialize_bare(out: &mut String, d: &Def) {
     let name = pascal(split_ns(&d.name).1);
+    let head = |name: &str, ret: &str| {
+        format!("fn {name}(buf: &mut &[u8]) -> ::std::result::Result<{ret}, crate::raw::Error> {{")
+    };
     writeln!(out, "impl {name} {{").unwrap();
-    writeln!(out, "    #[doc(hidden)]").unwrap();
-    writeln!(out, "    pub fn deserialize_bare(buf: &mut &[u8]) -> ::std::result::Result<Self, crate::raw::Error> {{")
-        .unwrap();
+    if is_inline(d) {
+        writeln!(out, "    #[doc(hidden)]\n    pub {}", head("deserialize_bare", "Self")).unwrap();
+        let names = gen_reads(out, d);
+        writeln!(out, "        Ok(Self {{ {} }})\n    }}\n}}", names.join(", ")).unwrap();
+        return;
+    }
+    writeln!(out, "    #[doc(hidden)]\n    #[inline]\n    pub {}", head("deserialize_bare", "Self")).unwrap();
+    writeln!(out, "        Ok(*Self::deserialize_boxed(buf)?)\n    }}").unwrap();
+    writeln!(out, "    pub(crate) {}", head("deserialize_boxed", "::std::boxed::Box<Self>")).unwrap();
     let names = gen_reads(out, d);
-    writeln!(out, "        Ok(Self {{ {} }})\n    }}\n}}", names.join(", ")).unwrap();
+    writeln!(out, "        Ok(::std::boxed::Box::new(Self {{ {} }}))\n    }}\n}}", names.join(", ")).unwrap();
 }
 
 /// `let` bindings that read `d`'s fields from `buf`, all but a generic query; returns their names.
@@ -507,9 +518,9 @@ fn gen_enum(out: &mut String, ty: &str, ctors: &[&Def], recursive: bool) {
         if c.fields.is_empty() {
             writeln!(out, "            {:#010x} => Self::{v},", c.id).unwrap();
         } else {
-            let read = format!("{}::deserialize_bare(buf)?", path("types", &c.name));
-            let read = if is_inline(c) { read } else { format!("::std::boxed::Box::new({read})") };
-            writeln!(out, "            {:#010x} => Self::{v}({read}),", c.id).unwrap();
+            let read = if is_inline(c) { "deserialize_bare" } else { "deserialize_boxed" };
+            writeln!(out, "            {:#010x} => Self::{v}({}::{read}(buf)?),", c.id, path("types", &c.name))
+                .unwrap();
         }
     }
     writeln!(out, "            _ => return Err(crate::raw::Error::UnexpectedConstructor {{ id }}),").unwrap();

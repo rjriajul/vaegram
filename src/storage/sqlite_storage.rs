@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Statement, Transaction, params};
 
 use super::engine::{PeerRecord, Storage, StorageFuture, StoredState};
 use super::{SessionData, UpdateState, create_private};
@@ -401,20 +401,34 @@ fn update_peers(conn: &mut Connection, peers: &[PeerRecord]) -> rusqlite::Result
     tx.commit()
 }
 
-fn get_peer(conn: &Connection, id: i64) -> rusqlite::Result<Option<PeerRecord>> {
-    let Some(mut p) = conn
-        .query_row("SELECT id, access_hash, phone_number, last_update_on FROM peers WHERE id = ?", [id], |r| {
+/// Reads peers by id, with its statements compiled once however many are read.
+struct PeerReader<'c> {
+    peer: Statement<'c>,
+    usernames: Statement<'c>,
+}
+
+impl<'c> PeerReader<'c> {
+    fn new(conn: &'c Connection) -> rusqlite::Result<PeerReader<'c>> {
+        Ok(PeerReader {
+            peer: conn.prepare("SELECT id, access_hash, phone_number, last_update_on FROM peers WHERE id = ?")?,
+            usernames: conn.prepare("SELECT username FROM usernames WHERE id = ? ORDER BY rowid")?,
+        })
+    }
+
+    fn read(&mut self, id: i64) -> rusqlite::Result<Option<PeerRecord>> {
+        let found = self.peer.query_row([id], |r| {
             let mut p = PeerRecord::new(r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0));
             (p.phone_number, p.updated) = (r.get(2)?, r.get(3)?);
             Ok(p)
-        })
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let mut usernames = conn.prepare("SELECT username FROM usernames WHERE id = ? ORDER BY rowid")?;
-    p.usernames = usernames.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    Ok(Some(p))
+        });
+        let Some(mut p) = found.optional()? else { return Ok(None) };
+        p.usernames = self.usernames.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(p))
+    }
+}
+
+fn get_peer(conn: &Connection, id: i64) -> rusqlite::Result<Option<PeerRecord>> {
+    PeerReader::new(conn)?.read(id)
 }
 
 // The most recently updated claim wins, the larger id on a tie, as in every engine.
@@ -429,9 +443,10 @@ fn export_peers(conn: &Connection, limit: Option<usize>) -> rusqlite::Result<Vec
     let limit = limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
     let mut ids = conn.prepare("SELECT id FROM peers ORDER BY last_update_on DESC, id ASC LIMIT ?")?;
     let ids: Vec<i64> = ids.query_map([limit], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut reader = PeerReader::new(conn)?;
     let mut peers = Vec::with_capacity(ids.len());
     for id in ids {
-        peers.extend(get_peer(conn, id)?);
+        peers.extend(reader.read(id)?);
     }
     Ok(peers)
 }
