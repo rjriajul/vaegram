@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 
 use super::Entities;
 use super::listeners::{Listeners, Offer};
-use super::nested::{self, Flow, Layer};
+use super::nested::{self, Chosen, Flow, Layer, Plan};
 pub(crate) use super::tasks::run_hook;
 #[cfg(feature = "plugins")]
 pub(crate) use super::tasks::run_reported;
@@ -15,10 +15,11 @@ use crate::Client;
 use crate::client::Me;
 use crate::filters::{Facts, Filter, Inspect, PeerKinds, Subject};
 use crate::handlers::{
-    BoxFuture, Callback, Endpoint, ErrorCallback, HandlerError, HandlerId, HandlerInfo, Mw, RawCallback, Registered,
-    Routed, callback,
+    BoxFuture, Callback, Data, Endpoint, ErrorCallback, GateFn, Glance, HandlerError, HandlerId, HandlerInfo, Mw,
+    RawCallback, Registered, Routed, Verdict, callback,
 };
 use crate::raw::base;
+use crate::session::Events;
 use crate::types::messages_and_media::transcription::Transcriptions;
 use crate::types::{
     BoostUpdate, BotSubscriptionUpdated, BusinessConnection, CallbackQuery, ChatActionUpdated, ChatBoostRemoved,
@@ -31,8 +32,24 @@ use crate::types::{
     UserStatusUpdated, WidgetDataUpdated, WidgetQuery,
 };
 
-type Scan = (Vec<usize>, Option<usize>);
-const PARSED: Scan = (Vec::new(), Some(0));
+/// What is known of an update's routes before it is parsed: the ones that matched, and the first undecided one.
+#[derive(Default)]
+struct Scan {
+    matched: Vec<usize>,
+    resume: Option<usize>,
+    /// `None` when the plugins' gates weren't asked yet.
+    gated: Option<Gated>,
+}
+
+/// For an update that is parsed already: nothing is decided.
+const PARSED: Scan = Scan { matched: Vec::new(), resume: Some(0), gated: None };
+
+/// What the plugins' gates left on an update they let on.
+#[derive(Default)]
+struct Gated {
+    checks: Vec<Mw>,
+    data: Data,
+}
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -137,27 +154,51 @@ pub(crate) struct Handlers<T> {
     /// A router's own filter for this kind, which an update must pass before the router's routes see it. Only
     /// included routers have one.
     pub(crate) filter: Option<Filter<T>>,
-    /// The plugins' middleware around the whole list, the first one outermost, each with whether it was added for
-    /// this kind alone, which makes the client take part in the kind even without a route for it. Only the client's
-    /// own lists have any.
+    /// What plugins put around the list. Only the client's own lists have any.
+    pub(crate) plugins: Option<Arc<Around>>,
+}
+
+/// The plugins' part in one kind of update, in the order they were installed. A `true` beside one means that it was
+/// added for this kind alone, which makes the client take part in the kind even without a route for it.
+#[derive(Clone, Default)]
+pub(crate) struct Around {
+    /// Asked by the dispatcher itself, before an update is parsed or given a task.
+    pub(crate) gates: Vec<(bool, GateFn)>,
+    /// Around the whole list, the first one outermost: each update of the kind runs through it.
     pub(crate) outer: Vec<(bool, Mw)>,
+    /// Around the handlers of an update that has any, inside `outer`.
+    pub(crate) wraps: Vec<Mw>,
 }
 
 impl<T> Default for Handlers<T> {
     fn default() -> Self {
-        Handlers { routes: Arc::default(), filter: None, outer: Vec::new() }
+        Handlers { routes: Arc::default(), filter: None, plugins: None }
     }
 }
 
 impl<T> Clone for Handlers<T> {
     fn clone(&self) -> Self {
-        Handlers { routes: self.routes.clone(), filter: self.filter.clone(), outer: self.outer.clone() }
+        Handlers { routes: self.routes.clone(), filter: self.filter.clone(), plugins: self.plugins.clone() }
     }
 }
 
 impl<T> Handlers<T> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.routes.is_empty() && !self.outer.iter().any(|(scoped, _)| *scoped)
+        self.routes.is_empty()
+            && !self.gates().iter().any(|(scoped, _)| *scoped)
+            && !self.outer().iter().any(|(scoped, _)| *scoped)
+    }
+
+    fn gates(&self) -> &[(bool, GateFn)] {
+        self.plugins.as_ref().map_or(&[], |plugins| &plugins.gates)
+    }
+
+    pub(super) fn outer(&self) -> &[(bool, Mw)] {
+        self.plugins.as_ref().map_or(&[], |plugins| &plugins.outer)
+    }
+
+    pub(super) fn wraps(&self) -> &[Mw] {
+        self.plugins.as_ref().map_or(&[], |plugins| &plugins.wraps)
     }
 
     fn remove(&mut self, id: u32) -> bool {
@@ -260,23 +301,71 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
     /// allocates nothing.
     fn scan(&self, facts: &Facts<'_>) -> Option<Scan> {
         // The plugins' middleware sees every update of the kind, whatever the filters inside say.
-        if !self.outer.is_empty() {
+        if !self.outer().is_empty() {
             return (!self.is_empty()).then_some(PARSED);
         }
         let mut matched = Vec::new();
         let resume = self.walk(0, &mut matched, |r| r.decide(facts));
-        (!matched.is_empty() || resume.is_some()).then_some((matched, resume))
+        (!matched.is_empty() || resume.is_some()).then_some(Scan { matched, resume, gated: None })
+    }
+
+    /// Asks the plugins' gates about an update. `None` when one kept it, or panicked.
+    fn ask(&self, events: &Events, mut glance: Glance<'_>) -> Option<Gated> {
+        let mut checks = Vec::new();
+        for (_, gate) in self.gates() {
+            match guard(events, glance.kind(), glance.chat_id(), || gate(&mut glance))?.0 {
+                Verdict::Pass => {}
+                Verdict::Keep => return None,
+                Verdict::Check(mw) => checks.push(mw),
+                Verdict::Answer(mw) => {
+                    checks.push(mw);
+                    break;
+                }
+            }
+        }
+        Some(Gated { checks, data: glance.into_data() })
+    }
+
+    /// [`ask`](Self::ask), then [`scan`](Self::scan), for an update that isn't parsed yet: `Break` with whether it
+    /// was handled when it goes no further.
+    fn gated_scan(&self, events: &Events, facts: &Facts<'_>, glance: Glance<'_>) -> ControlFlow<bool, Scan> {
+        if self.gates().is_empty() {
+            return self.scan(facts).map_or(ControlFlow::Break(false), ControlFlow::Continue);
+        }
+        let Some(gated) = self.ask(events, glance) else { return ControlFlow::Break(true) };
+        let scan = if gated.checks.is_empty() { self.scan(facts) } else { Some(PARSED) };
+        match scan {
+            Some(scan) => ControlFlow::Continue(Scan { gated: Some(gated), ..scan }),
+            None => ControlFlow::Break(false),
+        }
     }
 
     /// `true` if a handler's filter matched, so a handler runs, or the update reached an included router or a
     /// handler that takes values, which decide in the update's task. In that last case, with nothing matched before,
     /// the task takes the unhandled-update fallback `dispatch` left in `tasks`, for when nothing there takes it either.
-    fn finish(&self, kind: UpdateKind, tasks: &mut Tasks, me: &Me, (mut matched, mut resume): Scan, item: T) -> bool {
+    fn finish(&self, kind: UpdateKind, tasks: &mut Tasks, me: &Me, scan: Scan, item: T) -> bool {
         if self.is_empty() {
             return false;
         }
-        // With middleware around the list, the whole walk is the update's task's: `scan` left it all to `resume`.
-        if let Some(start) = resume.filter(|_| self.outer.is_empty()) {
+        let Scan { mut matched, mut resume, gated } = scan;
+        let gated = match gated {
+            Some(gated) => gated,
+            None if self.gates().is_empty() => Gated::default(),
+            None => {
+                let facts = item.facts(me);
+                let glance = Glance::parsed(Inspect::client(&item), kind, &facts, &item);
+                let Some(gated) = self.ask(&tasks.events, glance) else { return true };
+                gated
+            }
+        };
+        // With middleware around the list, the whole walk is the update's task's.
+        if !gated.checks.is_empty() || !self.outer().is_empty() {
+            let fallback = tasks.fallback.take();
+            let run = self.in_task(kind, Plan::Whole(gated.checks), gated.data, fallback);
+            tasks.run_unprepared(kind, item, vec![run]);
+            return true;
+        }
+        if let Some(start) = resume {
             let facts = item.facts(me);
             let events = &tasks.events;
             let test = |r: &Route<T>| match &r.target {
@@ -291,6 +380,14 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
         if matched.is_empty() && resume.is_none() {
             return false;
         }
+        let fallback = if matched.is_empty() { tasks.fallback.take() } else { None };
+        let group = matched.last().map(|&i| self.routes[i].group);
+        let rest = resume.map(|at| (at, group));
+        if !self.wraps().is_empty() {
+            let plan = Plan::Chosen(Chosen { matched, rest });
+            tasks.run(kind, item, vec![self.in_task(kind, plan, gated.data, fallback)]);
+            return true;
+        }
         // Only plain handlers match before the task starts: the walk stops at any other route.
         let mut callbacks: Vec<Callback<T>> = matched
             .iter()
@@ -299,27 +396,21 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
                 Target::Handle(_) | Target::Router(_) => None,
             })
             .collect();
-        if let Some(at) = resume {
-            let group = matched.last().map(|&i| self.routes[i].group);
-            let fallback = if matched.is_empty() { tasks.fallback.take() } else { None };
-            callbacks.push(self.rest(kind, at, group, fallback));
+        if rest.is_some() {
+            let plan = Plan::Chosen(Chosen { matched: Vec::new(), rest });
+            callbacks.push(self.in_task(kind, plan, gated.data, fallback));
         }
-        if self.outer.is_empty() {
-            tasks.run(kind, item, callbacks);
-        } else {
-            tasks.run_unprepared(kind, item, callbacks);
-        }
+        tasks.run(kind, item, callbacks);
         true
     }
 
-    /// The walk from route `at` on, as a handler that runs it in the update's task, after the plain handlers that
-    /// matched before it. `group` is the group a handler already took. When the walk ends with nothing having taken
-    /// the update, `fallback` gets it.
-    fn rest(&self, kind: UpdateKind, at: usize, group: Option<i32>, fallback: Option<Fallback>) -> Callback<T> {
+    /// `plan` as a handler that carries it out in the update's task. When that ends with nothing having taken the
+    /// update, `fallback` gets it.
+    fn in_task(&self, kind: UpdateKind, plan: Plan, data: Data, fallback: Option<Fallback>) -> Callback<T> {
         let handlers = self.clone();
         Arc::new(move |item: T| {
             let client = Inspect::client(&item).clone();
-            let walk = nested::resume(handlers.clone(), kind, at, group, item);
+            let walk = nested::resume(handlers.clone(), kind, plan.clone(), data.clone(), item);
             let fallback = fallback.clone();
             Box::pin(async move {
                 if let (Flow::Unhandled, Some(fallback)) = (walk.await?, fallback) {
@@ -346,7 +437,8 @@ impl Fallback {
         let (chat_id, message_id) = (item.chat_id(), item.message_id());
         let (user_id, query_id) = (item.user_id(), item.query_id());
         let kind = UpdateKind::Unhandled;
-        if let Err(error) = nested::resume(self.handlers, kind, 0, None, item).await {
+        let plan = Plan::Chosen(Chosen { matched: Vec::new(), rest: Some((0, None)) });
+        if let Err(error) = nested::resume(self.handlers, kind, plan, Data::default(), item).await {
             let error = HandlerError { kind, chat_id, message_id, user_id, query_id, error };
             let on_error = client.0.handlers.current().on_error.clone();
             report(on_error, client.0.events.clone(), error).await;
@@ -387,10 +479,15 @@ impl Handlers<Message> {
             Message::fill_rich_text(m);
         }
         let facts = Facts::message(&raw, PeerKinds::message(&raw, entities), &me).via_business(business.is_some());
-        let scan = self.scan(&facts);
-        if scan.is_none() && !listening {
-            return false;
-        }
+        let scan = if listening {
+            // What a listener takes passes no gate: `finish` asks them about the rest.
+            self.scan(&facts)
+        } else {
+            match self.gated_scan(&tasks.events, &facts, Glance::message(client, kind, &facts, &raw, entities)) {
+                ControlFlow::Break(handled) => return handled,
+                ControlFlow::Continue(scan) => Some(scan),
+            }
+        };
         let Some(mut message) = Message::from_raw(client, raw, entities) else { return false };
         if let Some((connection_id, reply_to)) = business {
             message.set_business(client, connection_id, reply_to, entities);
@@ -401,6 +498,8 @@ impl Handlers<Message> {
                 None => return true,
             }
         }
+        // Gates see the update even when no handler wants it.
+        let scan = scan.or_else(|| (!self.gates().is_empty()).then(Scan::default));
         scan.is_some_and(|scan| self.finish(kind, tasks, &me, scan, message))
     }
 
@@ -677,12 +776,12 @@ macro_rules! update_kinds {
                 )*
             }
 
-            /// Puts `mw` around the whole list of `scope`, or of every kind: a plugin's bot-wide middleware.
+            /// Adds a plugin's part with `add` to the list of `scope`, or of every kind.
             #[cfg(feature = "plugins")]
-            pub(crate) fn wrap(&mut self, scope: Option<UpdateKind>, mw: &Mw) {
+            pub(crate) fn surround(&mut self, scope: Option<UpdateKind>, add: impl Fn(&mut Around)) {
                 $(
                     if scope.is_none_or(|kind| kind == UpdateKind::$kind) {
-                        self.$field.outer.push((scope.is_some(), mw.clone()));
+                        add(Arc::make_mut(self.$field.plugins.get_or_insert_default()));
                     }
                 )*
             }
@@ -1035,9 +1134,9 @@ impl Router {
                 tasks.raw(future);
             }
         }
-        // Kept only while an `on_unhandled_update` handler is registered. A walk that goes on in an update's task
+        // Kept only for an `on_unhandled_update` handler that may want it. A walk that goes on in an update's task
         // takes it, to decide there; otherwise it is decided here.
-        tasks.fallback = (!self.unhandled.is_empty()).then(|| Fallback {
+        tasks.fallback = self.may_go_unhandled(client, &update, entities).then(|| Fallback {
             handlers: self.unhandled.clone(),
             update: update.clone(),
             entities: entities.clone(),
@@ -1050,6 +1149,29 @@ impl Router {
         let me = client.0.me.lock().unwrap().clone();
         let item = Update::parse(client, fallback.update, entities);
         self.unhandled.finish(UpdateKind::Unhandled, tasks, &me, PARSED, item);
+    }
+
+    /// Whether an `on_unhandled_update` handler could take the update. A message or a button press is told by its raw
+    /// facts, so only one a filter wants is copied for it.
+    fn may_go_unhandled(&self, client: &Client, update: &base::Update, entities: &Entities) -> bool {
+        let message = match update {
+            _ if self.unhandled.is_empty() => return false,
+            base::Update::UpdateNewMessage(u) => &u.message,
+            base::Update::UpdateNewChannelMessage(u) => &u.message,
+            base::Update::UpdateEditMessage(u) => &u.message,
+            base::Update::UpdateEditChannelMessage(u) => &u.message,
+            base::Update::UpdateBotCallbackQuery(u) => {
+                let me = client.0.me.lock().unwrap().clone();
+                return self.unhandled.scan(&Facts::callback(u, PeerKinds::callback(u, entities), &me)).is_some();
+            }
+            _ => return true,
+        };
+        // An empty text may be a rich message's, which is only filled in on the way to the handlers.
+        if matches!(message, base::Message::Message(m) if m.message.is_empty()) {
+            return true;
+        }
+        let me = client.0.me.lock().unwrap().clone();
+        self.unhandled.scan(&Facts::message(message, PeerKinds::message(message, entities), &me)).is_some()
     }
 
     /// Hands an update to the listeners and the typed handlers; `true` if one of them took it.
@@ -1079,7 +1201,12 @@ impl Router {
             }
             U::UpdateBotCallbackQuery(u) if !self.callback_query.is_empty() => {
                 let (me, kinds) = (me(), PeerKinds::callback(&u, entities));
-                let Some(scan) = self.callback_query.scan(&Facts::callback(&u, kinds, &me)) else { return false };
+                let facts = Facts::callback(&u, kinds, &me);
+                let glance = Glance::press(client, &facts, &u);
+                let scan = match self.callback_query.gated_scan(&tasks.events, &facts, glance) {
+                    ControlFlow::Break(handled) => return handled,
+                    ControlFlow::Continue(scan) => scan,
+                };
                 let query = CallbackQuery::parse(client, &u, entities);
                 self.callback_query.finish(UpdateKind::CallbackQuery, tasks, &me, scan, query)
             }

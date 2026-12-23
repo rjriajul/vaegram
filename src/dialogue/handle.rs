@@ -63,21 +63,24 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
         timeout: Option<Duration>,
     ) -> Result<Self> {
         let dialogue = Dialogue { key, storage, timeout, state: Arc::new(Mutex::new(None)) };
-        dialogue.load().await?;
+        *dialogue.snapshot() = dialogue.load().await?;
         Ok(dialogue)
     }
 
-    /// The state saved under `key` now, which one timed out removes; this handle's snapshot follows it.
+    /// The state saved under `key` now, which one timed out removes.
     async fn load(&self) -> Result<Option<S>> {
-        let state = match self.storage.get(&self.key).await? {
+        Ok(match self.storage.get(&self.key).await? {
             Some(record) if record.is_expired(SystemTime::now()) => {
                 self.storage.remove(&self.key).await?;
                 None
             }
             record => record.map(|record| record.state),
-        };
-        *self.snapshot() = state.clone();
-        Ok(state)
+        })
+    }
+
+    /// Shows `f` the snapshot in place, sparing a copy of the state.
+    pub(super) fn with_state<R>(&self, f: impl FnOnce(Option<&S>) -> R) -> R {
+        f(self.snapshot().as_ref())
     }
 
     /// The current state, `None` when the conversation has none: the snapshot this handle loaded. A change saved by
@@ -111,7 +114,10 @@ impl<S: Clone + Send + Sync + 'static> Dialogue<S> {
     /// The storage has no compare-and-set to close that gap. Returns `false`, doing nothing, when the conversation
     /// has no state, or when its state timed out during a long step: the expired record is removed and reads as none.
     pub async fn update(&self, f: impl FnOnce(&mut S) + Send) -> Result<bool> {
-        let Some(mut state) = self.load().await? else { return Ok(false) };
+        let Some(mut state) = self.load().await? else {
+            *self.snapshot() = None;
+            return Ok(false);
+        };
         f(&mut state);
         self.set(state).await?;
         Ok(true)

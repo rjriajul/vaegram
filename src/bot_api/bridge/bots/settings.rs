@@ -89,7 +89,7 @@ impl Transport {
         let r = f::messages::SetBotGuestChatResult::from_bytes(body)?;
         let result = convert::inline_result_json(&r.result, self.me())?;
         let body = json!({ "guest_query_id": r.query_id.to_string(), "result": result });
-        let sent: Sent = parse(self.call("answerGuestQuery", body).await?)?;
+        let sent: Sent = self.ask("answerGuestQuery", body).await?;
         Ok(inline_message_id(&sent.inline_message_id)?.to_bytes())
     }
 
@@ -101,7 +101,7 @@ impl Transport {
         let r = f::messages::SendWebViewResultMessage::from_bytes(body)?;
         let result = convert::inline_result_json(&r.result, self.me())?;
         let body = json!({ "web_app_query_id": r.bot_query_id, "result": result });
-        let sent: Sent = parse(self.call("answerWebAppQuery", body).await?)?;
+        let sent: Sent = self.ask("answerWebAppQuery", body).await?;
         let msg_id = match sent.inline_message_id {
             Some(id) => Some(inline_message_id(&id)?),
             None => None,
@@ -138,7 +138,7 @@ impl Transport {
                 out.insert(key.into(), true.into());
             }
         }
-        let prepared: Prepared = parse(self.call("savePreparedInlineMessage", Value::Object(out)).await?)?;
+        let prepared: Prepared = self.ask("savePreparedInlineMessage", Value::Object(out)).await?;
         let answer =
             types::messages::BotPreparedInlineMessage { id: prepared.id, expire_date: int(prepared.expiration_date) };
         Ok(answer.to_bytes())
@@ -152,7 +152,7 @@ impl Transport {
         let r = f::bots::RequestWebViewButton::from_bytes(body)?;
         let body =
             json!({ "user_id": self.user_id(&r.user_id)?, "button": keyboard_button_json(&r.button, self.me())? });
-        let prepared: Prepared = parse(self.call("savePreparedKeyboardButton", body).await?)?;
+        let prepared: Prepared = self.ask("savePreparedKeyboardButton", body).await?;
         Ok(types::bots::RequestedButton { webapp_req_id: prepared.id }.to_bytes())
     }
 
@@ -160,7 +160,7 @@ impl Transport {
     async fn export_bot_token(&self, body: &[u8]) -> Result<Vec<u8>> {
         let r = f::bots::ExportBotToken::from_bytes(body)?;
         let method = if r.revoke { "replaceManagedBotToken" } else { "getManagedBotToken" };
-        let token: String = parse(self.call(method, json!({ "user_id": self.user_id(&r.bot)? })).await?)?;
+        let token: String = self.ask(method, json!({ "user_id": self.user_id(&r.bot)? })).await?;
         Ok(types::bots::ExportedBotToken { token }.to_bytes())
     }
 
@@ -174,7 +174,7 @@ impl Transport {
         }
         let r = f::bots::GetAccessSettings::from_bytes(body)?;
         let body = json!({ "user_id": self.user_id(&r.bot)? });
-        let access: Access = parse(self.call("getManagedBotAccessSettings", body).await?)?;
+        let access: Access = self.ask("getManagedBotAccessSettings", body).await?;
         let mut peers = Peers::new(self.me());
         for user in &access.added_users {
             peers.user(user);
@@ -222,7 +222,7 @@ impl Transport {
             is_ephemeral: Option<bool>,
         }
         let r = f::bots::GetBotCommands::from_bytes(body)?;
-        let list: Vec<Command> = parse(self.call("getMyCommands", self.command_list(&r.scope, r.lang_code)?).await?)?;
+        let list: Vec<Command> = self.ask("getMyCommands", self.command_list(&r.scope, r.lang_code)?).await?;
         let commands: Vec<base::BotCommand> = list
             .into_iter()
             .map(|c| {

@@ -112,9 +112,9 @@ impl Transport {
             body.insert("link_preview_options".into(), preview);
         }
         body.insert("rich_message".into(), rich_message(&rich)?);
-        let edited = self.call("editMessageText", Value::Object(body)).await?;
+        let edited = self.ask("editMessageText", Value::Object(body)).await?;
         let mut peers = Peers::new(me);
-        let mut raw = self.sent_message(edited, &mut peers)?;
+        let mut raw = self.sent_message(edited, &mut peers);
         if raw.message.is_empty() {
             raw.message = RichMessage::sent(rich).0;
         }
@@ -173,7 +173,7 @@ impl Transport {
         let edited = self.call(method, Value::Object(body)).await?;
         // An inline message's edit answers `true`; a chat message's, the message.
         let updates = match edited {
-            Value::Object(_) => self.updates(vec![edited], true)?,
+            Value::Object(_) => self.updates(vec![serde_json::from_value(edited).map_err(invalid)?], true),
             _ => empty_updates(me),
         };
         Ok(base::Updates::Updates(Box::new(updates)))
@@ -187,8 +187,7 @@ impl Transport {
         body: Map<String, Value>,
         reply_markup: Option<base::ReplyMarkup>,
     ) -> Result<base::Updates> {
-        let poll = self.call("stopPoll", Value::Object(body)).await?;
-        let poll: bot::Poll = serde_json::from_value(poll).map_err(invalid)?;
+        let poll: bot::Poll = self.ask("stopPoll", Value::Object(body)).await?;
         let mut peers = Peers::new(self.me());
         let mut raw = types::Message::new(id, get_peer(chat_id), int(now()), String::new());
         raw.out = true;

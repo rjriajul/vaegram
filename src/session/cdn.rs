@@ -16,7 +16,7 @@ const MAX_REUPLOADS: usize = 3;
 
 pub(crate) struct Cdn<'a> {
     pub(crate) dc_id: i32,
-    master: &'a Session,
+    master: Session,
     token: Vec<u8>,
     key: [u8; 32],
     iv: [u8; 16],
@@ -27,7 +27,7 @@ pub(crate) struct Cdn<'a> {
 
 impl<'a> Cdn<'a> {
     pub(crate) fn new(
-        master: &'a Session,
+        master: Session,
         redirect: types::upload::FileCdnRedirect,
         init: (i32, &'a Options),
     ) -> Result<Self> {
@@ -69,7 +69,7 @@ impl<'a> Cdn<'a> {
                         file_token: self.token.clone(),
                         request_token: r.request_token,
                     };
-                    self.add(invoke_part(self.master, &reupload, timeout).await?);
+                    self.add(invoke_part(&self.master, &reupload, timeout).await?);
                     reuploads += 1;
                 }
                 base::upload::CdnFile::CdnFileReuploadNeeded(_) => {
@@ -90,7 +90,7 @@ impl<'a> Cdn<'a> {
             }
             let at = offset + checked as i64;
             let request = functions::upload::GetCdnFileHashes { file_token: self.token.clone(), offset: at };
-            self.add(invoke_part(self.master, &request, timeout).await?);
+            self.add(invoke_part(&self.master, &request, timeout).await?);
             if !self.hashes.read().unwrap().contains_key(&at) {
                 return Err(Error::Security("the master DC has no hash for a CDN file part"));
             }
@@ -101,7 +101,7 @@ impl<'a> Cdn<'a> {
         if bytes.len() < limit as usize {
             if !self.hashes.read().unwrap().contains_key(&end) {
                 let request = functions::upload::GetCdnFileHashes { file_token: self.token.clone(), offset: end };
-                self.add(invoke_part(self.master, &request, timeout).await?);
+                self.add(invoke_part(&self.master, &request, timeout).await?);
             }
             if self.hashes.read().unwrap().contains_key(&end) {
                 return Err(Error::Unexpected("upload.getCdnFile returned a short part before the end"));
@@ -229,7 +229,7 @@ mod tests {
             file_hashes: Vec::new(),
         };
         let options = Options::default();
-        let cdn_file = Cdn::new(&master, redirect, (0, &options)).unwrap();
+        let cdn_file = Cdn::new(master, redirect, (0, &options)).unwrap();
         let part = cdn_file.part(&cdn, 0, 4096, MIN_PART_TIMEOUT).await.unwrap();
         assert_eq!(part, plain);
         let hashes = upload::GetCdnFileHashes::CONSTRUCTOR_ID;
@@ -261,7 +261,7 @@ mod tests {
         let hashes = vec![file_hash(0, &plain[..128]), file_hash(128, &plain[128..]), file_hash(256, b"more")];
         let (master, _) = Session::scripted(Vec::new());
         let options = Options::default();
-        let cdn = Cdn::new(&master, redirect(hashes), (0, &options)).unwrap();
+        let cdn = Cdn::new(master, redirect(hashes), (0, &options)).unwrap();
         let (session, _) = Session::scripted(vec![Ok(encrypted(&plain)), Ok(encrypted(&plain))]);
         assert!(matches!(cdn.part(&session, 0, 128, MIN_PART_TIMEOUT).await, Err(Error::Unexpected(_))));
         assert!(matches!(cdn.part(&session, 0, 4096, MIN_PART_TIMEOUT).await, Err(Error::Unexpected(_))));
@@ -278,7 +278,7 @@ mod tests {
             let hashes = hashes();
             let options = &options;
             async move {
-                let cdn = Cdn::new(&master, redirect(hashes), (0, options)).unwrap();
+                let cdn = Cdn::new(master, redirect(hashes), (0, options)).unwrap();
                 cdn.part(&session, 0, 4096, MIN_PART_TIMEOUT).await
             }
         };
@@ -291,7 +291,7 @@ mod tests {
         let flood = || Err(Error::Rpc(crate::errors::RpcError::parse(420, "FLOOD_WAIT_3600")));
         let (master, _) = Session::scripted(Vec::new());
         let options = Options::default();
-        let cdn = Cdn::new(&master, redirect(Vec::new()), (0, &options)).unwrap();
+        let cdn = Cdn::new(master, redirect(Vec::new()), (0, &options)).unwrap();
         let (session, mut asked) = Session::scripted((0..6).map(|_| flood()).collect());
         let part = cdn.part(&session, 0, 4096, MIN_PART_TIMEOUT).await;
         assert!(matches!(&part, Err(Error::Rpc(e)) if e.code == 420), "{part:?}");

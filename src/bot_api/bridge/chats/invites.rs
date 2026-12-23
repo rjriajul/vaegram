@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::super::Transport;
-use super::{decode, no_updates, put, user_of};
+use super::{no_updates, put, user_of};
 use crate::Client;
 use crate::bot_api::convert::{Peers, int};
 use crate::bot_api::raw::types as bot;
@@ -42,7 +42,7 @@ impl Transport {
             if let Some(base::StarsSubscriptionPricing::StarsSubscriptionPricing(pricing)) = &r.subscription_pricing {
                 body.insert("subscription_period".into(), pricing.period.into());
                 body.insert("subscription_price".into(), pricing.amount.into());
-                invite(decode(self.call("createChatSubscriptionInviteLink", Value::Object(body)).await?)?, &mut peers)
+                invite(self.ask("createChatSubscriptionInviteLink", Value::Object(body)).await?, &mut peers)
             } else if r.legacy_revoke_permanent
                 && !r.request_needed
                 && r.expire_date.is_none()
@@ -60,7 +60,7 @@ impl Transport {
                 if r.request_needed {
                     body.insert("creates_join_request".into(), true.into());
                 }
-                invite(decode(self.call("createChatInviteLink", Value::Object(body)).await?)?, &mut peers)
+                invite(self.ask("createChatInviteLink", Value::Object(body)).await?, &mut peers)
             };
         Ok(invite.to_bytes())
     }
@@ -73,16 +73,16 @@ impl Transport {
         body.insert("chat_id".into(), self.chat_id(&r.peer)?.into());
         body.insert("invite_link".into(), r.link.into());
         let link = if r.revoked {
-            self.call("revokeChatInviteLink", Value::Object(body)).await?
+            self.ask("revokeChatInviteLink", Value::Object(body)).await?
         } else {
             put(&mut body, "name", r.title);
             put(&mut body, "expire_date", r.expire_date);
             put(&mut body, "member_limit", r.usage_limit);
             put(&mut body, "creates_join_request", r.request_needed);
-            self.call("editChatInviteLink", Value::Object(body)).await?
+            self.ask("editChatInviteLink", Value::Object(body)).await?
         };
         let mut peers = Peers::new(self.me());
-        let invite = invite(decode(link)?, &mut peers);
+        let invite = invite(link, &mut peers);
         Ok(types::messages::ExportedChatInvite { invite, users: peers.users }.to_bytes())
     }
 
@@ -96,9 +96,9 @@ impl Transport {
         name: String,
     ) -> Result<ChatInviteLink> {
         let body = json!({ "chat_id": chat_id, "invite_link": invite_link, "name": name });
-        let link = self.call("editChatSubscriptionInviteLink", body).await?;
+        let link = self.ask("editChatSubscriptionInviteLink", body).await?;
         let mut peers = Peers::new(self.me());
-        let invite = invite(decode(link)?, &mut peers);
+        let invite = invite(link, &mut peers);
         ChatInviteLink::parse(invite, &Entities::new(client, peers.users, Vec::new()))
     }
 

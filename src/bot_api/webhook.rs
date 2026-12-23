@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::bridge::Transport;
 use super::convert::int;
-use super::polling::{self, ALLOWED, WEBHOOK_FED};
+use super::polling::{self, ALLOWED, Polled, WEBHOOK_FED};
 use super::raw::types as bot;
 use crate::Client;
 use crate::errors::{Error, Result};
@@ -175,7 +175,7 @@ impl Recent {
         }
     }
 
-    /// Forgets `id`, whose delivery failed, so the next one takes it.
+    /// Forgets `id`, whose delivery failed or was cut off, so the next one takes it.
     fn remove(&mut self, id: i64) {
         if self.ids.remove(&id).is_some() {
             self.order.retain(|&taken| taken != id);
@@ -310,9 +310,17 @@ impl Receiver {
     /// Queues the update in an authorized request's body.
     async fn receive(&self, body: &[u8]) -> WebhookResponse {
         // The secret showed it is Telegram's: what doesn't read now never will, so it isn't sent back to retry.
-        let Ok(value) = serde_json::from_slice::<Value>(body) else { return WebhookResponse::Unreadable };
-        let Some(id) = value.get("update_id").and_then(Value::as_i64) else { return WebhookResponse::Unreadable };
-        if !self.client.0.running.load(Ordering::Acquire) {
+        let update = match serde_json::from_slice::<bot::Update>(body) {
+            Ok(update) => Polled::Update(Box::new(update)),
+            Err(_) => match serde_json::from_slice::<Value>(body) {
+                Ok(value) => Polled::read(value),
+                Err(_) => return WebhookResponse::Unreadable,
+            },
+        };
+        let Some(id) = update.id() else { return WebhookResponse::Unreadable };
+        // A stopped run finishes its handlers but takes nothing more: what it is sent now would be lost with the
+        // process, while Telegram sends it again to the next one.
+        if !self.client.0.running.load(Ordering::Acquire) || *self.client.0.stop.borrow() {
             return WebhookResponse::Unavailable;
         }
         let seen = self.recent().begin(id);
@@ -322,21 +330,34 @@ impl Receiver {
             Seen::InFlight => return WebhookResponse::Unavailable,
             Seen::Taken => return WebhookResponse::Duplicate,
         }
-        match tokio::time::timeout(QUEUE_WAIT, polling::queue(&self.transport, value)).await {
-            Ok(true) => {
-                self.recent().queued(id);
-                WebhookResponse::Accepted
-            }
-            // The run ended, or its queue stayed full: forgotten, so Telegram's next delivery of it gets through.
-            Ok(false) | Err(_) => {
-                self.recent().remove(id);
-                WebhookResponse::Unavailable
-            }
-        }
+        let mut delivery = Delivery { receiver: self, id, queued: false };
+        // The run may have ended, or its queue stayed full.
+        let queued = tokio::time::timeout(QUEUE_WAIT, polling::queue(&self.transport, update)).await;
+        delivery.queued = matches!(queued, Ok(Some(_)));
+        if delivery.queued { WebhookResponse::Accepted } else { WebhookResponse::Unavailable }
     }
 
     fn recent(&self) -> std::sync::MutexGuard<'_, Recent> {
         self.recent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// An update being queued, settled when this is dropped: marked as queued, or else forgotten, so Telegram's next
+/// delivery of it gets through. Telegram may also hang up while it waits for room, which drops the request whole.
+struct Delivery<'a> {
+    receiver: &'a Receiver,
+    id: i64,
+    queued: bool,
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        let mut recent = self.receiver.recent();
+        if self.queued {
+            recent.queued(self.id);
+        } else {
+            recent.remove(self.id);
+        }
     }
 }
 
@@ -363,6 +384,9 @@ mod server {
     const MAX_BODY: usize = 4 << 20;
     /// How long a connection may take to send a request's headers.
     const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long its body may take after them. Without a bound, a proxy that vanished halfway would hold its
+    /// connection's slot for ever.
+    const BODY_TIMEOUT: Duration = Duration::from_secs(30);
     /// The pause after a failed accept, such as one out of file descriptors, before the next.
     const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
     /// The most connections served at once; Telegram opens at most 100 (`max_connections`).
@@ -414,9 +438,10 @@ mod server {
         if !webhook.0.authorized(&parts.headers) {
             return reply(StatusCode::UNAUTHORIZED);
         }
-        let body = match Limited::new(body, MAX_BODY).collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(_) => return reply(StatusCode::PAYLOAD_TOO_LARGE),
+        let body = match tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
+            Ok(Ok(collected)) => collected.to_bytes(),
+            Ok(Err(_)) => return reply(StatusCode::PAYLOAD_TOO_LARGE),
+            Err(_) => return reply(StatusCode::REQUEST_TIMEOUT),
         };
         let answer = webhook.0.receive(&body).await;
         reply(StatusCode::from_u16(answer.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
@@ -435,7 +460,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{RECENT_UPDATES, Recent, Seen, WebhookResponse, check_secret, polling, same};
+    use super::{Polled, RECENT_UPDATES, Recent, Seen, WebhookResponse, check_secret, polling, same};
     use crate::Client;
     use crate::bot_api::test_api::{TestApi, ok};
     use crate::dispatcher::Entities;
@@ -464,9 +489,9 @@ mod tests {
         };
 
         let transport = client.0.bot_api.as_deref().unwrap();
-        assert!(polling::queue(transport, press(1, true)).await);
+        assert_eq!(polling::queue(transport, Polled::read(press(1, true))).await, Some(true));
         // A reply thread outside a forum's topics has an id too.
-        assert!(polling::queue(transport, press(2, false)).await);
+        assert_eq!(polling::queue(transport, Polled::read(press(2, false))).await, Some(true));
 
         client.0.running.store(true, Ordering::Release);
         let webhook = client.webhook("secret").unwrap();

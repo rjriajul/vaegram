@@ -11,11 +11,9 @@ mod members;
 mod settings;
 mod topics;
 
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::{Transport, updates_bytes};
-use crate::bot_api::client::invalid;
 use crate::bot_api::convert::{Peers, input_user_id};
 use crate::errors::{Error, Result};
 use crate::raw::base;
@@ -39,11 +37,6 @@ impl Transport {
 /// The user an input user names; `me` stands for `inputUserSelf`.
 fn user_of(user: &base::InputUser, me: i64) -> Result<i64> {
     input_user_id(user, me).ok_or(Error::InvalidArgument("the request names no user"))
-}
-
-/// A Bot API answer read as `T`.
-fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(invalid)
 }
 
 /// What TL answers a change with when the Bot API only says it was made: `Updates` that tell of nothing.

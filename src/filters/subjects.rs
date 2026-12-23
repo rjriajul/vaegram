@@ -207,5 +207,6 @@ subject!(ServiceNotification: ; |_s, me| Facts::query(0, 0, &[], PeerKinds::of(N
 
 subject!(DraftUpdated: HasChat; |s, me| chat_query(Some(&s.chat), me));
 
-// The typed event's own facts, so filters see it as its own `on_*` would.
-subject!(Update: ; |s, me| s.subject_facts(me));
+// The typed event's own facts, so filters see it as its own `on_*` would. An event without a chat or text shows chat 0
+// and an empty text, and counts as `incoming`, since only what this account sent is `outgoing`.
+subject!(Update: HasChat, HasText; |s, me| s.subject_facts(me));

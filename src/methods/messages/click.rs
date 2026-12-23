@@ -18,8 +18,8 @@ impl Message {
     ///
     /// Callback and game buttons ask the bot for an answer. URL, web view, copy, switch-inline and
     /// user-profile buttons return their payload without a request. A plain reply keyboard button sends its
-    /// label as a message. Awaiting fails with [`Error::InvalidArgument`] if the message has no such button
-    /// or the button can't be pressed from a client. Answer a button that asks for users or chats with
+    /// label as a message, in the same topic. Awaiting fails with [`Error::InvalidArgument`] if the message has
+    /// no such button or the button can't be pressed from a client. Answer a button that asks for users or chats with
     /// [`Client::send_bot_requested_peer`](crate::Client::send_bot_requested_peer).
     pub fn click<'a>(&'a self, button: impl Into<ButtonRef<'a>>) -> Click<'a> {
         Click { message: self, button: button.into(), password: None }
@@ -66,7 +66,7 @@ impl Click<'_> {
                 }
                 // The label is the bot's text, not markup of ours, so no parse mode may run over it.
                 let text = Text::new().plain(b.text.as_str());
-                return Ok(ClickResult::Sent(Box::new(client.send_message(message.chat.id, text).await?)));
+                return Ok(ClickResult::Sent(Box::new(message.answer(text).await?)));
             }
             _ => return Err(not_found),
         };
@@ -169,6 +169,20 @@ mod tests {
         let body = rx.try_recv().unwrap();
         assert_eq!(u32::from_le_bytes(body[..4].try_into().unwrap()), functions::messages::SendMessage::CONSTRUCTOR_ID);
         assert!(body.windows(3).any(|w| w == b"\x02No"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_button_in_a_forum_topic_answers_there() {
+        let (client, mut rx) = Client::recording_raw();
+        let keyboard = ReplyKeyboardMarkup::new([vec![KeyboardButton::new("Yes")]]);
+        let mut message = message(&client, keyboard.write().unwrap());
+        (message.message_thread_id, message.is_topic_message) = (Some(3), true);
+        let _ = message.click("Yes").await;
+        let clicked = rx.try_recv().unwrap();
+        let _ = client.send_message(BOT, "Yes").message_thread_id(3).await;
+        let expected = rx.try_recv().unwrap();
+        // Everything up to the random_id, which ends the request.
+        assert_eq!(clicked[..clicked.len() - 8], expected[..expected.len() - 8]);
     }
 
     #[tokio::test]

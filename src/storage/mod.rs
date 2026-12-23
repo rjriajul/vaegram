@@ -134,6 +134,25 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Removes what [`write_private`] left beside `path` when a crash cut it short: a copy of the login that nothing would
+/// ever read or delete. Only for a caller that keeps every other writer of `path` away.
+pub(crate) fn remove_unfinished(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    // Best effort: a directory that can't be listed keeps no session from opening.
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let found = entry.file_name();
+        let random = found
+            .as_encoded_bytes()
+            .strip_prefix(name.as_encoded_bytes())
+            .and_then(|rest| rest.strip_prefix(b"."))
+            .and_then(|rest| rest.strip_suffix(b".tmp"));
+        if random.is_some_and(|r| r.len() == 16 && r.iter().all(u8::is_ascii_hexdigit)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Creates `path` as a new file only the owner can read, replacing whatever regular file or symlink is there.
 ///
 /// The old entry is removed and the new file made with `create_new`, so it never reuses an inode someone else may

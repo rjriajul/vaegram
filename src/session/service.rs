@@ -1,4 +1,4 @@
-use super::{Runner, internals};
+use super::{Pending, Runner, internals};
 use crate::errors::Error;
 use crate::raw::{Deserializable, Serializable, base, types};
 
@@ -44,7 +44,11 @@ impl Runner {
         if let Ok(base::NewSession::NewSessionCreated(s)) = base::NewSession::from_bytes(body) {
             self.writer.arrived(s.first_msg_id);
             self.set_salt(s.server_salt);
-            let lost: Vec<i64> = self.pending.keys().copied().filter(|&id| id < s.first_msg_id).collect();
+            // `first_msg_id` may be a container's: what came in it is below it, and still arrived. Resent in the
+            // order first sent, as messages show in a chat in the order the server gets them.
+            let lost = |(&id, p): (&i64, &Pending)| (p.container < s.first_msg_id).then_some(id);
+            let mut lost: Vec<i64> = self.pending.iter().filter_map(lost).collect();
+            lost.sort_unstable();
             for id in lost {
                 self.resend(id);
             }

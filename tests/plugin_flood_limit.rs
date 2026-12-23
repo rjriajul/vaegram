@@ -198,6 +198,25 @@ async fn limits_of_two_kinds_hold_together() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_one_limit_drops_with_an_answer_does_not_fill_the_next() {
+    let (client, recorder) = Client::recording();
+    client.plugin(FloodLimit::per_user(1).on_limit("Slow down")).unwrap();
+    client.plugin(FloodLimit::per_chat(2)).unwrap();
+    let log = Log::default();
+    let pressed = log.clone();
+    client.on_callback_query(filters::all(), move |query| {
+        pressed.lock().unwrap().push(query.data.clone());
+        async { Ok(()) }
+    });
+    for (id, (user, data)) in (1..).zip([(1, "a"), (1, "b"), (1, "c"), (2, "d"), (1, "e"), (3, "f")]) {
+        recorder.feed(TestCallbackQuery::new(user, -7, 5, data).query_id(id)).await;
+    }
+    assert_eq!(take(&log), ["a", "d"]);
+    // The full chat limit doesn't keep the first limit from answering press 5.
+    assert_eq!(answers(&recorder), [(2, Some("Slow down".to_owned())), (3, None), (5, None), (6, None)]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn handlers_see_what_is_left_and_exempt_users_are_never_dropped() {
     let (client, recorder) = Client::recording();
     client.plugin(FloodLimit::per_user(2).per(WINDOW).exempt([9])).unwrap();
@@ -343,6 +362,46 @@ mod raw {
             recorder.feed(update(base::Update::UpdateNewChannelMessage(Box::new(new)))).await;
         }
         assert_eq!(take(&log), ["as channel", "admin 1", "admin 2", "linked post"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ephemeral_message_written_as_a_channel_counts_for_no_user() {
+        let (client, recorder) = Client::recording();
+        client.plugin(FloodLimit::per_user(1)).unwrap();
+        let log = Log::default();
+        let seen = log.clone();
+        client.on_ephemeral_message(filters::all(), move |msg| {
+            seen.lock().unwrap().push(msg.text.clone());
+            async { Ok(()) }
+        });
+        let (group, channel) = (get_channel_id(5), get_channel_id(3));
+        for (id, (from, text)) in (1..).zip([(channel, "c1"), (channel, "c2"), (1, "u1"), (1, "dropped")]) {
+            let message = base::EphemeralMessage::EphemeralMessage(Box::new(types::EphemeralMessage {
+                out: false,
+                welcome_template: false,
+                invert_media: false,
+                noforwards: false,
+                transcribed: false,
+                id,
+                from_id: get_peer(from),
+                peer_id: Some(get_peer(group)),
+                receiver_id: 1000,
+                top_msg_id: None,
+                date: 1,
+                message: text.to_owned(),
+                transcription_timestamps: None,
+                entities: None,
+                media: None,
+                reply_markup: None,
+                reply_to: None,
+                rich_message: None,
+                chat_instance: None,
+                anchor_msg_id: None,
+            }));
+            let new = types::UpdateNewEphemeralMessage { message };
+            recorder.feed(update(base::Update::UpdateNewEphemeralMessage(Box::new(new)))).await;
+        }
+        assert_eq!(take(&log), ["c1", "c2", "u1"]);
     }
 
     #[tokio::test(start_paused = true)]

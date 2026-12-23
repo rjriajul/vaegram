@@ -445,6 +445,40 @@ mod tests {
     }
 
     #[test]
+    fn hostile_markup_is_read_in_one_pass() {
+        // Read again from every `<` or `[`, or with every span checked against every other, each of these takes a
+        // time quadratic in its length.
+        let n = 100_000;
+        let cases = [
+            ("<a ".repeat(n), ParseMode::Html, 0),
+            ("<a:".repeat(n) + ">", ParseMode::Html, 0),
+            ("<a \"".repeat(n) + "'", ParseMode::Html, 0),
+            ("[a](<".repeat(n), ParseMode::Default, 0),
+            ("[a](u)**b** ".repeat(n), ParseMode::Markdown, 2 * n),
+            ("[a **b](u) c** ".repeat(n), ParseMode::Markdown, 3 * n),
+            ("> x **a\nb**\n".repeat(n), ParseMode::Markdown, 3 * n),
+        ];
+        for (source, mode, spans) in cases {
+            let start = std::time::Instant::now();
+            let text = parse(&source, mode);
+            assert_eq!(text.spans.len(), spans, "{:?}", &source[..20]);
+            assert!(start.elapsed().as_secs() < 10, "{:?} took {:?}", &source[..20], start.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_tag_left_open_hides_no_later_one() {
+        // The first `<` reads its quote to the end of the text; the second starts outside that quote.
+        assert_eq!(html("<a \"<b>x</b>"), ("<a \"x".into(), vec!["bold 4 1".into()]));
+        assert_eq!(html("<a \" <a ' <b>x</b>"), ("<a \" <a ' x".into(), vec!["bold 10 1".into()]));
+        // A link's text is read on its own, so a `>` after it ends no tag in it, and one in it ends none before it.
+        assert_eq!(
+            mixed("[<a ](u) <b>x</b> [<i>y</i>](v)"),
+            ("<a  x y".into(), vec!["url:u 0 3".into(), "bold 4 1".into(), "italic 6 1".into(), "url:v 6 1".into()])
+        );
+    }
+
+    #[test]
     fn tags_past_the_cap_leave_the_outer_ones_alone() {
         // The inner <i> is the 65th open tag: its </i> must not end the outer one.
         let html = format!("<i>{}<i>x</i>y</i>", "<b>".repeat(63));

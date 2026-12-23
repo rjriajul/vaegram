@@ -7,6 +7,15 @@
 //!
 //! A plugin runs with everything the bot can do: it reads its messages and sends as it. Add only plugins you trust.
 //!
+//! A busy bot gets many updates that no handler wants, and vaegram drops those before it parses them. Three hooks see
+//! updates, and they cost differently:
+//!
+//! - [`Setup::gate`] looks at an update before it is parsed and lets it on or keeps it. The cheapest one: use it for
+//!   limits, blocks and counters.
+//! - [`Setup::around_handlers`] runs only for updates a handler takes. Use it to provide values or watch results.
+//! - [`Setup::outer_middleware`] runs for every update of the kinds the bot handles, so each one is parsed and gets a
+//!   task, wanted or not. Use it when neither of the others can do the job.
+//!
 //! Beta: the whole module may change in any release. Available with the `plugins` feature.
 //!
 //! ```no_run
@@ -63,8 +72,8 @@ use crate::enums::ClientEvent;
 use crate::errors::{Error, Result};
 use crate::filters::Filter;
 use crate::handlers::{
-    Callback, Data, HandlerError, Mw, Next, RawCallback, Registered, Router, UpdateContext, UpdateKind, callback,
-    middleware,
+    Callback, Data, GateFn, HandlerError, Make, Mw, Next, RawCallback, Registered, Router, UpdateContext, UpdateKind,
+    callback, middleware,
 };
 use crate::methods::SendOptions;
 use crate::session::{ErrorWatcher, Watcher};
@@ -87,6 +96,7 @@ pub use self::pager::{Page, PageRequest, Pager, PagerHandle, SendPage};
 pub use self::scheduler::{JobError, JobId, Jobs, Scheduler};
 pub use self::sessions::{Session, Sessions};
 pub use self::suggest_command::SuggestCommand;
+pub use crate::handlers::{Gate, Glance};
 
 /// The group of the first plugin's routers; each plugin after it gets the next one, all before the groups bots use.
 const FIRST_GROUP: i32 = -1_000_000;
@@ -132,7 +142,9 @@ struct Included {
 pub struct Setup {
     client: Client,
     routers: Vec<Included>,
+    gates: Vec<(Option<UpdateKind>, GateFn)>,
     middleware: Vec<(Option<UpdateKind>, Mw)>,
+    wraps: Vec<Mw>,
     data: Data,
     hooks: Vec<(UpdateKind, Callback<Client>)>,
     unhandled: Vec<(Filter<Update>, Callback<Update>)>,
@@ -154,7 +166,9 @@ impl Setup {
         Setup {
             client,
             routers: Vec::new(),
+            gates: Vec::new(),
             middleware: Vec::new(),
+            wraps: Vec::new(),
             data: Data::default(),
             hooks: Vec::new(),
             unhandled: Vec::new(),
@@ -179,6 +193,73 @@ impl Setup {
         self.routers.push(Included { router, group: None, stop: false });
         // Just pushed, so there is a last one.
         IncludedRouter(self.routers.last_mut().unwrap_or_else(|| unreachable!("a router was just pushed")))
+    }
+
+    /// Asks `f` about every update of the kinds the client has a handler for, also one no handler's filter matches.
+    /// [`Gate::pass`] lets it on, [`Gate::keep`] ends it there, [`Gate::answer`] ends it there with an answer, and
+    /// [`Gate::check`] runs a middleware for it alone.
+    ///
+    /// The dispatcher asks it itself, in the order updates arrive, before it parses the update or starts a task, and
+    /// before every middleware. So `f` must return at once and never block; a slow one holds up the whole bot. The
+    /// first plugin installed is asked first, and after one keeps an update the others aren't asked. A panic in it
+    /// keeps the update and goes to [`on_event`](Self::on_event).
+    ///
+    /// As with a middleware, `on_raw_update` handlers always run, and what `ask`, `listen` or a conversation took
+    /// doesn't come here.
+    ///
+    /// ```no_run
+    /// use std::collections::HashSet;
+    ///
+    /// use vaegram::plugins::{Gate, Glance, Plugin, Setup};
+    /// use vaegram::prelude::*;
+    ///
+    /// struct Blocked(HashSet<i64>);
+    ///
+    /// impl Plugin for Blocked {
+    ///     fn name(&self) -> &str {
+    ///         "blocked"
+    ///     }
+    ///
+    ///     fn install(self, setup: &mut Setup) -> Result<()> {
+    ///         setup.gate(move |update: &mut Glance<'_>| match update.user_id() {
+    ///             Some(user) if self.0.contains(&user) => Gate::keep(),
+    ///             _ => Gate::pass(),
+    ///         });
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn gate(&mut self, f: impl Fn(&mut Glance<'_>) -> Gate + Send + Sync + 'static) -> &mut Self {
+        self.gates.push((None, Arc::new(f)));
+        self
+    }
+
+    /// [`gate`](Self::gate) for one kind of update, which it is asked about even when the client has no handler for
+    /// that kind. Raw and unhandled updates and the lifecycle hooks pass no gate: with one of those kinds, installing
+    /// the plugin fails with `Error::InvalidArgument`.
+    pub fn gate_for(
+        &mut self,
+        kind: UpdateKind,
+        f: impl Fn(&mut Glance<'_>) -> Gate + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.gates.push((Some(kind), Arc::new(f)));
+        self
+    }
+
+    /// Adds a middleware that runs only when a handler takes the update, plugins' handlers included. It goes around
+    /// all of that update's handlers at once, inside every [`outer_middleware`](Self::outer_middleware), and works as
+    /// one otherwise: run [`Next`] to go on, or return without it to keep the update from them.
+    ///
+    /// An update no handler wants costs nothing here. A router with a middleware of its own, or with a filter that
+    /// only the parsed update can answer, decides late: for an update that reaches one, this runs before it is known
+    /// whether a handler in there takes it.
+    pub fn around_handlers<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(UpdateContext, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.wraps.push(middleware(f));
+        self
     }
 
     /// Adds a middleware around all of the client's handlers, plugins' included, for every kind of update the client
@@ -218,6 +299,18 @@ impl Setup {
     /// [`Dep<V>`](crate::handlers::Dep), as [`Client::provide`] does.
     pub fn provide<V: Send + Sync + 'static>(&mut self, value: V) -> &mut Self {
         self.data.insert(value);
+        self
+    }
+
+    /// Provides a value that `f` makes from the update each time a handler takes it as a
+    /// [`Dep<V>`](crate::handlers::Dep), and never otherwise. A value of that type provided as it is wins. In a
+    /// middleware, [`data`](UpdateContext::data) doesn't have it: take it there with
+    /// [`from_context`](crate::handlers::FromContext::from_context).
+    pub fn provide_with<V: Send + Sync + 'static>(
+        &mut self,
+        f: impl Fn(&UpdateContext) -> V + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.data.insert(Make::<V>(Box::new(f)));
         self
     }
 
@@ -350,8 +443,9 @@ impl Setup {
         use UpdateKind::{Connect, Disconnect, Raw, Start, Stop, Unhandled};
         let passes_none =
             |kind: &Option<UpdateKind>| matches!(kind, Some(Raw | Unhandled | Start | Stop | Connect | Disconnect));
-        if self.middleware.iter().any(|(kind, _)| passes_none(kind)) {
-            return Err(Error::InvalidArgument("updates of this kind pass no middleware"));
+        let mut kinds = self.middleware.iter().map(|(kind, _)| kind).chain(self.gates.iter().map(|(kind, _)| kind));
+        if kinds.any(passes_none) {
+            return Err(Error::InvalidArgument("updates of this kind pass no gate and no middleware"));
         }
         let handlers = &self.client.0.handlers;
         // Held to the end, so two plugins of one name can't both pass the check.
@@ -364,8 +458,14 @@ impl Setup {
                 table.mount(id, router.0);
                 table.configure_registered(Registered::Router(id), Some(group.unwrap_or(own_group)), stop);
             }
+            for (kind, gate) in &self.gates {
+                table.surround(*kind, |around| around.gates.push((kind.is_some(), gate.clone())));
+            }
             for (kind, mw) in &self.middleware {
-                table.wrap(*kind, mw);
+                table.surround(*kind, |around| around.outer.push((kind.is_some(), mw.clone())));
+            }
+            for mw in &self.wraps {
+                table.surround(None, |around| around.wraps.push(mw.clone()));
             }
             table.layer.data.extend(&self.data);
             for (filter, f) in self.unhandled {

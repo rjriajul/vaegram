@@ -26,7 +26,11 @@
 //! - Only private chats are checked until [`groups`](ForceJoin::groups) turns groups on. Then every message the bot
 //!   gets there from someone who hasn't joined is held, so keep the bot's privacy mode on. A button on an inline
 //!   message doesn't say where it is, so it is checked only with groups on.
-//! - Install it after moderation plugins: theirs then see a message before this one holds it.
+//! - A held update reaches no other plugin's middleware or handlers, whatever the order of the plugins. One that has to
+//!   see it, such as a moderation plugin, looks at it in a [gate](Setup::gate) and is installed before this one.
+//! - Install it before [`FloodLimit`](super::FloodLimit), so what it holds doesn't use up the limit. The first update
+//!   of someone unknown still counts there, as does any that comes before the check has its answer or once that is
+//!   forgotten.
 //! - A held inline query gets no results, only a button that opens the bot's chat.
 //! - Members are remembered ([`remember`](ForceJoin::remember)), so leaving a chat takes that long to be noticed.
 //!   Someone found missing stays held for 5 seconds without another check; "I joined" checks at once. A check is
@@ -46,7 +50,7 @@ use crate::enums::ChatType;
 use crate::errors::{Error, Result};
 use crate::filters;
 use crate::handlers::{Next, Router, UpdateContext, UpdateKind};
-use crate::plugins::{Plugin, Setup};
+use crate::plugins::{Gate, Glance, Plugin, Setup};
 use crate::types::{
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery, InlineQueryResult,
     InlineQueryResultsButton, PeerRef,
@@ -237,22 +241,22 @@ impl Plugin for ForceJoin {
         if !alerts.iter().all(|text| (1..=MAX_ALERT).contains(&text.chars().count())) {
             return Err(Error::InvalidArgument("give each of ForceJoin's alerts 1 to 200 characters"));
         }
-        let gate = Arc::new(Gate { settings: self, memory: Mutex::default() });
+        let door = Arc::new(Door { settings: self, memory: Mutex::default() });
         let kinds =
             [UpdateKind::Message, UpdateKind::EditedMessage, UpdateKind::CallbackQuery, UpdateKind::InlineQuery];
         for kind in kinds {
-            let gate = gate.clone();
-            setup.outer_middleware_for(kind, move |ctx: UpdateContext, next: Next| gate.clone().guard(ctx, next));
+            let door = door.clone();
+            setup.gate_for(kind, move |update: &mut Glance<'_>| door.gate(update));
         }
         let mut router = Router::new();
-        router.on_callback_query(filters::data(CHECK), move |press| gate.clone().joined(press));
+        router.on_callback_query(filters::data(CHECK), move |press| door.clone().joined(press));
         setup.include_router(router).stop();
         Ok(())
     }
 }
 
 /// The installed plugin: its settings and what it remembers.
-struct Gate {
+struct Door {
     settings: ForceJoin,
     memory: Mutex<Memory>,
 }
@@ -278,14 +282,72 @@ fn put<K: Eq + Hash, V>(map: &mut HashMap<K, V>, key: K, value: V) {
     map.insert(key, value);
 }
 
-impl Gate {
-    /// The middleware: hands the update on when its user may use the bot, and asks them to join when not.
-    async fn guard(self: Arc<Self>, ctx: UpdateContext, next: Next) -> Result<()> {
-        let Some(user) = self.checked_user(&ctx) else { return next.run(ctx).await };
-        if self.remembers(user) {
+impl Memory {
+    fn remembers(&self, user: i64, remember: Duration) -> bool {
+        self.members.get(&user).is_some_and(|at| at.elapsed() < remember)
+    }
+
+    /// The chats `user` was found missing from a moment ago.
+    fn still_absent(&self, user: i64) -> Option<&[usize]> {
+        self.absent.get(&user).filter(|(at, _)| at.elapsed() < ABSENT_FOR).map(|(_, missing)| missing.as_slice())
+    }
+
+    /// Whether `user` was asked to join in `chat_id` a moment ago.
+    fn just_told(&self, chat_id: i64, user: i64) -> bool {
+        self.told.get(&(chat_id, user)).is_some_and(|at| at.elapsed() < PROMPT_EVERY)
+    }
+}
+
+impl Door {
+    /// What is known already is decided here, so the gates after this one, such as a flood limit's, never count what
+    /// it holds. The rest gets to [`guard`](Self::guard).
+    fn gate(self: &Arc<Self>, update: &Glance<'_>) -> Gate {
+        if update.callback_data() == CHECK.as_bytes() {
+            // Forgotten as the press arrives: what the user sends right after it waits for a new answer.
+            if let Some(user) = update.user_id() {
+                self.memory().absent.remove(&user);
+            }
+            return Gate::pass();
+        }
+        let Some(user) = self.checked_user(update) else { return Gate::pass() };
+        let missing = {
+            let memory = self.memory();
+            if memory.remembers(user, self.settings.remember) {
+                return Gate::pass();
+            }
+            let missing = memory.still_absent(user);
+            // Nothing is left to say to this message.
+            if missing.is_some()
+                && matches!(update.kind(), UpdateKind::Message | UpdateKind::EditedMessage)
+                && update.chat_id().is_some_and(|chat_id| memory.just_told(chat_id, user))
+            {
+                return Gate::keep();
+            }
+            missing.map(<[usize]>::to_vec)
+        };
+        let door = self.clone();
+        match missing {
+            Some(missing) => Gate::answer(move |ctx: UpdateContext| door.clone().refuse(user, ctx, missing.clone())),
+            None => Gate::check(move |ctx: UpdateContext, next: Next| door.clone().guard(user, ctx, next)),
+        }
+    }
+
+    /// Asks `user`, known to be missing from these chats, to join.
+    async fn refuse(self: Arc<Self>, user: i64, ctx: UpdateContext, missing: Vec<usize>) -> Result<()> {
+        let held = self.hold(&ctx, user, &missing).await;
+        self.report(held.err())
+    }
+
+    /// Hands the update on when `user` may use the bot, and asks them to join when not.
+    async fn guard(self: Arc<Self>, user: i64, ctx: UpdateContext, next: Next) -> Result<()> {
+        // Only the parsed update tells this. A bot can't join.
+        let from_bot = ctx.message().and_then(|m| m.from_user.as_ref()).is_some_and(|sender| sender.is_bot);
+        // Asked again: an update before this one may have found the user joined meanwhile.
+        if from_bot || self.memory().remembers(user, self.settings.remember) {
             return next.run(ctx).await;
         }
-        let (missing, problem) = match self.still_absent(user) {
+        let known = self.memory().still_absent(user).map(<[usize]>::to_vec);
+        let (missing, problem) = match known {
             Some(missing) => (missing, None),
             None => {
                 let (missing, problem) = self.missing(ctx.client(), user).await;
@@ -307,39 +369,27 @@ impl Gate {
     }
 
     /// The user to check before the update goes on; `None` when it goes on unchecked.
-    fn checked_user(&self, ctx: &UpdateContext) -> Option<i64> {
+    fn checked_user(&self, update: &Glance<'_>) -> Option<i64> {
         let groups = self.settings.groups;
         let covers = |kind: ChatType| match kind {
             ChatType::Private | ChatType::Bot => true,
             ChatType::Channel => false,
             _ => groups,
         };
-        let user = if let Some(message) = ctx.message() {
-            let sender = message.from_user.as_ref()?;
-            // A service message can be a payment, which must reach the bot.
-            if message.outgoing || message.service.is_some() || sender.is_bot || !covers(message.chat.kind) {
-                return None;
-            }
-            sender.id
-        } else if let Some(press) = ctx.callback_query() {
-            // The plugin's own button checks for itself, a member proves to be human before joining anything, and a
-            // business account's chats aren't the bot's.
-            if press.data == CHECK
-                || press.client().is_captcha_press(&press.data)
-                || press.business_connection_id().is_some()
-                || !press.chat().map_or(groups, |chat| covers(chat.kind))
-            {
-                return None;
-            }
-            press.from_user.id
-        } else {
-            let query = ctx.event::<InlineQuery>()?;
-            if !query.chat_type.is_none_or(covers) {
-                return None;
-            }
-            query.from_user.id
+        let covered = match update.event::<InlineQuery>() {
+            Some(query) => query.chat_type.is_none_or(covers),
+            // A press on an inline message doesn't say where it is.
+            None => update.chat_type().map_or(groups, covers),
         };
-        (!self.settings.exempt.contains(&user)).then_some(user)
+        // A service message can be a payment, which must reach the bot. A business account's chats aren't the bot's.
+        if !covered || update.is_outgoing() || update.is_service() || update.is_business() {
+            return None;
+        }
+        // A member proves to be human before joining anything.
+        if update.client().is_captcha_press(&String::from_utf8_lossy(update.callback_data())) {
+            return None;
+        }
+        update.user_id().filter(|user| !self.settings.exempt.contains(user))
     }
 
     /// The places in the settings of the chats `user` isn't in, and the first check that failed; a failed one counts
@@ -442,25 +492,14 @@ impl Gate {
         self.memory.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn remembers(&self, user: i64) -> bool {
-        self.memory().members.get(&user).is_some_and(|at| at.elapsed() < self.settings.remember)
-    }
-
     fn remember(&self, user: i64) {
         put(&mut self.memory().members, user, Instant::now());
-    }
-
-    /// The chats `user` was found missing from a moment ago.
-    fn still_absent(&self, user: i64) -> Option<Vec<usize>> {
-        let memory = self.memory();
-        let (at, missing) = memory.absent.get(&user)?;
-        (at.elapsed() < ABSENT_FOR).then(|| missing.clone())
     }
 
     /// Whether `user` is due the message that asks them to join in `chat_id`, counting this one.
     fn tell(&self, chat_id: i64, user: i64) -> bool {
         let mut memory = self.memory();
-        if memory.told.get(&(chat_id, user)).is_some_and(|at| at.elapsed() < PROMPT_EVERY) {
+        if memory.just_told(chat_id, user) {
             return false;
         }
         put(&mut memory.told, (chat_id, user), Instant::now());

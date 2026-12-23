@@ -57,6 +57,7 @@ fn count_pizzas(client: &Client) {
 #[derive(Default)]
 struct Spy {
     inner: DialogueMemoryStorage<Prefs>,
+    gets: AtomicUsize,
     sets: AtomicUsize,
     broken_get: AtomicBool,
     broken_set: AtomicBool,
@@ -64,6 +65,7 @@ struct Spy {
 
 impl DialogueStorage<Prefs> for Spy {
     fn get<'a>(&'a self, key: &'a DialogueKey) -> StorageFuture<'a, Option<DialogueRecord<Prefs>>> {
+        self.gets.fetch_add(1, Ordering::Relaxed);
         if self.broken_get.load(Ordering::Relaxed) {
             return Box::pin(std::future::ready(Err(io::Error::other("the disk is gone"))));
         }
@@ -160,6 +162,26 @@ async fn only_a_change_is_written_and_once_an_update() {
     say(&recorder, &chat, 42, "read").await;
     assert_eq!(storage.sets.load(Ordering::Relaxed), 1);
     assert_eq!(recorder.sent_texts(42), ["0", "5", "5"]);
+}
+
+#[tokio::test]
+async fn a_message_no_handler_wants_reads_no_session() {
+    let (client, recorder) = Client::recording();
+    let storage = Arc::new(Spy::default());
+    client.plugin(Sessions::<Prefs>::per_user(Arc::clone(&storage))).unwrap();
+    client.on_message(filters::command("start"), |msg| async move { msg.reply("hi").await });
+    let mut router = Router::new();
+    router.message().handle(filters::command("eat"), |msg: Message, Dep(prefs): Dep<Session<Prefs>>| async move {
+        msg.reply(prefs.get().pizzas.to_string()).await
+    });
+    client.include_router(router);
+
+    let chat = TestChat::private(42);
+    say(&recorder, &chat, 42, "just talk").await;
+    assert_eq!(storage.gets.load(Ordering::Relaxed), 0);
+    say(&recorder, &chat, 42, "/eat").await;
+    assert_eq!(storage.gets.load(Ordering::Relaxed), 1);
+    assert_eq!(recorder.sent_texts(42), ["0"]);
 }
 
 #[tokio::test]

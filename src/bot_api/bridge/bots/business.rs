@@ -4,7 +4,6 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::parse;
 use super::settings::no_photo;
 use crate::bot_api::bridge::{Transport, unsupported, updates_bytes};
 use crate::bot_api::convert::{Peers, int};
@@ -83,7 +82,7 @@ impl Transport {
         }
         let r = f::account::GetBotBusinessConnection::from_bytes(body)?;
         let body = json!({ "business_connection_id": r.connection_id });
-        let c: Connection = parse(self.call("getBusinessConnection", body).await?)?;
+        let c: Connection = self.ask("getBusinessConnection", body).await?;
         let mut connection = types::BotBusinessConnection::new(c.id, c.user.id, 0, int(c.date));
         connection.disabled = !c.is_enabled;
         connection.rights = c.rights.map(|r| {

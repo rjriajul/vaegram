@@ -73,6 +73,11 @@ pub fn get_peer(chat_id: i64) -> base::Peer {
     }
 }
 
+/// The length of `s` in UTF-16 units, as Telegram counts offsets: one for each char, two for one of four bytes.
+pub(crate) fn utf16_len(s: &str) -> usize {
+    s.bytes().map(|b| usize::from(b & 0xc0 != 0x80) + usize::from(b >= 0xf0)).sum()
+}
+
 pub(crate) fn chats_of(chats: base::messages::Chats) -> Vec<base::Chat> {
     match chats {
         base::messages::Chats::Chats(c) => c.chats,

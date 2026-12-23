@@ -64,9 +64,6 @@ impl SuggestCommand {
 
     /// The answer to `message`, when it is a mistyped command this bot should speak up about.
     fn answer(&self, message: &Message, me: Option<&str>) -> Option<String> {
-        if message.outgoing {
-            return None;
-        }
         // Refuses a command meant for another bot.
         let command = parse_header(message.content(), &["/"], me).ok()?;
         let private = matches!(message.chat.kind, ChatType::Private | ChatType::Bot);
@@ -98,11 +95,13 @@ impl Plugin for SuggestCommand {
             ));
         }
         let plugin = Arc::new(self);
-        setup.on_unhandled(filters::all(), move |update: Update| {
+        // Decided on what Telegram sent, so a message that is no command isn't kept for this.
+        let command = filters::text_starts_with("/") & filters::incoming();
+        setup.on_unhandled(command, move |update: Update| {
             let plugin = plugin.clone();
             async move {
-                let me = update.client().0.me.lock().unwrap_or_else(PoisonError::into_inner).username.clone();
                 let Update::Message(message) = update else { return Ok(()) };
+                let me = message.client().0.me.lock().unwrap_or_else(PoisonError::into_inner).username.clone();
                 if let Some(text) = plugin.answer(&message, me.as_deref()) {
                     message.reply(text).parse_mode(ParseMode::Disabled).await?;
                 }

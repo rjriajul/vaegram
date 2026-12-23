@@ -1,5 +1,8 @@
 mod builtins;
 mod di;
+// The dispatcher asks gates either way, but only plugins add any.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+mod gate;
 mod middleware;
 mod router;
 
@@ -22,7 +25,13 @@ use crate::types::{
 };
 
 pub use self::builtins::{CallbackAnswer, answer_callback_queries, chat_action};
+#[cfg(feature = "plugins")]
+pub(crate) use self::di::Make;
 pub use self::di::{Data, Dep, FromContext, Handler, MissingDependency};
+#[cfg(feature = "plugins")]
+pub use self::gate::Gate;
+pub use self::gate::Glance;
+pub(crate) use self::gate::{GateFn, Verdict};
 #[cfg(feature = "plugins")]
 pub(crate) use self::middleware::middleware;
 pub(crate) use self::middleware::{Mw, Terminal, chain};

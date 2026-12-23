@@ -16,12 +16,14 @@ const FLUSH_AT: usize = 512;
 const DROP_WAIT: Duration = Duration::from_secs(10);
 /// The newest peers loaded into memory at startup; older ones come from the engine when asked for.
 pub(crate) const WARM_PEERS: usize = 4096;
+/// The most peers that wait while the engine fails: when one more joins, the eighth changed longest ago goes.
+const MAX_QUEUED: usize = 100_000;
 
 type Job = Box<dyn FnOnce(Arc<dyn Storage>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 enum Message {
     Run(Job),
-    Flush(oneshot::Sender<()>),
+    Flush(std_mpsc::Sender<()>),
     Finish(std_mpsc::Sender<()>),
 }
 
@@ -34,6 +36,35 @@ struct Queued {
     salt: Option<(i64, Salt)>,
     // Set by log_out: nothing queued or still to come may write the old account back.
     dead: bool,
+    // The engine refused the last batch of peers: a full queue waits for the timer instead of asking for a flush with
+    // every peer that joins it.
+    failing: bool,
+    // Peers dropped past `MAX_QUEUED` since the last report. The next flush reports them: whoever queues peers may hold
+    // the peer cache's lock, and the listener may want it.
+    dropped: usize,
+}
+
+impl Queued {
+    /// The newest queued peer `found` picks, as the engine would pick among its own.
+    fn newest(&self, found: impl Fn(&PeerRecord) -> bool) -> Option<PeerRecord> {
+        self.peers.values().filter(|p| found(p)).max_by_key(|p| (p.updated, p.id)).cloned()
+    }
+
+    /// Past `limit`, drops the peers changed longest ago down to seven eighths of it, and returns their ids.
+    fn trim(&mut self, limit: usize) -> Vec<i64> {
+        if self.peers.len() <= limit {
+            return Vec::new();
+        }
+        let excess = self.peers.len() - (limit - limit / 8);
+        let mut ages: Vec<(i64, i64)> = self.peers.values().map(|p| (p.updated, p.id)).collect();
+        ages.select_nth_unstable(excess - 1);
+        ages.truncate(excess);
+        for (_, id) in &ages {
+            self.peers.remove(id);
+        }
+        self.dropped += excess;
+        ages.into_iter().map(|(_, id)| id).collect()
+    }
 }
 
 #[derive(Default)]
@@ -146,31 +177,59 @@ impl Store {
     }
 
     // Each lookup checks the peers queued for the next flush first: the peer cache can let go of one the engine
-    // doesn't have yet. A flush runs on the store thread like the lookup, so a peer is always in one or the other.
+    // doesn't have yet. It checks them again on the store thread once the engine has answered, since a flush that was
+    // under way may have failed and put its peers back.
     pub(crate) async fn get_peer(&self, id: i64) -> io::Result<Option<PeerRecord>> {
         if let Some(queued) = self.pending.lock().peers.get(&id) {
             return Ok(Some(queued.clone()));
         }
-        self.call(move |e| async move { e.get_peer_by_id(id).await }).await
+        let pending = self.pending.clone();
+        self.call(move |e| async move {
+            let stored = e.get_peer_by_id(id).await?;
+            Ok(pending.lock().peers.get(&id).cloned().or(stored))
+        })
+        .await
     }
 
     pub(crate) async fn get_peer_by_username(&self, username: String) -> io::Result<Option<PeerRecord>> {
-        if let Some(queued) = self.queued(|p| p.usernames.iter().any(|u| u.eq_ignore_ascii_case(&username))) {
-            return Ok(Some(queued));
-        }
-        self.call(move |e| async move { e.get_peer_by_username(&username).await }).await
+        let name = username.clone();
+        self.find(
+            move |p| p.usernames.iter().any(|u| u.eq_ignore_ascii_case(&name)),
+            move |e| async move { e.get_peer_by_username(&username).await },
+        )
+        .await
     }
 
     pub(crate) async fn get_peer_by_phone_number(&self, phone_number: String) -> io::Result<Option<PeerRecord>> {
-        if let Some(queued) = self.queued(|p| p.phone_number.as_ref() == Some(&phone_number)) {
-            return Ok(Some(queued));
-        }
-        self.call(move |e| async move { e.get_peer_by_phone_number(&phone_number).await }).await
+        let number = phone_number.clone();
+        self.find(
+            move |p| p.phone_number.as_ref() == Some(&number),
+            move |e| async move { e.get_peer_by_phone_number(&phone_number).await },
+        )
+        .await
     }
 
-    /// The newest queued peer `found` picks, as the engine would pick among its own.
-    fn queued(&self, found: impl Fn(&PeerRecord) -> bool) -> Option<PeerRecord> {
-        self.pending.lock().peers.values().filter(|p| found(p)).max_by_key(|p| (p.updated, p.id)).cloned()
+    /// The peer that `holds` a name or number, from the queue or else from what `ask` gets from the engine. A peer
+    /// the engine still finds by a name it has since let go of isn't given: messages for the name's new owner would
+    /// go to it.
+    async fn find<F>(
+        &self,
+        holds: impl Fn(&PeerRecord) -> bool + Send + 'static,
+        ask: impl FnOnce(Arc<dyn Storage>) -> F + Send + 'static,
+    ) -> io::Result<Option<PeerRecord>>
+    where
+        F: Future<Output = io::Result<Option<PeerRecord>>> + Send + 'static,
+    {
+        if let Some(queued) = self.pending.lock().newest(&holds) {
+            return Ok(Some(queued));
+        }
+        let pending = self.pending.clone();
+        self.call(move |e| async move {
+            let stored = ask(e).await?;
+            let queued = pending.lock();
+            Ok(queued.newest(holds).or(stored.filter(|p| !queued.peers.contains_key(&p.id))))
+        })
+        .await
     }
 
     pub(crate) async fn save_session(&self, session: SessionData) -> io::Result<()> {
@@ -185,20 +244,23 @@ impl Store {
         .await
     }
 
-    /// Queues peers for the next flush; a peer queued twice is written once, as last queued.
-    pub(crate) fn queue_peers(&self, peers: impl IntoIterator<Item = PeerRecord>) {
-        let full = {
+    /// Queues peers for the next flush; a peer queued twice is written once, as last queued. Returns the ids of the
+    /// peers dropped to make room, which nothing will write unless they are queued again.
+    pub(crate) fn queue_peers(&self, peers: impl IntoIterator<Item = PeerRecord>) -> Vec<i64> {
+        let (full, dropped) = {
             let mut queued = self.pending.lock();
             if queued.dead {
-                return;
+                return Vec::new();
             }
             queued.peers.extend(peers.into_iter().map(|p| (p.id, p)));
-            queued.peers.len() >= FLUSH_AT
+            let dropped = queued.trim(MAX_QUEUED);
+            (queued.peers.len() >= FLUSH_AT && !queued.failing, dropped)
         };
         self.start_flushing();
         if full {
             self.pending.full.notify_one();
         }
+        dropped
     }
 
     pub(crate) fn queue_state(&self, state: StoredState) {
@@ -238,14 +300,23 @@ impl Store {
         }
     }
 
-    /// Returns once everything queued so far is written, or has failed and been queued again.
+    /// Returns once everything queued so far is written, or has failed and been queued again. An engine that takes
+    /// longer than `DROP_WAIT` is reported and left to it, so one that never answers can't keep `run` from returning.
     pub(crate) async fn flush(&self) {
         if !self.started() {
             return;
         }
-        let (tx, rx) = oneshot::channel();
-        if self.worker().and_then(|w| w.send(Message::Flush(tx)).map_err(|_| stopped())).is_ok() {
-            let _ = rx.await;
+        let (tx, rx) = std_mpsc::channel();
+        if self.worker().and_then(|w| w.send(Message::Flush(tx)).map_err(|_| stopped())).is_err() {
+            return;
+        }
+        // On the blocking pool, as in `close`: the engine takes real time, also where a test paused tokio's clock.
+        let waited = tokio::task::spawn_blocking(move || rx.recv_timeout(DROP_WAIT)).await;
+        if matches!(waited, Ok(Err(std_mpsc::RecvTimeoutError::Timeout))) {
+            self.events.storage_failed(
+                io::ErrorKind::TimedOut,
+                format_args!("the storage engine is still saving after {DROP_WAIT:?}; not waiting for it"),
+            );
         }
     }
 
@@ -386,18 +457,9 @@ async fn close(engine: Arc<dyn Storage>, events: Arc<Events>) {
     }
 }
 
+/// The state goes first: it is one small write, and a slow engine may not get through the peers before the process
+/// ends.
 async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Events>) {
-    let peers: Vec<PeerRecord> = std::mem::take(&mut pending.lock().peers).into_values().collect();
-    if !peers.is_empty() && !pending.lock().dead {
-        if let Err(e) = engine.update_peers(&peers).await {
-            events.storage_failed(e.kind(), format_args!("failed to save {} known chats: {e}", peers.len()));
-            // Back in the queue, unless a newer record of the same peer arrived meanwhile.
-            let mut queued = pending.lock();
-            for p in peers {
-                queued.peers.entry(p.id).or_insert(p);
-            }
-        }
-    }
     let state = pending.lock().state.take();
     if let Some(state) = state.filter(|_| !pending.lock().dead) {
         if let Err(e) = engine.save_state(&state).await {
@@ -413,6 +475,31 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
             if queued.state.is_none() {
                 queued.salt.get_or_insert((owner, salt));
             }
+        }
+    }
+    let peers: Vec<PeerRecord> = std::mem::take(&mut pending.lock().peers).into_values().collect();
+    if !peers.is_empty() && !pending.lock().dead {
+        let written = engine.update_peers(&peers).await;
+        if let Err(e) = &written {
+            events.storage_failed(e.kind(), format_args!("failed to save {} known chats: {e}", peers.len()));
+        }
+        let dropped = {
+            let mut queued = pending.lock();
+            queued.failing = written.is_err();
+            if queued.failing {
+                // Back in the queue, unless a newer record of the same peer arrived meanwhile. The next peer queued
+                // trims it, so that whoever queues hears which ones went.
+                for p in peers {
+                    queued.peers.entry(p.id).or_insert(p);
+                }
+            }
+            std::mem::take(&mut queued.dropped)
+        };
+        if dropped > 0 {
+            events.storage_failed(
+                io::ErrorKind::Other,
+                format_args!("the storage engine can't keep up; {dropped} known chats were dropped unsaved"),
+            );
         }
     }
 }
@@ -647,6 +734,18 @@ mod tests {
         assert_eq!(saved, [newer, PeerRecord::new(2, 1)]);
     }
 
+    // Hundreds of peers can take a remote engine longer than the process has left as it stops.
+    #[tokio::test]
+    async fn the_state_is_written_before_the_peers() {
+        let engine = Arc::new(Recording::default());
+        let store = Store::new(engine.clone(), Arc::default());
+        // Both queued before the store thread starts, so one flush writes them.
+        store.pending.lock().peers.insert(1, PeerRecord::new(1, 1));
+        store.queue_state(state(3));
+        store.flush().await;
+        assert_eq!(engine.calls(), ["save_state", "update_peers"]);
+    }
+
     #[tokio::test]
     async fn a_failed_flush_keeps_the_writes_queued() {
         let store = Store::new(Arc::new(Recording::failing()), Arc::default());
@@ -658,6 +757,76 @@ mod tests {
             (queued.peers.len(), queued.state.as_ref().and_then(|s| s.update.as_ref()).map(|u| u.pts)),
             (1, Some(3))
         );
+    }
+
+    // A full disk on a busy bot: every new peer used to start another write of the whole queue and report it.
+    #[tokio::test]
+    async fn a_full_queue_waits_for_the_timer_while_the_engine_fails() {
+        let engine = Arc::new(Recording::failing());
+        let events = Arc::new(Events::default());
+        let _got = events.record();
+        let store = Store::new(engine.clone(), events);
+        let known = super::FLUSH_AT as i64 + 1;
+        store.queue_peers((1..known).map(|id| PeerRecord::new(id, 1)));
+        store.flush().await;
+        let before = engine.calls().len();
+        for id in known..known + 30 {
+            store.queue_peers([PeerRecord::new(id, 1)]);
+            // A turn of the store thread, in which it takes up a flush it was asked for.
+            store.call(|_| async { Ok(()) }).await.unwrap();
+        }
+        // One more at most: the flush the full queue asked for before the engine first failed.
+        let more = engine.calls().len() - before;
+        assert!(more <= 1, "{more} more attempts for 30 peers");
+        assert_eq!(store.pending.lock().peers.len(), super::FLUSH_AT + 30, "a peer was lost");
+    }
+
+    #[tokio::test]
+    async fn peers_waiting_for_a_failing_engine_are_capped() {
+        let events = Arc::new(Events::default());
+        let got = events.record();
+        let store = Store::new(Arc::new(Recording::failing()), events);
+        let changed = |id: i64| PeerRecord { updated: id, ..PeerRecord::new(id, 1) };
+        // Put there directly: the store thread isn't started yet, so no flush has them out as the last one joins.
+        store.pending.lock().peers.extend((1..=super::MAX_QUEUED as i64).map(|id| (id, changed(id))));
+        let mut dropped = store.queue_peers([changed(super::MAX_QUEUED as i64 + 1)]);
+        dropped.sort_unstable();
+        assert!(dropped.into_iter().eq(1..=super::MAX_QUEUED as i64 / 8 + 1), "not the ones changed longest ago");
+        store.flush().await;
+        assert_eq!(store.pending.lock().peers.len(), super::MAX_QUEUED - super::MAX_QUEUED / 8);
+        let reports: Vec<String> = got.try_iter().map(|e| format!("{e:?}")).collect();
+        assert!(reports.iter().any(|r| r.contains("known chats were dropped unsaved")), "{reports:?}");
+    }
+
+    // Until the next flush the engine still has the old name: "@alice" went to the user who had just let it go.
+    #[tokio::test]
+    async fn a_name_let_go_of_no_longer_finds_the_peer_the_engine_has_it_for() {
+        let engine = Arc::new(MemoryStorage::new());
+        let mut alice = PeerRecord::new(100, 5);
+        (alice.usernames, alice.phone_number, alice.updated) = (vec!["alice".into()], Some("1555".into()), 10);
+        engine.update_peers(&[alice.clone()]).await.unwrap();
+        let store = Store::new(engine, Arc::default());
+        assert_eq!(store.get_peer_by_username("alice".into()).await.unwrap(), Some(alice));
+        let mut renamed = PeerRecord::new(100, 5);
+        (renamed.usernames, renamed.updated) = (vec!["bob".into()], 20);
+        store.pending.lock().peers.insert(100, renamed.clone());
+        assert_eq!(store.get_peer_by_username("alice".into()).await.unwrap(), None);
+        assert_eq!(store.get_peer_by_phone_number("1555".into()).await.unwrap(), None);
+        assert_eq!(store.get_peer_by_username("bob".into()).await.unwrap(), Some(renamed));
+    }
+
+    // `run` waits for this flush as it stops: a remote engine that never answers kept it from returning.
+    #[tokio::test(start_paused = true)]
+    async fn a_flush_gives_up_on_an_engine_that_never_answers() {
+        let events = Arc::new(Events::default());
+        let got = events.record();
+        let store = Store::new(Arc::new(Stuck(MemoryStorage::new())), events);
+        store.queue_state(state(1));
+        let flushed = tokio::time::timeout(super::DROP_WAIT * 2, store.flush()).await;
+        assert!(flushed.is_ok(), "the flush still waits");
+        let got: Vec<ClientEvent> = got.try_iter().collect();
+        let [ClientEvent::StorageFailed { error }] = &got[..] else { panic!("{got:?}") };
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[tokio::test]

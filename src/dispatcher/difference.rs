@@ -102,6 +102,7 @@ impl Dispatcher {
                 }
                 base::updates::Difference::DifferenceTooLong(d) if d.pts != t.state.pts => {
                     let from = std::mem::replace(&mut t.state.pts, d.pts);
+                    self.client.0.caches.evict_skipped(0);
                     // Without catch-up, skipping what came before the run is what was asked for.
                     if self.held_before.is_none() {
                         self.skipped(Key::Pts, from, d.pts, SkipReason::TooLong);
@@ -172,6 +173,8 @@ impl Dispatcher {
         let since = self.held_channels.iter().find(|&&(id, _)| id == channel_id).map(|&(_, since)| since);
         let Some(&local) = self.tracker.state.channels.get(&channel_id) else {
             // An updateChannelTooLong without a pts for a channel the client keeps none for: nowhere to start from.
+            // Messages of it can be cached all the same, from a send or a fetch.
+            self.client.0.caches.evict_skipped(channel_id);
             if since.is_none() {
                 self.skipped(Key::Channel(channel_id), 0, 0, SkipReason::NoPts);
             }
@@ -199,6 +202,7 @@ impl Dispatcher {
                 }
                 base::updates::ChannelDifference::ChannelDifferenceTooLong(d) => {
                     let d = *d;
+                    self.client.0.caches.evict_skipped(channel_id);
                     let entities = Arc::new(Entities::new(&self.client, d.users, d.chats));
                     self.client.0.caches.store_topics(d.topics.into_iter().flatten(), &entities);
                     for message in d.messages.into_iter().filter(keep) {
@@ -266,5 +270,83 @@ impl Dispatcher {
         }
         self.tracker.state.channels.insert(channel_id, pts);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+    use crate::dispatcher::cache::Caches;
+    use crate::raw::Serializable;
+    use crate::types::Message;
+    use crate::utils::get_peer;
+
+    const CHANNEL: i64 = 9;
+
+    /// A dispatcher at pts 1 of the common box and of the channel, which gets `replies`, with message 4 of the
+    /// private chat 7 and message 5 of the channel in its message cache.
+    fn caching(replies: Vec<Vec<u8>>) -> (Client, Dispatcher) {
+        let (mut client, _) = Client::scripted_raw(replies.into_iter().map(Ok).collect());
+        Arc::get_mut(&mut client.0).unwrap().caches = Caches::new(10, 0);
+        let chat = get_channel_id(CHANNEL);
+        let peer = types::InputPeerChannel { channel_id: CHANNEL, access_hash: 1 };
+        client.0.peers.lock().unwrap().insert(chat, base::InputPeer::InputPeerChannel(Box::new(peer)));
+        for (id, chat) in [(4, 7), (5, chat)] {
+            let message = base::Message::Message(Box::new(Message::bare(id, get_peer(chat), 0)));
+            client.0.caches.store(&message, &Arc::default());
+        }
+        let state = types::updates::State { pts: 1, qts: 0, date: 0, seq: 0, unread_count: 0 };
+        let mut dispatcher = Dispatcher::new(client.clone(), &state);
+        dispatcher.tracker.state.channels.insert(CHANNEL, 1);
+        (client, dispatcher)
+    }
+
+    /// Whether message 4 of chat 7, message 5 of the channel and its message 6 are cached.
+    fn cached(client: &Client) -> [bool; 3] {
+        let chat = get_channel_id(CHANNEL);
+        [(7, 4), (chat, 5), (chat, 6)].map(|(chat, id)| client.0.caches.message(chat, id).is_some())
+    }
+
+    #[tokio::test]
+    async fn skipped_updates_of_the_account_drop_its_cached_messages() {
+        let too_long = base::updates::Difference::DifferenceTooLong(types::updates::DifferenceTooLong { pts: 50 });
+        let empty = base::updates::Difference::DifferenceEmpty(types::updates::DifferenceEmpty { date: 0, seq: 0 });
+        let (client, mut dispatcher) = caching(vec![too_long.to_bytes(), empty.to_bytes()]);
+        assert_eq!(cached(&client), [true, true, false]);
+        dispatcher.difference().await.unwrap();
+        assert_eq!(cached(&client), [false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_channel_with_no_pts_to_fetch_from_drops_its_cached_messages() {
+        let (client, mut dispatcher) = caching(Vec::new());
+        dispatcher.tracker.state.channels.remove(&CHANNEL);
+        dispatcher.channel_difference(CHANNEL).await.unwrap();
+        assert_eq!(cached(&client), [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn skipped_updates_of_a_channel_drop_its_cached_messages_but_not_the_answers() {
+        let settings = base::PeerNotifySettings::PeerNotifySettings(Box::default());
+        let dialog = types::Dialog {
+            pts: Some(50),
+            ..types::Dialog::new(get_peer(get_channel_id(CHANNEL)), 6, 0, 0, 0, 0, 0, 0, settings)
+        };
+        let latest = base::Message::Message(Box::new(Message::bare(6, get_peer(get_channel_id(CHANNEL)), 0)));
+        let too_long = types::updates::ChannelDifferenceTooLong {
+            topics: None,
+            r#final: true,
+            timeout: None,
+            dialog: base::Dialog::Dialog(Box::new(dialog)),
+            messages: vec![latest],
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        let too_long = base::updates::ChannelDifference::ChannelDifferenceTooLong(Box::new(too_long));
+        let (client, mut dispatcher) = caching(vec![too_long.to_bytes()]);
+        dispatcher.channel_difference(CHANNEL).await.unwrap();
+        dispatcher.dispatch_ready();
+        assert_eq!(cached(&client), [true, false, true]);
     }
 }

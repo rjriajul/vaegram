@@ -274,16 +274,19 @@ impl Menu {
         Ok(data)
     }
 
-    /// What a press with `data` does. `None` when it isn't one of this menu's; an error when it names a page the
+    /// What the data of every button of this tree starts with, and that of no other menu.
+    pub(super) fn prefix(&self) -> String {
+        format!("{PREFIX}{}/", self.node.root)
+    }
+
+    /// What a press with `data` does, which starts with [`prefix`](Self::prefix). An error when it names a page the
     /// menu doesn't have. The data can be made up, so anything else that doesn't fit only shows the page.
-    pub(super) fn resolve(&self, data: &str) -> Option<Result<Resolved>> {
-        let (root, rest) = data.strip_prefix(PREFIX)?.split_once('/')?;
-        if root != self.node.root {
-            return None;
-        }
+    pub(super) fn resolve(&self, data: &str) -> Result<Resolved> {
+        let root = &self.node.root;
+        let rest = data.get(PREFIX.len() + root.len() + 1..).unwrap_or_default();
         let (page_id, button) = rest.split_once('/').unwrap_or((rest, ""));
         let Some(page) = self.find(page_id) else {
-            return Some(Err(Error::other(format!("menu {root:?} has no page {page_id:?}"))));
+            return Err(Error::other(format!("menu {root:?} has no page {page_id:?}")));
         };
         let (position, payload) = match button.split_once('/') {
             Some((position, payload)) => (position, Some(payload)),
@@ -296,7 +299,7 @@ impl Menu {
         let pressed = position.parse::<usize>().ok().filter(|_| stamp == page.stamp()).and_then(|position| {
             page.node.entries.iter().filter(|e| !matches!(e, Entry::Row | Entry::Extra(_))).nth(position)
         });
-        Some(Ok(match pressed {
+        Ok(match pressed {
             Some(Entry::Handler { payload: own, handler, .. }) if own.as_deref() == payload => Resolved::Handler {
                 page: page.clone(),
                 payload: own.clone().unwrap_or_default(),
@@ -308,7 +311,7 @@ impl Menu {
                 Resolved::Show(parent.unwrap_or(page).clone())
             }
             _ => Resolved::Show(page.clone()),
-        }))
+        })
     }
 
     fn find(&self, id: &str) -> Option<&Menu> {

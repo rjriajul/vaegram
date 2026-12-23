@@ -31,7 +31,11 @@
 //!
 //! # When it is read and saved
 //!
-//! The session is read once for each update of a kind the bot has a handler for, whether or not that handler uses it.
+//! The session is read once for each update a handler takes, whether or not that handler uses it. An update no handler
+//! wants reads nothing, except where a router with a middleware of its own, or a filter that needs the whole update,
+//! decides only after the read. Another plugin's `outer_middleware` runs before the read, so what it keeps reads
+//! nothing either, and it gets no session.
+//!
 //! What the handlers changed is written once, after they all returned, and also when one of them returned an error.
 //! Nothing is written when nothing changed, or when a handler panicked or was cancelled by
 //! [`stop_with_timeout`](crate::Client::stop_with_timeout). When both a handler and the write fail, the handler's
@@ -41,7 +45,8 @@
 //! # One update at a time
 //!
 //! From the read to the write the session is locked, so two quick updates of one user (or chat) run one after the
-//! other and neither loses the other's change. An update that waits for its turn holds none of the
+//! other and neither loses the other's change. Filters are asked before that, while the update before may still be at
+//! work. An update that waits for its turn holds none of the
 //! `max_concurrent_handlers` slots, so others go on meanwhile. With [`Sessions::per_chat`] a slow handler therefore
 //! delays the whole chat, and a handler that waits in [`Client::ask`](crate::Client::ask) or `listen` keeps the
 //! session until it returns. The answer it waits for still reaches it, but the same user's next command waits, a
@@ -165,7 +170,7 @@ impl<S: Clone + Default + Send + Sync + 'static> Sessions<S> {
             Some(record) => record.state,
             None => S::default(),
         };
-        Ok(Session { key, inner: Arc::new(Mutex::new(Inner { state, change: Change::None })) })
+        Ok(Session(Arc::new(Shared { key, inner: Mutex::new(Inner { state, change: Change::None }) })))
     }
 
     /// Writes what the handlers changed, if anything, with a fresh expiry.
@@ -182,9 +187,9 @@ impl<S: Clone + Default + Send + Sync + 'static> Sessions<S> {
             Some(state) => {
                 let expires_at = self.timeout.and_then(|timeout| SystemTime::now().checked_add(timeout));
                 let record = DialogueRecord::new(state).with_expiry(expires_at);
-                self.storage.set(&session.key, record).await?;
+                self.storage.set(session.key(), record).await?;
             }
-            None => self.storage.remove(&session.key).await?,
+            None => self.storage.remove(session.key()).await?,
         }
         Ok(())
     }
@@ -197,7 +202,7 @@ impl<S: Clone + Default + Send + Sync + 'static> Plugin for Sessions<S> {
 
     fn install(self, setup: &mut Setup) -> Result<()> {
         let sessions = Arc::new(self);
-        setup.outer_middleware(move |ctx: UpdateContext, next: Next| run(Arc::clone(&sessions), ctx, next));
+        setup.around_handlers(move |ctx: UpdateContext, next: Next| run(Arc::clone(&sessions), ctx, next));
         Ok(())
     }
 }
@@ -236,9 +241,11 @@ where
 ///
 /// Changes are saved after the handlers returned, so one made later, by a task a handler left running, is lost. Clones
 /// share the session.
-pub struct Session<S> {
+pub struct Session<S>(Arc<Shared<S>>);
+
+struct Shared<S> {
     key: DialogueKey,
-    inner: Arc<Mutex<Inner<S>>>,
+    inner: Mutex<Inner<S>>,
 }
 
 struct Inner<S> {
@@ -256,18 +263,18 @@ enum Change {
 
 impl<S> Clone for Session<S> {
     fn clone(&self) -> Self {
-        Session { key: self.key.clone(), inner: Arc::clone(&self.inner) }
+        Session(Arc::clone(&self.0))
     }
 }
 
 impl<S> Session<S> {
     fn lock(&self) -> MutexGuard<'_, Inner<S>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The key the session is saved under, to find it in the storage outside a handler.
     pub fn key(&self) -> &DialogueKey {
-        &self.key
+        &self.0.key
     }
 }
 
@@ -299,6 +306,6 @@ impl<S: Clone + Default> Session<S> {
 
 impl<S: fmt::Debug> fmt::Debug for Session<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session").field("key", &self.key).field("state", &self.lock().state).finish()
+        f.debug_struct("Session").field("key", self.key()).field("state", &self.lock().state).finish()
     }
 }

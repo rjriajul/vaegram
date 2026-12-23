@@ -104,7 +104,8 @@ pub enum ClientEvent {
     },
     /// Fetching missed updates (`updates.getDifference` or `updates.getChannelDifference`) failed. Updates it gave
     /// up on, if any, follow as [`UpdatesSkipped`](Self::UpdatesSkipped). In Bot API mode it also reports that
-    /// another `getUpdates` of the same bot ended this one (409), once while that lasts.
+    /// another `getUpdates` of the same bot ended this one (409), or that three polls in a row failed, once while
+    /// that lasts.
     #[non_exhaustive]
     DifferenceFailed {
         /// The error the fetch returned.

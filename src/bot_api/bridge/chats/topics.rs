@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::super::{Transport, unsupported, updates_bytes};
-use super::{decode, no_updates, put};
+use super::{no_updates, put};
 use crate::bot_api::convert::{Peers, int};
 use crate::bot_api::raw::types as bot;
 use crate::errors::Result;
@@ -55,7 +55,7 @@ impl Transport {
         body.insert("name".into(), r.title.into());
         put(&mut body, "icon_color", r.icon_color);
         put(&mut body, "icon_custom_emoji_id", r.icon_emoji_id.map(|id| id.to_string()));
-        let topic: bot::ForumTopic = decode(self.call("createForumTopic", Value::Object(body)).await?)?;
+        let topic: bot::ForumTopic = self.ask("createForumTopic", Value::Object(body)).await?;
         let mut action = types::MessageActionTopicCreate::new(topic.name, int(topic.icon_color));
         action.icon_emoji_id = topic.icon_custom_emoji_id.and_then(|id| id.parse().ok());
         action.title_missing = topic.is_name_implicit.unwrap_or(false);
@@ -128,7 +128,7 @@ impl Transport {
 
     /// The topic icons as TL's emoji set. The Bot API names no set, so it has no id, title or short name.
     async fn topic_icons(&self) -> Result<Vec<u8>> {
-        let stickers: Vec<bot::Sticker> = decode(self.call("getForumTopicIconStickers", json!({})).await?)?;
+        let stickers: Vec<bot::Sticker> = self.ask("getForumTopicIconStickers", json!({})).await?;
         let documents: Vec<_> = stickers.iter().filter_map(icon).collect();
         let count = i32::try_from(documents.len()).unwrap_or(i32::MAX);
         let mut set = types::StickerSet::new(0, 0, String::new(), String::new(), count, 0);

@@ -34,10 +34,11 @@ pub use retry::{AutoSleep, NoRetries, Retry, RetryContext, RetryPolicy};
 use std::collections::{HashMap, VecDeque};
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
 
 use crate::connection::{Connection, Device, MAX_PACKET, Options, Proxy, Reader, Writer};
 use crate::crypto::rsa::PublicKey;
@@ -71,13 +72,15 @@ const PING_EVERY: Duration = Duration::from_secs(60);
 // No reads at all, not even a pong, for this long: the link died without the OS noticing.
 const DEAD_AFTER: Duration = Duration::from_secs(75);
 // With requests waiting, silence gets a ping sooner and a shorter deadline, so a dead NAT mapping doesn't
-// stall them for DEAD_AFTER. A main connection counts silence from the last packet read, so it's probed 10 s and
-// dropped 20 s after it. A transfer connection counts it from when the bytes the server isn't known to have got could
-// have reached it at MIN_RATE, counted from the last proof that bytes arrived (an answer, ack or pong): the probe is
-// a write and starts the silence over, so it's probed 10 s and dropped about 30 s after that.
+// stall them for DEAD_AFTER. A main connection counts silence from the last packet read, the last bytes of one still
+// coming in at MIN_RATE or more, or the first request sent since, so it's probed 10 s and dropped 20 s after the
+// latest of them. A transfer connection counts it from when the bytes the server isn't known to have got could have
+// reached it at MIN_RATE, counted from the last proof that bytes arrived (an answer, ack or pong): the probe is a
+// write and starts the silence over, so it's probed 10 s and dropped about 30 s after that.
 const PROBE_AFTER: Duration = Duration::from_secs(10);
 const PROBE_DEAD_AFTER: Duration = Duration::from_secs(20);
-const ACKS_THRESHOLD: usize = 10;
+// Fewer acks than this wait for the next request to carry them, or for ACK_EVERY.
+const ACKS_THRESHOLD: usize = 64;
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 // A close on a packet that failed its checks this soon after the one before counts as the same trouble, so the
@@ -334,6 +337,8 @@ struct Control {
     restart: AtomicU64,
     // Whether the task has a working connection: set as the link goes down and comes back, cleared when it ends.
     connected: AtomicBool,
+    // The transport error that ended the task, such as 404 for a key the server lost; 0 for none.
+    ended_with: AtomicI32,
     // notify_one keeps a permit, so a runner busy elsewhere still sees the signal on its next wait.
     wake: Notify,
     // Shared by every lease of this connection, so a large bot download keeps one getFile out on it in all.
@@ -380,6 +385,11 @@ impl Control {
 
     fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Notes the transport error the task ends with.
+    fn end(&self, code: i32) {
+        self.ended_with.store(code, Ordering::Release);
     }
 
     fn ask_restart(&self) {
@@ -662,6 +672,15 @@ impl Session {
         self.control.close();
     }
 
+    /// What a request that reaches the session once it ended fails with: the transport error that ended it, such as
+    /// 404 for a key the server lost, or `Error::Disconnected` for any other end and once it was closed.
+    pub(crate) fn ended(&self) -> Error {
+        match self.control.ended_with.load(Ordering::Acquire) {
+            code if code != 0 && !self.control.closed() => Error::Transport(code),
+            _ => Error::Disconnected,
+        }
+    }
+
     /// Drops the connection and reconnects at once, the way a lost one comes back.
     pub(crate) fn restart(&self) -> Result<()> {
         if self.requests.is_closed() || self.control.closed() {
@@ -805,9 +824,9 @@ impl Session {
         }
         let (answer, rx) = oneshot::channel();
         let request = Request { name: R::NAME, body, tag: crate::observe::current_tag(), answer };
-        self.requests.send(request).map_err(|_| Error::Disconnected)?;
+        self.requests.send(request).map_err(|_| self.ended())?;
         let answer = tokio::time::timeout(timeout, rx).await.map_err(|_| Error::Timeout)?;
-        let body = answer.map_err(|_| Error::Disconnected)??;
+        let body = answer.map_err(|_| self.ended())??;
         Ok(R::Return::from_bytes(&body)?)
     }
 }
@@ -977,6 +996,8 @@ struct Runner {
     queue: VecDeque<Pending>,
     service: VecDeque<(Vec<u8>, bool)>,
     acks: Vec<i64>,
+    // Requests answered since the last one was taken in: their callers may each be about to send another.
+    answered: usize,
     updates: Option<mpsc::Sender<Incoming>>,
     events: Arc<Events>,
     pfs: Option<Pfs>,
@@ -984,7 +1005,16 @@ struct Runner {
     // What `on_link` last reported for the main connection.
     link_up: bool,
     last_read: tokio::time::Instant,
+    // When the first request since `last_read` went out: before it, the server had nothing to answer.
+    asked: Option<tokio::time::Instant>,
     probed: bool,
+    // Whether a packet that opened came on this connection.
+    proven: bool,
+    // The newest msg_id handed out before this connection; 0 on the first one.
+    earlier: i64,
+    // The local clock and the time since boot when the last packet was taken in: one that moved without the other was
+    // set, by NTP or by hand.
+    clock: (i64, Instant),
     bad_closes: BadCloses,
 }
 
@@ -1022,13 +1052,18 @@ impl Runner {
             queue: VecDeque::new(),
             service: VecDeque::new(),
             acks: Vec::new(),
+            answered: 0,
             updates,
             events,
             pfs: None,
             control: Arc::new(Control { connected: AtomicBool::new(true), ..Control::default() }),
             link_up: true,
             last_read: tokio::time::Instant::now(),
+            asked: None,
             probed: false,
+            proven: false,
+            earlier: 0,
+            clock: (internals::now(), Instant::now()),
             bad_closes: BadCloses::default(),
         }
     }
@@ -1037,6 +1072,10 @@ impl Runner {
         let mut ping = tokio::time::interval(PING_EVERY);
         let mut tick = tokio::time::interval(TICK);
         let mut ack = tokio::time::interval(ACK_EVERY);
+        // A reconnect may take hours; what it missed isn't made up for in a burst after it.
+        for every in [&mut ping, &mut tick, &mut ack] {
+            every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        }
         // Set when the connection is dropped on purpose for a new temp key, which isn't a lost connection.
         let mut renewing = false;
         let mut restarting = false;
@@ -1050,9 +1089,16 @@ impl Runner {
                     }
                     Some(r) => {
                         self.enqueue(r);
-                        while self.queue.len() < MAX_CONTAINER_MSGS {
-                            let Ok(r) = requests.try_recv() else { break };
-                            self.enqueue(r);
+                        self.enqueue_sent(&mut requests);
+                        // The tasks one packet of answers woke often send a request each: they go first, so one packet
+                        // carries them all. After a single answer there is nobody to wait for.
+                        if std::mem::take(&mut self.answered) > 1 {
+                            tokio::task::yield_now().await;
+                            self.enqueue_sent(&mut requests);
+                        }
+                        // Closed meanwhile: their callers are told they failed, so none may go out.
+                        if self.control.closed() {
+                            break Error::Disconnected;
                         }
                         self.flush().await
                     }
@@ -1082,6 +1128,11 @@ impl Runner {
                 Err(e) if self.ends_session(&e) => break e,
                 Err(_) => {
                     let (renewing, restarting) = (std::mem::take(&mut renewing), std::mem::take(&mut restarting));
+                    // A server that takes the connection and then only refuses it (a -429, a close at once) isn't
+                    // redialed at the first step forever either.
+                    if !(renewing || restarting || self.proven || self.bad_closes.closed) {
+                        self.bad_closes.record(tokio::time::Instant::now());
+                    }
                     self.reconnect(&requests, renewing, restarting).await;
                     ping.reset();
                     // Reconnecting may have used up the close signal.
@@ -1100,8 +1151,14 @@ impl Runner {
             self.link(false);
         }
         self.control.connected.store(false, Ordering::Release);
+        // Before any request is answered and the channel closes, so whoever sees either finds the code too.
+        if let Some(code) = code {
+            self.control.end(code);
+        }
         let queued = std::mem::take(&mut self.queue).into_iter().map(|p| (0, p));
         for (msg_id, p) in std::mem::take(&mut self.pending).into_iter().chain(queued) {
+            // The code refuses what went out on this connection; one sent on an earlier connection may have run.
+            let code = code.filter(|_| !(1..=self.earlier).contains(&msg_id));
             self.finish(msg_id, p, Err(code.map_or(Error::Disconnected, Error::Transport)));
         }
     }
@@ -1142,8 +1199,10 @@ impl Runner {
                 self.use_temp_key(key);
             }
             (self.reader, self.writer) = conn.into_split();
-            self.writer.ids_above(self.msg_ids.last());
+            self.earlier = self.msg_ids.last();
+            self.writer.ids_above(self.earlier);
             self.heard();
+            self.proven = false;
             if self.resend_pending().await.is_ok() {
                 // Closed meanwhile: `run` ends the session, so it isn't reported as back. A close from here on waits
                 // until the report is done. The hooks go first, so a listener closing on the event comes after them.
@@ -1173,14 +1232,46 @@ impl Runner {
 
     fn heard(&mut self) {
         self.last_read = tokio::time::Instant::now();
+        self.asked = None;
         self.probed = false;
     }
 
     async fn tick(&mut self) -> Result<()> {
         // A bind holds back the API requests queued behind it, so they wait on the server as much as sent ones.
         let waiting = !self.pending.is_empty() || (self.unbound() && !self.queue.is_empty());
-        let silent = match self.updates {
-            Some(_) => self.last_read.elapsed(),
+        let mut silent = self.silence(waiting);
+        let dead = |silent: Duration| silent > DEAD_AFTER || (waiting && silent > PROBE_DEAD_AFTER);
+        if dead(silent) {
+            // A blocked runtime or a write that took long leaves what the server sent meanwhile unread.
+            if let Some(packet) = self.reader.recv_now().await {
+                self.handle_packet(packet?).await?;
+            }
+            // One that doesn't open shows nothing, so the link may still be dead.
+            silent = self.silence(waiting);
+            if dead(silent) {
+                return Err(Error::Disconnected);
+            }
+        }
+        if waiting && silent > PROBE_AFTER && !self.probed {
+            self.probed = true;
+            self.queue_ping();
+        }
+        self.drop_abandoned();
+        if self.service.is_empty() && !self.bind_due() { Ok(()) } else { self.flush().await }
+    }
+
+    /// How long the server has been silent, with a request `waiting` for it or not.
+    fn silence(&self, waiting: bool) -> Duration {
+        match self.updates {
+            // A big packet on a slow link takes a while to come in, and only the whole of it can be opened: what is
+            // here of it counts for the time it takes at MIN_RATE, so a trickle doesn't keep a dead link.
+            Some(_) => {
+                let coming = (self.last_read + self.reader.partial()).min(self.reader.last_byte());
+                // A quiet spell before the first request isn't silence towards it. Later ones don't move this on, or
+                // a client that keeps sending would keep a dead link.
+                let asked = self.asked.filter(|_| waiting).unwrap_or(self.last_read);
+                self.last_read.max(coming).max(asked).elapsed()
+            }
             // The server answers a part only once the whole of it has arrived, which on a link at MIN_RATE is when
             // the bytes it isn't known to have got could have drained, and a big answer takes a while to come in;
             // so a transfer connection counts silence from the latest of those and of any byte read. It isn't
@@ -1191,16 +1282,7 @@ impl Runner {
                 tokio::time::Instant::now().saturating_duration_since(heard)
             }
             None => Duration::ZERO,
-        };
-        if silent > DEAD_AFTER || (waiting && silent > PROBE_DEAD_AFTER) {
-            return Err(Error::Disconnected);
         }
-        if waiting && silent > PROBE_AFTER && !self.probed {
-            self.probed = true;
-            self.queue_ping();
-        }
-        self.drop_abandoned();
-        if self.service.is_empty() && !self.bind_due() { Ok(()) } else { self.flush().await }
     }
 
     fn request_difference(&self) {
@@ -1285,6 +1367,14 @@ impl Runner {
         self.learned.time_offset.store(time_offset, Ordering::Relaxed);
     }
 
+    /// Queues the requests already sent to this task, up to a container of them.
+    fn enqueue_sent(&mut self, requests: &mut mpsc::UnboundedReceiver<Request>) {
+        while self.queue.len() < MAX_CONTAINER_MSGS {
+            let Ok(r) = requests.try_recv() else { break };
+            self.enqueue(r);
+        }
+    }
+
     fn enqueue(&mut self, r: Request) {
         let Request { name, body, tag, answer } = r;
         let p = Pending { name, body, tag, answer, start: Instant::now(), container: 0, acked: false, resent: 0 };
@@ -1295,7 +1385,6 @@ impl Runner {
         }
     }
 
-    // Queued ones (waiting out a reconnect) never went out, so they need no rpc_drop_answer.
     fn drop_abandoned(&mut self) {
         let gone: Vec<i64> = self.pending.iter().filter(|(_, p)| p.answer.is_closed()).map(|(&id, _)| id).collect();
         for req_msg_id in gone {
@@ -1304,6 +1393,11 @@ impl Runner {
             }
             self.service.push_back((functions::RpcDropAnswer { req_msg_id }.to_bytes(), true));
         }
+        self.drop_unsent();
+    }
+
+    /// Ends the queued requests whose caller gave up. They never went out, so they need no rpc_drop_answer.
+    fn drop_unsent(&mut self) {
         if self.queue.iter().any(|p| p.answer.is_closed()) {
             let queue = std::mem::take(&mut self.queue);
             let (gone, queue): (VecDeque<_>, _) = queue.into_iter().partition(|p| p.answer.is_closed());
@@ -1326,6 +1420,7 @@ impl Runner {
 
     fn answer(&mut self, msg_id: i64, answer: Answer) {
         if let Some(p) = self.pending.remove(&msg_id) {
+            self.answered += 1;
             self.finish(msg_id, p, answer);
         }
     }
@@ -1358,7 +1453,9 @@ impl Runner {
         if let Some(p) = self.pending.remove(&msg_id) {
             return vec![(msg_id, p)];
         }
-        let ids: Vec<i64> = self.pending.iter().filter(|(_, p)| p.container == msg_id).map(|(&id, _)| id).collect();
+        // In the order first sent, which resending keeps: messages show in a chat in the order the server gets them.
+        let mut ids: Vec<i64> = self.pending.iter().filter(|(_, p)| p.container == msg_id).map(|(&id, _)| id).collect();
+        ids.sort_unstable();
         ids.into_iter().filter_map(|id| Some((id, self.pending.remove(&id)?))).collect()
     }
 
@@ -1374,7 +1471,22 @@ impl Runner {
         self.queue.extend(sent.into_iter().map(|(_, p)| Pending { resent: p.resent.saturating_add(1), ..p }));
     }
 
-    async fn handle_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
+    /// Handles `packet` and every whole one read along with it, then sends what they call for, so the acks and resends
+    /// of one read share a packet.
+    async fn handle_packet(&mut self, packet: Vec<u8>) -> Result<()> {
+        let mut next = Some(packet);
+        while let Some(packet) = next {
+            self.take_packet(packet)?;
+            next = self.reader.buffered()?;
+        }
+        self.check_state().await?;
+        if self.acks.len() >= ACKS_THRESHOLD || !self.queue.is_empty() || !self.service.is_empty() {
+            self.flush().await?;
+        }
+        Ok(())
+    }
+
+    fn take_packet(&mut self, mut packet: Vec<u8>) -> Result<()> {
         // A packet that fails decryption or the MTProto checks is discarded as the security guidelines say, and the
         // connection is closed: nothing on it can be trusted. `run` reconnects with backoff, resends the pending
         // requests and asks for the difference (`Runner::reconnect` -> `request_difference`). A frame too short to
@@ -1384,6 +1496,7 @@ impl Runner {
         let (msg_id, seq_no, at) = match opened {
             Ok(opened) => {
                 self.heard();
+                self.proven = true;
                 opened
             }
             Err(mtproto::Error::TooShort) => {
@@ -1397,12 +1510,11 @@ impl Runner {
             }
         };
         let body = &packet[at];
-        const REPLAYED: &str = "msg_id seen before, even or outside the time window";
         // Every msg_id the packet carries, its own and those of a container's messages, is checked against the ids
         // taken in before the packet, and all are recorded once it is handled: taking one in sooner could lift a full
         // id set's floor over another and drop that one as a replay. Each drop is reported, and still made.
         if !self.unseen(msg_id, body) {
-            self.events.emit(ClientEvent::PacketDropped { reason: REPLAYED });
+            self.refuse(msg_id, seq_no);
             return Ok(());
         }
         let mut inner = Vec::new();
@@ -1415,13 +1527,17 @@ impl Runner {
                 }
                 Ok(messages) => {
                     let mut fresh = Vec::with_capacity(messages.len());
+                    // Nearly always the ids rise, and one above all before it can't be among them.
+                    let mut newest = i64::MIN;
                     for m in messages {
                         // A msg_id the container already carried is a replay too.
-                        if !inner.contains(&m.msg_id) && self.unseen(m.msg_id, m.body) {
+                        let repeated = m.msg_id <= newest && inner.contains(&m.msg_id);
+                        if !repeated && self.unseen(m.msg_id, m.body) {
+                            newest = newest.max(m.msg_id);
                             inner.push(m.msg_id);
                             fresh.push(m);
                         } else {
-                            self.events.emit(ClientEvent::PacketDropped { reason: REPLAYED });
+                            self.refuse(m.msg_id, m.seq_no);
                         }
                     }
                     for m in fresh {
@@ -1434,14 +1550,16 @@ impl Runner {
             self.handle_message(msg_id, seq_no, body);
         }
         self.remember(msg_id, &inner);
-        if let Some(e) = self.bind_failure() {
-            return Err(e);
+        self.bind_failure().map_or(Ok(()), Err)
+    }
+
+    /// Drops a message whose msg_id didn't pass. One taken in before is acknowledged again, as the server sends it
+    /// again only for want of an ack: the first went out in a packet that was lost, or refused for its salt.
+    fn refuse(&mut self, msg_id: i64, seq_no: i32) {
+        self.events.emit(ClientEvent::PacketDropped { reason: "msg_id seen before, even or outside the time window" });
+        if seq_no % 2 == 1 && self.server_msg_ids.contains(msg_id) && !self.acks.contains(&msg_id) {
+            self.acks.push(msg_id);
         }
-        self.check_state().await?;
-        if self.acks.len() >= ACKS_THRESHOLD || !self.queue.is_empty() || !self.service.is_empty() {
-            self.flush().await?;
-        }
-        Ok(())
     }
 
     // One message's whole check, as `handle_packet` runs it on a packet that isn't a container.
@@ -1459,8 +1577,14 @@ impl Runner {
     // notifications skip it, since a wrong clock is exactly what they fix. Nothing is recorded here: `remember` does
     // that once the packet is handled.
     fn unseen(&mut self, msg_id: i64, body: &[u8]) -> bool {
-        let now = self.window(msg_id, body);
-        msg_id % 2 != 0 && self.server_msg_ids.would_accept(msg_id, now)
+        let (now, corrected) = self.window(msg_id, body);
+        let unseen = msg_id % 2 != 0 && self.server_msg_ids.would_accept(msg_id, now);
+        // Only a message that passed moves the clock: a replay changes nothing.
+        if let (true, Some(offset)) = (unseen, corrected) {
+            self.set_time_offset(offset);
+            self.clock = (internals::now(), Instant::now());
+        }
+        unseen
     }
 
     // Takes in a packet's msg_id and those of the container messages it carried, all of which passed `unseen`. The
@@ -1470,18 +1594,32 @@ impl Runner {
         self.read_clock(msg_id);
     }
 
-    // The time a msg_id is checked against, or None while the window is off for this message.
-    fn window(&mut self, msg_id: i64, body: &[u8]) -> Option<i64> {
-        if !self.clock_synced && ServerMsgIds::in_window(msg_id, internals::now() + self.msg_ids.time_offset) {
+    // The time a msg_id is checked against, or None while the window is off for this message; and the clock offset
+    // that time was read with, if it isn't the one we hold.
+    fn window(&mut self, msg_id: i64, body: &[u8]) -> (Option<i64>, Option<i64>) {
+        let (now, offset) = (internals::now(), self.msg_ids.time_offset);
+        let mut corrected = None;
+        if ServerMsgIds::in_window(msg_id, now + offset) {
             self.clock_synced = true;
+        } else if self.clock_synced {
+            // The local clock may have been set back since the last packet, which leaves the offset short by as much:
+            // every message would be refused, and the server corrects us only once it finds our msg_ids too old. The
+            // time since boot tells by how much, and the message still has to be in the window that gives. A clock
+            // that went ahead isn't corrected here: a suspend looks the same, as it stops the time since boot, and
+            // leaves the offset right.
+            let step = now - self.clock.0 - self.clock.1.elapsed().as_secs() as i64;
+            let set_back = step <= -internals::MAX_AHEAD && ServerMsgIds::in_window(msg_id, now + offset - step);
+            corrected = set_back.then_some(offset - step);
         }
-        (self.clock_synced && constructor_id(body) != Some(BAD_MSG_NOTIFICATION))
-            .then(|| internals::now() + self.msg_ids.time_offset)
+        let checked = self.clock_synced && constructor_id(body) != Some(BAD_MSG_NOTIFICATION);
+        (checked.then_some(now + corrected.unwrap_or(offset)), corrected)
     }
 
-    fn read_clock(&self, msg_id: i64) {
+    fn read_clock(&mut self, msg_id: i64) {
+        let now = internals::now();
         // Its upper half is when the server sent it, in Unix seconds.
-        self.learned.seen_offset.store((msg_id >> 32) - internals::now(), Ordering::Relaxed);
+        self.learned.seen_offset.store((msg_id >> 32) - now, Ordering::Relaxed);
+        self.clock = (now, Instant::now());
     }
 
     fn handle_message(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
@@ -1562,12 +1700,13 @@ fn skips_backoff(renewing: bool, restarting: bool, attempt: u32) -> bool {
     (renewing || restarting) && attempt == 1
 }
 
-/// The closes on a packet that failed its checks, each less than [`BAD_CLOSE_WINDOW`] after the one before.
+/// The connections closed on a packet that failed its checks, or lost before a good one came, each less than
+/// [`BAD_CLOSE_WINDOW`] after the one before.
 #[derive(Default)]
 struct BadCloses {
     count: u32,
     last: Option<tokio::time::Instant>,
-    // The connection was just closed on a bad packet, and the reconnect for it hasn't started.
+    // The connection was just closed for that, and the reconnect for it hasn't started.
     closed: bool,
 }
 

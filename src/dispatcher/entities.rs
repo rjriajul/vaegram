@@ -1,14 +1,82 @@
-use std::collections::HashMap;
+use std::ops::Index;
 
 use crate::Client;
 use crate::client::Me;
 use crate::raw::{base, types};
+use crate::storage::PeerCache;
 use crate::utils::{channel_id_of, get_channel_id, get_peer_id};
+
+/// Values by Bot-API id, sorted by it. A batch usually names a few peers and each is looked up several times per
+/// update, which a binary search over one small block does faster than hashing the id would.
+pub(crate) struct ById<T>(Vec<(i64, T)>);
+
+impl<T> ById<T> {
+    /// Of two values with one id, the later is kept.
+    fn new(mut entries: Vec<(i64, T)>) -> Self {
+        entries.sort_by_key(|&(id, _)| id);
+        entries.dedup_by(|later, kept| {
+            let same = later.0 == kept.0;
+            if same {
+                std::mem::swap(later, kept);
+            }
+            same
+        });
+        ById(entries)
+    }
+
+    fn find(&self, id: i64) -> Result<usize, usize> {
+        self.0.binary_search_by_key(&id, |&(id, _)| id)
+    }
+
+    pub(crate) fn get(&self, id: &i64) -> Option<&T> {
+        self.find(*id).ok().map(|at| &self.0[at].1)
+    }
+
+    pub(crate) fn contains_key(&self, id: &i64) -> bool {
+        self.find(*id).is_ok()
+    }
+
+    pub(crate) fn insert(&mut self, id: i64, value: T) {
+        match self.find(id) {
+            Ok(at) => self.0[at].1 = value,
+            Err(at) => self.0.insert(at, (id, value)),
+        }
+    }
+
+    /// The ids, in ascending order.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &i64> {
+        self.0.iter().map(|(id, _)| id)
+    }
+
+    pub(crate) fn into_keys(self) -> impl Iterator<Item = i64> {
+        self.0.into_iter().map(|(id, _)| id)
+    }
+}
+
+impl<T> Default for ById<T> {
+    fn default() -> Self {
+        ById(Vec::new())
+    }
+}
+
+impl<T> Index<&i64> for ById<T> {
+    type Output = T;
+
+    fn index(&self, id: &i64) -> &T {
+        self.get(id).expect("no value with this id")
+    }
+}
+
+impl<T, const N: usize> From<[(i64, T); N]> for ById<T> {
+    fn from(entries: [(i64, T); N]) -> Self {
+        ById::new(entries.into())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Entities {
-    pub(crate) users: HashMap<i64, base::User>,
-    pub(crate) chats: HashMap<i64, base::Chat>,
+    pub(crate) users: ById<base::User>,
+    pub(crate) chats: ById<base::Chat>,
 }
 
 impl Entities {
@@ -78,10 +146,10 @@ impl Entities {
 
     pub(crate) fn new(client: &Client, users: Vec<base::User>, chats: Vec<base::Chat>) -> Entities {
         remember_peers(client, &users, &chats);
-        let mut entities = Entities::default();
+        let (mut by_user, mut by_chat) = (Vec::with_capacity(users.len()), Vec::with_capacity(chats.len()));
         for user in users {
             if let base::User::User(u) = &user {
-                entities.users.insert(u.id, user);
+                by_user.push((u.id, user));
             }
         }
         for chat in chats {
@@ -101,9 +169,9 @@ impl Entities {
                 base::Chat::CommunityForbidden(c) => get_channel_id(c.id),
                 _ => continue,
             };
-            entities.chats.insert(id, chat);
+            by_chat.push((id, chat));
         }
-        entities
+        Entities { users: ById::new(by_user), chats: ById::new(by_chat) }
     }
 
     /// Remembers, for every min user or channel `message` names, the message it was seen in: Telegram sends a min
@@ -208,14 +276,14 @@ pub(crate) fn remember_peers(client: &Client, users: &[base::User], chats: &[bas
         let base::User::User(u) = user else { continue };
         // A min user's hash is only good for the message that carried it.
         if let (false, Some(access_hash)) = (u.min, u.access_hash) {
-            peers.remember(u.id, access_hash, &active(&u.username, &u.usernames), u.phone.as_deref());
+            remember_named(&mut peers, u.id, access_hash, (&u.username, &u.usernames), u.phone.as_deref());
         }
     }
     for chat in chats {
         match chat {
             base::Chat::Channel(c) => {
                 if let (false, Some(access_hash)) = (c.min, c.access_hash) {
-                    peers.remember(get_channel_id(c.id), access_hash, &active(&c.username, &c.usernames), None);
+                    remember_named(&mut peers, get_channel_id(c.id), access_hash, (&c.username, &c.usernames), None);
                 }
             }
             base::Chat::ChannelForbidden(c) => peers.remember(get_channel_id(c.id), c.access_hash, &[], None),
@@ -234,6 +302,20 @@ pub(crate) fn remember_peers(client: &Client, users: &[base::User], chats: &[bas
     }
 }
 
+/// Remembers a peer under the names it can be found by. Most peers have one username, which needs no list.
+fn remember_named(
+    peers: &mut PeerCache,
+    id: i64,
+    access_hash: i64,
+    names: (&Option<String>, &Option<Vec<base::Username>>),
+    phone: Option<&str>,
+) {
+    match names {
+        (Some(username), None) => peers.remember(id, access_hash, &[username], phone),
+        (username, usernames) => peers.remember(id, access_hash, &active(username, usernames), phone),
+    }
+}
+
 /// The names a user or channel can be found by: its username and its active collectible ones, each once.
 fn active<'a>(username: &'a Option<String>, usernames: &'a Option<Vec<base::Username>>) -> Vec<&'a str> {
     let mut names: Vec<&str> = username.iter().map(String::as_str).collect();
@@ -247,11 +329,22 @@ fn active<'a>(username: &'a Option<String>, usernames: &'a Option<Vec<base::User
 
 #[cfg(test)]
 mod tests {
-    use super::Entities;
+    use super::{ById, Entities};
     use crate::Client;
     use crate::raw::{Serializable, base, types};
     use crate::types::Message;
     use crate::utils::{get_channel_id, get_peer};
+
+    #[test]
+    fn values_are_found_by_id_and_the_later_of_two_wins() {
+        let mut by_id = ById::from([(7, "a"), (-5, "b"), (7, "c"), (3, "d"), (7, "e")]);
+        assert_eq!(by_id.keys().copied().collect::<Vec<_>>(), [-5, 3, 7]);
+        assert_eq!([by_id.get(&7), by_id.get(&3), by_id.get(&4)], [Some(&"e"), Some(&"d"), None]);
+        by_id.insert(4, "f");
+        by_id.insert(-5, "g");
+        assert_eq!((by_id[&4], by_id[&-5], by_id.contains_key(&5)), ("f", "g", false));
+        assert_eq!(by_id.into_keys().collect::<Vec<_>>(), [-5, 3, 4, 7]);
+    }
 
     fn name(username: &str, active: bool) -> base::Username {
         let u =

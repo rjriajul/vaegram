@@ -15,7 +15,7 @@ pub(crate) mod bridge;
 mod client;
 pub(crate) mod convert;
 mod input_file;
-mod media;
+pub(crate) mod media;
 mod polling;
 pub mod raw;
 mod request;

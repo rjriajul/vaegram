@@ -29,6 +29,12 @@
 //! [`FloodLimit`] says what counts. The limits:
 //!
 //! - In a group where the bot gets every message, every message counts, also one no handler wants.
+//! - Updates are counted as they arrive, before every middleware, so a dropped one costs almost nothing. No plugin's
+//!   middleware sees it, whatever the order of the plugins. The [gate](super::Setup::gate) of a plugin installed
+//!   earlier does.
+//! - Install it after [`ForceJoin`](super::ForceJoin), so what that one holds doesn't use up the limit. The first
+//!   update of someone unknown still counts, as does any that comes before the check has its answer or once that is
+//!   forgotten.
 //! - Answers to `ask`, `listen` and conversations are taken before any plugin, so they are neither counted nor
 //!   dropped. `on_raw_update` handlers get every update.
 //! - An update without the ids a limit counts by passes: an inline query, or a press under an inline message, names no
@@ -43,11 +49,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Plugin, Setup};
+use super::{Gate, Glance, Plugin, Setup};
 use crate::enums::ParseMode;
 use crate::errors::{Error, Result};
-use crate::handlers::{Next, UpdateContext, UpdateKind};
-use crate::types::{EphemeralMessage, GuestMessage};
+use crate::handlers::{UpdateContext, UpdateKind};
 
 /// How many windows are kept open at once. One more pushes out the window that opened first.
 const MAX_WINDOWS: usize = 10_000;
@@ -74,8 +79,8 @@ const MAX_NOTICE: usize = 200;
 /// # Ok(()) }
 /// ```
 ///
-/// A bot can add one limit of each kind, such as [`per_user`](Self::per_user) and [`per_chat`](Self::per_chat). Install
-/// them before plugins whose middleware shouldn't see dropped updates.
+/// A bot can add one limit of each kind, such as [`per_user`](Self::per_user) and [`per_chat`](Self::per_chat). What
+/// the first one installed drops doesn't count in the next.
 #[derive(Clone, Debug)]
 #[must_use = "pass it to `Client::plugin`"]
 pub struct FloodLimit {
@@ -135,18 +140,23 @@ impl FloodLimit {
     }
 
     /// The window an update counts in. `None` when it passes uncounted.
-    fn key(&self, ctx: &UpdateContext) -> Option<Key> {
-        if !from_a_person(ctx) {
+    fn key(&self, update: &Glance<'_>) -> Option<Key> {
+        if !from_a_person(update) {
             return None;
         }
-        let sender = sender(ctx);
+        let sender = match update.kind() {
+            // Only a user counts here, not a channel it was written as.
+            UpdateKind::EphemeralMessage => update.user_id(),
+            // An anonymous admin writes as the chat itself, which names nobody. In a private chat the chat is the user.
+            _ => update.sender_id().filter(|&id| id > 0 || Some(id) != update.chat_id()),
+        };
         if sender.is_some_and(|id| self.exempt.contains(&id)) {
             return None;
         }
         Some(match self.scope {
             Scope::User => (0, sender?),
-            Scope::Chat => (ctx.chat_id()?, 0),
-            Scope::UserInChat => (ctx.chat_id()?, sender?),
+            Scope::Chat => (update.chat_id()?, 0),
+            Scope::UserInChat => (update.chat_id()?, sender?),
         })
     }
 }
@@ -173,10 +183,7 @@ impl Plugin for FloodLimit {
         // What handlers of uncounted updates get, so a `Dep<LimitInfo>` never fails.
         setup.provide(LimitInfo { remaining: self.limit, reset: Duration::ZERO });
         let limiter = Arc::new(Limiter { settings: self, windows: Mutex::default() });
-        setup.outer_middleware(move |ctx: UpdateContext, next: Next| {
-            let limiter = limiter.clone();
-            async move { limiter.check(ctx, next).await }
-        });
+        setup.gate(move |update: &mut Glance<'_>| limiter.gate(update));
         Ok(())
     }
 }
@@ -195,28 +202,19 @@ pub struct LimitInfo {
     pub reset: Duration,
 }
 
-/// Who sent the update: a user, or the channel a message was written as. `None` for an anonymous admin, who writes as
-/// the chat itself.
-fn sender(ctx: &UpdateContext) -> Option<i64> {
-    ctx.user_id().or_else(|| {
-        let message = ctx.message().or_else(|| ctx.event::<GuestMessage>().map(|guest| &guest.message))?;
-        message.sender_chat.as_ref().map(|chat| chat.id).filter(|&id| id != message.chat.id)
-    })
-}
-
 /// Whether the update is a person writing to the bot, pressing its button or querying it.
-fn from_a_person(ctx: &UpdateContext) -> bool {
-    match ctx.kind() {
-        UpdateKind::Message => ctx
-            .message()
-            .is_some_and(|m| m.service.is_none() && !m.outgoing && !m.channel_post && !m.is_automatic_forward),
-        // The account's owner writes in these chats too. The chat is the customer's, so its id tells them apart.
-        UpdateKind::BusinessMessage => {
-            ctx.message().is_some_and(|m| m.service.is_none()) && ctx.user_id() == ctx.chat_id()
+fn from_a_person(update: &Glance<'_>) -> bool {
+    match update.kind() {
+        UpdateKind::Message => {
+            !update.is_service() && !update.is_outgoing() && !update.is_channel_post() && !update.is_automatic_forward()
         }
-        UpdateKind::EphemeralMessage => ctx.event::<EphemeralMessage>().is_some_and(|m| !m.outgoing),
+        // The account's owner writes in these chats too. The chat is the customer's, so its id tells them apart.
+        UpdateKind::BusinessMessage => !update.is_service() && update.user_id() == update.chat_id(),
+        UpdateKind::EphemeralMessage => !update.is_outgoing(),
         // A new member has to get through the captcha however busy the chat is.
-        UpdateKind::CallbackQuery => ctx.callback_query().is_some_and(|q| !q.client().is_captcha_press(&q.data)),
+        UpdateKind::CallbackQuery => {
+            !update.client().is_captcha_press(&String::from_utf8_lossy(update.callback_data()))
+        }
         UpdateKind::GuestMessage | UpdateKind::InlineQuery => true,
         _ => false,
     }
@@ -228,40 +226,41 @@ struct Limiter {
 }
 
 impl Limiter {
-    async fn check(&self, mut ctx: UpdateContext, next: Next) -> Result<()> {
-        let Some(key) = self.settings.key(&ctx) else { return next.run(ctx).await };
-        let album = ctx.message().and_then(|m| m.media_group_id);
-        let can_tell = ctx.message().is_some() || ctx.callback_query().is_some();
+    /// Counts the update. A dropped one is parsed only when the bot has something to say to it.
+    fn gate(self: &Arc<Self>, update: &mut Glance<'_>) -> Gate {
+        let Some(key) = self.settings.key(update) else { return Gate::pass() };
+        let press = update.kind() == UpdateKind::CallbackQuery;
+        let can_tell = self.settings.notice.is_some()
+            && (press || matches!(update.kind(), UpdateKind::Message | UpdateKind::BusinessMessage));
+        let (album, now) = (update.media_group_id(), Instant::now());
         let verdict = {
             let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-            windows.count(&self.settings, key, album, can_tell, Instant::now())
+            windows.count(&self.settings, key, album, can_tell, now)
         };
         match verdict {
             Verdict::Pass(info) => {
-                ctx.provide(info);
-                next.run(ctx).await
+                update.provide(info);
+                Gate::pass()
             }
-            Verdict::Drop { tell } => {
-                // Ignored: where the bot can't write or a press is too old, every flood would report the same error.
-                let _ = self.refuse(&ctx, tell).await;
-                Ok(())
+            // Every press gets an answer, or its button goes on loading.
+            Verdict::Drop { tell } if tell || press => {
+                let limiter = self.clone();
+                Gate::answer(move |ctx: UpdateContext| limiter.clone().refuse(ctx, tell))
             }
+            Verdict::Drop { .. } => Gate::keep(),
         }
     }
 
     /// Answers a dropped button press, and gives the notice when it is time to `tell`.
-    async fn refuse(&self, ctx: &UpdateContext, tell: bool) -> Result<()> {
+    async fn refuse(self: Arc<Self>, ctx: UpdateContext, tell: bool) -> Result<()> {
         let notice = self.settings.notice.as_deref().filter(|_| tell);
-        if let Some(query) = ctx.callback_query() {
-            let answer = query.answer();
-            return match notice {
-                Some(text) => answer.text(text).await,
-                None => answer.await,
-            };
-        }
-        if let (Some(text), Some(message)) = (notice, ctx.message()) {
-            message.reply(text).parse_mode(ParseMode::Disabled).await?;
-        }
+        // Ignored: where the bot can't write or a press is too old, every flood would report the same error.
+        let _ = match (ctx.callback_query(), ctx.message(), notice) {
+            (Some(press), _, Some(text)) => press.answer().text(text).await,
+            (Some(press), _, None) => press.answer().await,
+            (None, Some(message), Some(text)) => message.reply(text).parse_mode(ParseMode::Disabled).await.map(drop),
+            (None, _, _) => Ok(()),
+        };
         Ok(())
     }
 }

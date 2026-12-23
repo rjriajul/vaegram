@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use vaegram::RpcError;
 use vaegram::handlers::HandlerError;
-use vaegram::plugins::{ForceJoin, Plugin, Setup};
+use vaegram::plugins::{FloodLimit, ForceJoin, Plugin, Setup};
 use vaegram::prelude::*;
 use vaegram::raw::{Serializable, base, types};
-use vaegram::test::{CallKind, Reply, Script, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser};
+use vaegram::test::{
+    CallKind, Reply, Script, TestBuilder, TestCallbackQuery, TestChat, TestMessage, TestUpdate, TestUser,
+};
 
 const USER: i64 = 7;
 const CHECK: &str = "vg:force_join:check";
@@ -100,6 +102,108 @@ async fn a_stranger_is_held_joins_presses_and_gets_through() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_it_holds_leaves_the_chats_flood_limit_and_its_notice_to_members() {
+    const STRANGER: i64 = 8;
+    let (client, script) = bot(ForceJoin::new(["@my_channel"]).groups(true));
+    client.plugin(FloodLimit::per_chat(2).on_limit("Slow down")).unwrap();
+    let pressed = Arc::new(Mutex::new(Vec::new()));
+    let log = pressed.clone();
+    client.on_callback_query(filters::all(), move |press| {
+        log.lock().unwrap().push(press.from_user.id);
+        async { Ok(()) }
+    });
+    let group = TestChat::supergroup(20);
+    script.know_chat(group.clone());
+    next_checks(&script, [outsider(), member()]);
+    for user in [STRANGER, STRANGER, STRANGER, USER, USER] {
+        script.feed(TestCallbackQuery::new(user, group.id(), 50, "menu")).await;
+    }
+    assert_eq!(*pressed.lock().unwrap(), [USER]);
+    // The member's second press is over the limit, and the notice is still there for it.
+    let notice =
+        |kind: &CallKind| matches!(kind, CallKind::AnswerCallbackQuery { text: Some(text), .. } if text == "Slow down");
+    assert_eq!(script.calls().iter().filter(|call| notice(&call.kind)).count(), 1);
+    assert_eq!(alerts(&script), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_joined_button_works_right_after_a_flood_of_held_messages() {
+    let (client, script) = bot(ForceJoin::new(["@my_channel"]));
+    client.plugin(FloodLimit::per_user(3)).unwrap();
+    next_checks(&script, [outsider(), member()]);
+    script.reply_next("messages.sendMessage", Reply::SentMessage { id: 50 });
+    for _ in 0..5 {
+        script.feed(TestMessage::private(USER, "hi")).await;
+    }
+    script.feed(TestCallbackQuery::new(USER, USER, 50, CHECK)).await;
+    assert_eq!(edited(&script), [50]);
+    script.feed(TestMessage::private(USER, "hi")).await;
+    assert_eq!(script.sent_texts(USER), [PROMPT, "served"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_joined_button_works_right_after_a_flood_of_held_presses_in_private() {
+    let (client, script) = bot(ForceJoin::new(["@my_channel"]));
+    client.plugin(FloodLimit::per_user(2)).unwrap();
+    next_checks(&script, [outsider(), member()]);
+    script.reply_next("messages.sendMessage", Reply::SentMessage { id: 50 });
+    for _ in 0..4 {
+        script.feed(TestCallbackQuery::new(USER, USER, 40, "old")).await;
+    }
+    assert_eq!(alerts(&script), 4, "every held press is told why");
+    script.feed(TestCallbackQuery::new(USER, USER, 50, CHECK)).await;
+    assert_eq!(edited(&script), [50]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_business_press_passes_even_from_someone_just_held() {
+    let (client, script) = bot(ForceJoin::new(["@my_channel"]));
+    let pressed = Arc::new(Mutex::new(0));
+    let count = pressed.clone();
+    client.on_callback_query(filters::all(), move |_| {
+        *count.lock().unwrap() += 1;
+        async { Ok(()) }
+    });
+    next_checks(&script, [outsider()]);
+    script.feed(TestMessage::private(USER, "hi")).await;
+    assert_eq!(script.sent_texts(USER), [PROMPT]);
+
+    let message = types::Message::new(40, vaegram::utils::get_peer(USER), 1, "menu".to_owned());
+    let press = types::UpdateBusinessBotCallbackQuery {
+        query_id: 1,
+        user_id: USER,
+        connection_id: "connection".to_owned(),
+        message: base::Message::Message(Box::new(message)),
+        reply_to_message: None,
+        chat_instance: 0,
+        data: Some(b"old".to_vec()),
+    };
+    let update = base::Update::UpdateBusinessBotCallbackQuery(Box::new(press));
+    let short = base::Updates::UpdateShort(Box::new(types::UpdateShort { update, date: 0 }));
+    script.feed(TestUpdate::Raw(short)).await;
+    assert_eq!(*pressed.lock().unwrap(), 1);
+    assert_eq!((checks(&script), alerts(&script)), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_sent_right_after_the_joined_button_is_served() {
+    let (client, script) = TestBuilder::new().ordered(true).scripted();
+    script.auto_reply(true).know_chat(news());
+    client.plugin(ForceJoin::new(["@my_channel"]).text(PROMPT)).unwrap();
+    client.on_message(filters::all(), |msg| async move { msg.reply("served").await });
+    next_checks(&script, [outsider(), member()]);
+    script.reply_next("messages.sendMessage", Reply::SentMessage { id: 50 });
+    script.feed(TestMessage::private(USER, "hi")).await;
+
+    // It arrives while the press is still being checked.
+    let recorder = script.recorder();
+    recorder.dispatch(TestCallbackQuery::new(USER, USER, 50, CHECK)).await;
+    recorder.dispatch(TestMessage::private(USER, "/start")).await;
+    recorder.settle().await;
+    assert_eq!(script.sent_texts(USER), [PROMPT, "served"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_lie_is_refused_and_the_prompt_is_not_repeated_for_each_update() {
     let (_client, script) = bot(ForceJoin::new(["@my_channel"]));
     next_checks(&script, [outsider(), outsider(), outsider()]);
@@ -162,6 +266,17 @@ async fn exempt_users_and_groups_are_not_checked() {
     script.feed(TestMessage::in_chat(group.clone(), TestUser::new(8), "hi")).await;
     assert_eq!(script.sent_texts(USER), ["served"]);
     assert_eq!(script.sent_texts(group.id()), ["served"]);
+    assert_eq!(checks(&script), 0);
+}
+
+#[tokio::test]
+async fn bots_and_payments_are_not_checked() {
+    let (_client, script) = bot(ForceJoin::new(["@my_channel"]).groups(true));
+    let group = TestChat::supergroup(20);
+    script.feed(TestMessage::in_chat(group.clone(), TestUser::new(8).bot(true), "hi")).await;
+    script.feed(TestMessage::successful_payment(USER, "XTR", 5, "order", "charge")).await;
+    assert_eq!(script.sent_texts(group.id()), ["served"]);
+    assert_eq!(script.sent_texts(USER), ["served"]);
     assert_eq!(checks(&script), 0);
 }
 

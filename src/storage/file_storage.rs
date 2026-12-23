@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::engine::{PeerRecord, Storage, StorageFuture, StorageReporter, StoredState};
 use super::memory_storage::Tables;
-use super::{Reports, SessionData, create_private, file_format, write_private};
+use super::{Reports, SessionData, create_private, file_format, remove_unfinished, write_private};
 
 const MIN_COMPACT: usize = 1 << 20;
 
@@ -77,10 +77,17 @@ impl FileStorage {
         f(&mut open, &self.path).map_err(|e| self.named(e))
     }
 
-    fn read(&self, open: &mut Open) -> io::Result<()> {
+    /// Holds the lock from here on, and clears away a rewrite that a crash cut short.
+    fn hold(&self, open: &mut Open) -> io::Result<()> {
         if open.lock.is_none() {
             open.lock = Some(lock_file(&self.path)?);
+            remove_unfinished(&self.path);
         }
+        Ok(())
+    }
+
+    fn read(&self, open: &mut Open) -> io::Result<()> {
+        self.hold(open)?;
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -224,9 +231,7 @@ impl Storage for FileStorage {
     fn delete(&self) -> StorageFuture<'_, ()> {
         Box::pin(async move {
             let mut open = self.lock();
-            if open.lock.is_none() {
-                open.lock = Some(lock_file(&self.path).map_err(|e| self.named(e))?);
-            }
+            self.hold(&mut open).map_err(|e| self.named(e))?;
             open.handle = None;
             // A failed unlink leaves the lock in place: the file is still there, and still ours.
             super::delete(&self.path).map_err(|e| self.named(e))?;
@@ -258,6 +263,10 @@ impl Storage for FileStorage {
     fn save_state<'a>(&'a self, state: &'a StoredState) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             self.with(|open, path| {
+                // `run` saves the state as it stops and the client saves it again as it closes.
+                if open.tables.state.as_ref() == Some(state) {
+                    return Ok(());
+                }
                 FileStorage::append(open, path, |b| file_format::state(b, state))?;
                 open.tables.state = Some(state.clone());
                 self.compact_if_due(open, path);
@@ -425,6 +434,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(reports.len(), 1, "{reports:?}");
         assert!(reports[0].contains("couldn't compact the session file"), "{reports:?}");
+    }
+
+    // Killed between writing the new file and renaming it over the old one: the copy of the login stayed for good.
+    #[tokio::test]
+    async fn a_rewrite_cut_short_by_a_crash_is_cleared_away() {
+        let dir = temp_dir("unfinished");
+        let storage = FileStorage::new(dir.join("bot"));
+        storage.save_session(&session()).await.unwrap();
+        storage.close().await.unwrap();
+        let theirs = ["bot.session.tmp", "bot.session.0123456789abcdef", "bot2.session.0123456789abcdef.tmp"];
+        for name in ["bot.session.0123456789abcdef.tmp"].iter().chain(&theirs) {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let opened = storage.open().await;
+        let mut names: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        opened.unwrap();
+        let mut expected: Vec<&str> = ["bot.session", "bot.session.lock"].into_iter().chain(theirs).collect();
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[tokio::test]

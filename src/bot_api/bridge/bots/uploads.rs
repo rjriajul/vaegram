@@ -9,7 +9,7 @@ use super::parse;
 use crate::Client;
 use crate::bot_api::bridge::{Transport, unsupported};
 use crate::bot_api::convert::{self, Peers, int};
-use crate::bot_api::input_file::{Attachment, marker};
+use crate::bot_api::input_file::{Attachment, Contents, marker};
 use crate::bot_api::raw::types as bot;
 use crate::dispatcher::Entities;
 use crate::enums::{FileType, MaskPointType, StickerFormat, StickerType};
@@ -66,7 +66,7 @@ impl Transport {
             None if public => return Err(unsupported("the public profile photo of a bot")),
             None => ("setMyProfilePhoto", json!({ "photo": photo })),
         };
-        self.api.call_with_files::<Value>(method, body, files).await?;
+        self.api.call_with_files::<Value>(method, &body, &files).await?;
         Ok(())
     }
 
@@ -87,7 +87,7 @@ impl Transport {
         body.insert("active_period".into(), active_period.into());
         flag(&mut body, "post_to_chat_page", post_to_chat_page);
         flag(&mut body, "protect_content", protect_content);
-        let posted = self.api.call_with_files::<Value>("postStory", Value::Object(body), files).await?;
+        let posted = self.send_files(client, "postStory", &Value::Object(body), &files).await?;
         let mut posted = self.story(client, posted)?;
         posted.expire_date = posted.date.saturating_add(active_period);
         posted.caption = Some(caption).filter(|caption| !caption.is_empty());
@@ -108,7 +108,7 @@ impl Transport {
         let text = (caption.as_str(), entities.as_slice());
         let mut body = story_body(&mut files, connection, content, text, areas, self.me()).await?;
         body.insert("story_id".into(), story_id.into());
-        let edited = self.api.call_with_files::<Value>("editStory", Value::Object(body), files).await?;
+        let edited = self.send_files(client, "editStory", &Value::Object(body), &files).await?;
         let mut edited = self.story(client, edited)?;
         edited.caption = Some(caption).filter(|caption| !caption.is_empty());
         edited.is_edited = true;
@@ -131,7 +131,7 @@ impl Transport {
         body.insert("active_period".into(), active_period.into());
         flag(&mut body, "post_to_chat_page", post_to_chat_page);
         flag(&mut body, "protect_content", protect_content);
-        let posted = self.call("repostStory", Value::Object(body)).await?;
+        let posted = self.send_files(client, "repostStory", &Value::Object(body), &[]).await?;
         let mut posted = self.story(client, posted)?;
         posted.expire_date = posted.date.saturating_add(active_period);
         posted.forward_from_story_id = Some(from_story_id);
@@ -169,7 +169,7 @@ impl Transport {
             "sticker": attach(&mut files, file).await?,
             "sticker_format": sticker_format(file.mime_type()),
         });
-        let uploaded: File = self.api.call_with_files("uploadStickerFile", body, files).await?;
+        let uploaded: File = self.api.call_with_files("uploadStickerFile", &body, &files).await?;
         let id = FileId::decode(&uploaded.file_id)
             .map_err(|_| Error::Unexpected("uploadStickerFile returned a bad file id"))?;
         let sticker = types::DocumentAttributeSticker {
@@ -224,7 +224,7 @@ impl Transport {
         body.insert("stickers".into(), Value::Array(list));
         body.insert("sticker_type".into(), sticker_type.into());
         flag(&mut body, "needs_repainting", needs_repainting);
-        self.api.call_with_files::<Value>("createNewStickerSet", Value::Object(body), files).await?;
+        self.api.call_with_files::<Value>("createNewStickerSet", &Value::Object(body), &files).await?;
         self.sticker_set(name).await
     }
 
@@ -238,7 +238,7 @@ impl Transport {
         let mut files = Vec::new();
         let sticker = input_sticker_json(&mut files, sticker).await?;
         let body = json!({ "user_id": user_id, "name": name, "sticker": sticker });
-        self.api.call_with_files::<Value>("addStickerToSet", body, files).await?;
+        self.api.call_with_files::<Value>("addStickerToSet", &body, &files).await?;
         self.sticker_set(name).await
     }
 
@@ -253,7 +253,7 @@ impl Transport {
         let mut files = Vec::new();
         let sticker = input_sticker_json(&mut files, sticker).await?;
         let body = json!({ "user_id": user_id, "name": name, "old_sticker": old.file_id, "sticker": sticker });
-        self.api.call_with_files::<Value>("replaceStickerInSet", body, files).await?;
+        self.api.call_with_files::<Value>("replaceStickerInSet", &body, &files).await?;
         self.sticker_set(name).await
     }
 
@@ -335,20 +335,17 @@ impl Transport {
             body.insert("thumbnail".into(), attach(&mut files, file).await?);
         }
         body.insert("format".into(), format.into());
-        self.api.call_with_files::<Value>("setStickerSetThumbnail", Value::Object(body), files).await?;
+        self.api.call_with_files::<Value>("setStickerSetThumbnail", &Value::Object(body), &files).await?;
         self.sticker_set(name).await
     }
 }
 
 /// Reads `upload` into `files` and returns what names it in the request.
 async fn attach(files: &mut Vec<Attachment>, upload: Upload<'_>) -> Result<Value> {
-    let data = match upload {
-        Upload::Path(path) => tokio::fs::read(path).await?,
-        Upload::Bytes { data, .. } => data.to_vec(),
-    };
+    let contents = Contents::of(upload).await?;
     let key = format!("file{}", files.len());
     let value = marker(&key);
-    files.push((key, upload.name().to_owned(), data));
+    files.push((key, upload.name().to_owned(), contents));
     Ok(value)
 }
 

@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{done, no_updates, parse};
+use super::{done, no_updates};
 use crate::bot_api::bridge::{Transport, options, reply_parameters, unsupported};
 use crate::bot_api::convert::{self, Peers, int};
 use crate::bot_api::raw::types as bot;
@@ -89,8 +89,8 @@ impl Transport {
             body.insert("message_effect_id".into(), effect.to_string().into());
         }
         invoice_json(&r.media, &mut body, true)?;
-        let sent = self.call("sendInvoice", Value::Object(body)).await?;
-        self.sent(vec![sent], false)
+        let sent = self.ask("sendInvoice", Value::Object(body)).await?;
+        Ok(self.sent(sent, false))
     }
 
     async fn create_invoice_link(&self, body: &[u8], connection: Option<&str>) -> Result<Vec<u8>> {
@@ -100,7 +100,7 @@ impl Transport {
             out.insert("business_connection_id".into(), connection.into());
         }
         invoice_json(&r.invoice_media, &mut out, false)?;
-        let url: String = parse(self.call("createInvoiceLink", Value::Object(out)).await?)?;
+        let url: String = self.ask("createInvoiceLink", Value::Object(out)).await?;
         Ok(types::payments::ExportedInvoice { url }.to_bytes())
     }
 
@@ -146,13 +146,12 @@ impl Transport {
         if !matches!(r.peer, base::InputPeer::InputPeerSelf) {
             return Err(unsupported("the Star balance of another chat"));
         }
-        let balance = match connection {
+        let balance: StarAmount = match connection {
             Some(connection) => {
-                self.call("getBusinessAccountStarBalance", json!({ "business_connection_id": connection })).await?
+                self.ask("getBusinessAccountStarBalance", json!({ "business_connection_id": connection })).await?
             }
-            None => self.call("getMyStarBalance", json!({})).await?,
+            None => self.ask("getMyStarBalance", json!({})).await?,
         };
-        let balance: StarAmount = parse(balance)?;
         Ok(stars_status(&balance, None, None).to_bytes())
     }
 
@@ -223,7 +222,7 @@ impl Transport {
             }
         };
         let body = json!({ "offset": offset, "limit": r.limit });
-        let page: Transactions = parse(self.call("getStarTransactions", body).await?)?;
+        let page: Transactions = self.ask("getStarTransactions", body).await?;
         let read = page.transactions.len();
         let mut peers = Peers::new(self.me());
         let mut history = Vec::with_capacity(read);

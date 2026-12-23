@@ -370,14 +370,15 @@ impl HybridStorage {
             pending.epoch
         };
         let writing = self.shared.remote.lock().await;
-        self.local.delete().await?;
+        // A local side that can't delete is no reason to leave the login on the remote.
+        let local = self.local.delete().await;
         match self.remote.delete().await {
             Ok(()) => {
                 let mut pending = self.shared.pending();
                 if pending.epoch == epoch {
                     pending.queue.delete = false;
                 }
-                Ok(())
+                local
             }
             Err(e) => {
                 drop(writing);
@@ -581,6 +582,22 @@ mod tests {
 
     fn state(owner: i64) -> StoredState {
         StoredState::new(owner, Salt { value: 1, time_offset: 0 }, None)
+    }
+
+    // The remote's login outlived the log-out, and closing waited its whole timeout for a delete nothing had started.
+    #[tokio::test]
+    async fn a_local_delete_that_fails_still_deletes_on_the_remote() {
+        let (local, remote) = (Arc::new(Remote::default()), Arc::new(MemoryStorage::new()));
+        let hybrid = HybridStorage::new(remote.clone()).local(local.clone());
+        hybrid.open().await.unwrap();
+        hybrid.save_session(&session(7)).await.unwrap();
+        local.down.store(true, Ordering::SeqCst);
+        assert!(hybrid.delete().await.is_err(), "the local failure was hidden");
+        assert!(remote.load_session().await.unwrap().is_none(), "the login is still on the remote");
+        local.down.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        hybrid.close().await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     #[tokio::test]

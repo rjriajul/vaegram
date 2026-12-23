@@ -167,9 +167,14 @@ impl<T> Pred<T> {
             &Pred::ChatKinds(mask) => f.chat.is_some_and(|c| mask & (1 << c as u8) != 0),
             Pred::Chats(ids) => ids.binary_search(&f.chat_id).is_ok(),
             Pred::Users(ids) => ids.binary_search(&f.sender_id).is_ok(),
-            Pred::Commands { prefixes, names, case_sensitive } => prefixes.parse(f.text).is_some_and(|c| {
-                c.is_for(f.me)
-                    && names.iter().any(|n| if *case_sensitive { **n == *c.name } else { same_text(n, c.name) })
+            Pred::Commands { prefixes, names, case_sensitive } => prefixes.strip(f.text).is_some_and(|body| {
+                // A bot tests one command against the filters of all its handlers, and the first letter rules most
+                // of them out before the command is read.
+                names.iter().any(|n| first_lower(n) == first_lower(body))
+                    && Command::read(body).is_some_and(|c| {
+                        c.is_for(f.me)
+                            && names.iter().any(|n| if *case_sensitive { **n == *c.name } else { same_text(n, c.name) })
+                    })
             }),
             Pred::TextPrefix(p) => f.text.starts_with(&**p),
             Pred::Data(d) => f.data == &**d,
@@ -334,12 +339,18 @@ pub(crate) enum Prefixes {
 }
 
 impl Prefixes {
-    fn parse<'a>(&self, text: &'a str) -> Option<Command<'a>> {
+    /// `text` after the prefix that starts it.
+    fn strip<'a>(&self, text: &'a str) -> Option<&'a str> {
         match self {
-            Prefixes::Chars(set) => Command::parse(text, set),
-            Prefixes::Strings(list) => Command::parse_prefixed(text, list),
+            Prefixes::Chars(set) => Command::body(text, set),
+            Prefixes::Strings(list) => Command::body_prefixed(text, list),
         }
     }
+}
+
+/// The first character of `text` lowercased, as [`same_text`] sees it.
+fn first_lower(text: &str) -> Option<char> {
+    text.chars().next()?.to_lowercase().next()
 }
 
 /// Whether the two are equal once lowercased, in any script. Works char by char, so it allocates nothing.

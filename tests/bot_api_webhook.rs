@@ -231,6 +231,59 @@ async fn a_repeat_of_an_update_still_waiting_for_room_is_not_called_taken() {
 }
 
 #[tokio::test]
+async fn a_delivery_telegram_hung_up_on_is_taken_the_next_time() {
+    let stub = Stub::start().await;
+    let builder = Client::builder("bot_api_webhook", 1, "hash").bot_api(TOKEN).bot_api_url(&stub.url);
+    let client = builder.updates_capacity(1).start().await.unwrap();
+    let (gate, mut started) = hold_start(&client);
+    let webhook = client.webhook(SECRET).unwrap();
+    let runner = webhook.clone();
+    let run = tokio::spawn(async move { runner.run().await });
+    started.recv().await.unwrap();
+
+    assert_eq!(deliver(&webhook, &message(1, "one")).await, WebhookResponse::Accepted);
+    // The queue is full, and the connection goes away while the second waits for room.
+    let (body, headers) = (message(2, "two"), [(HEADER, SECRET)]);
+    let hung_up = tokio::time::timeout(Duration::from_millis(100), webhook.handle(&body, headers)).await;
+    assert!(hung_up.is_err(), "the queue had room");
+
+    gate.notify_one();
+    assert_eq!(deliver(&webhook, &body).await, WebhookResponse::Accepted);
+
+    client.stop();
+    tokio::time::timeout(Duration::from_secs(10), run).await.expect("run didn't stop").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_stopping_run_leaves_new_updates_to_telegram() {
+    let stub = Stub::start().await;
+    let client = Client::builder("bot_api_webhook", 1, "hash").bot_api(TOKEN).bot_api_url(&stub.url);
+    let client = client.start().await.unwrap();
+    let (busy, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (began, held) = (busy.clone(), release.clone());
+    client.on_message(filters::all(), move |_| {
+        let (began, held) = (began.clone(), held.clone());
+        async move {
+            began.notify_one();
+            held.notified().await;
+            Ok::<_, vaegram::Error>(())
+        }
+    });
+    let webhook = client.webhook(SECRET).unwrap();
+    let runner = webhook.clone();
+    let run = tokio::spawn(async move { runner.run().await });
+    assert_eq!(deliver(&webhook, &message(1, "one")).await, WebhookResponse::Accepted);
+    busy.notified().await;
+
+    // Stopped with a handler still running: nothing takes from the queue any more.
+    client.stop();
+    let late = webhook.handle(&message(2, "two"), [(HEADER, SECRET)]).await;
+    assert_eq!(late, WebhookResponse::Unavailable, "an update nobody will handle was taken");
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), run).await.expect("run didn't stop").unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_refused_webhook_run_leaves_a_polling_run_polling() {
     let mut stub = Stub::start().await;
     let (client, _texts) = client(&stub.url).await;

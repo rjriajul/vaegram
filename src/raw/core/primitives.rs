@@ -88,17 +88,14 @@ impl Serializable for Vec<u8> {
     }
 }
 
-fn read_bytes<'a>(buf: &mut &'a [u8]) -> Result<&'a [u8], Error> {
-    let (len, header) = match take(buf, 1)?[0] {
-        254 => {
-            let b = take(buf, 3)?;
-            (u32::from_le_bytes([b[0], b[1], b[2], 0]) as usize, 4)
-        }
-        n => (n as usize, 1),
+pub(super) fn read_bytes<'a>(buf: &mut &'a [u8]) -> Result<&'a [u8], Error> {
+    let (len, header) = match **buf {
+        [254, a, b, c, ..] => (u32::from_le_bytes([a, b, c, 0]) as usize, 4),
+        [254, ..] | [] => return Err(Error::UnexpectedEof),
+        [n, ..] => (n as usize, 1),
     };
-    let data = take(buf, len)?;
-    take(buf, (4 - (header + len) % 4) % 4)?;
-    Ok(data)
+    let padded = take(buf, (header + len).next_multiple_of(4))?;
+    Ok(&padded[header..header + len])
 }
 
 impl Deserializable for Vec<u8> {
@@ -115,7 +112,12 @@ impl Serializable for String {
 
 impl Deserializable for String {
     fn deserialize(buf: &mut &[u8]) -> Result<Self, Error> {
-        Ok(String::from_utf8_lossy(read_bytes(buf)?).into_owned())
+        let bytes = read_bytes(buf)?;
+        // The lossy conversion decodes one character at a time, so text that is valid, nearly all of it, skips it.
+        Ok(match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        })
     }
 }
 

@@ -134,7 +134,10 @@ impl Client {
         let stopped = crate::observe::untagged(dispatcher.run(&mut *self.0.updates.lock().await)).await;
         // Asked after the dispatcher stopped: a poll refused for good stopped it and left its error.
         #[cfg(feature = "bot-api")]
-        let failed = polling.and_then(|polling| polling.failure());
+        let failed = match polling {
+            Some(polling) => polling.finish().await,
+            None => None,
+        };
         // Dropped first, so the update state is back in the client when the stop hook runs.
         drop(dispatcher);
         crate::observe::untagged(self.lifecycle_hook(UpdateKind::Stop)).await;

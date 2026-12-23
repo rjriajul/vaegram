@@ -484,10 +484,31 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
+    /// A whole packet that came in with one already returned, if there is one.
+    pub(crate) fn buffered(&mut self) -> Result<Option<Vec<u8>>> {
+        self.framing.decode(&mut self.buf)
+    }
+
+    /// The next packet if the whole of it is here already.
+    pub(crate) async fn recv_now(&mut self) -> Option<Result<Vec<u8>>> {
+        // Unconstrained, as a task that used up its turn would read a full socket as an empty one.
+        let mut packet = std::pin::pin!(tokio::task::unconstrained(self.recv()));
+        let poll = |cx: &mut Context<'_>| match packet.as_mut().poll(cx) {
+            Poll::Ready(packet) => Poll::Ready(Some(packet)),
+            Poll::Pending => Poll::Ready(None),
+        };
+        std::future::poll_fn(poll).await
+    }
+
+    /// How long the part of a packet that is here takes to come in at MIN_RATE; zero between packets.
+    pub(crate) fn partial(&self) -> Duration {
+        at_min_rate(self.buf.unread().len() as u64)
+    }
+
     /// Cancel-safe: bytes wait in the buffer until a whole packet is there.
     pub(crate) async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
-            if let Some(packet) = self.framing.decode(&mut self.buf)? {
+            if let Some(packet) = self.buffered()? {
                 return Ok(packet);
             }
             let buf = self.buf.make_room();

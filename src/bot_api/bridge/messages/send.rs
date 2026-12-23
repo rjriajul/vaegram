@@ -9,7 +9,7 @@ use crate::Client;
 use crate::bot_api::bridge::{Transport, options, reply_parameters, unsupported};
 use crate::bot_api::client::invalid;
 use crate::bot_api::convert::{self, Peers, int};
-use crate::bot_api::media::Files;
+use crate::bot_api::media::{Files, retrying};
 use crate::bot_api::raw::types as bot;
 use crate::enums::{MediaKind, ParseMode};
 use crate::errors::{Error, Result};
@@ -125,8 +125,8 @@ impl Transport {
             _ => return Ok(None),
         };
         self.media_send_fields(&mut body, &r, business)?;
-        let sent = self.call(method, Value::Object(body)).await?;
-        Ok(Some(self.updates(vec![sent], false)?.to_bytes()))
+        let sent = self.ask(method, Value::Object(body)).await?;
+        Ok(Some(self.sent(sent, false)))
     }
 
     /// The fields every send of `messages.sendMedia` shares: the chat, business connection, flags, reply, keyboard
@@ -214,10 +214,10 @@ impl Transport {
         };
         let mut body = self.friendly_send_fields(client, chat_id, &options).await?;
         body.insert("rich_message".into(), rich_message(&rich)?);
-        let sent = self.call("sendRichMessage", Value::Object(body)).await?;
+        let sent = retrying(client, "sendRichMessage", || self.ask("sendRichMessage", body.clone().into())).await?;
         let (text, sent_rich) = RichMessage::sent(rich);
         let mut peers = Peers::new(self.me());
-        let mut raw = self.sent_message(sent, &mut peers)?;
+        let mut raw = self.sent_message(sent, &mut peers);
         if raw.message.is_empty() {
             raw.message = text;
         }
@@ -298,8 +298,7 @@ impl Transport {
         }
         options(&mut body, r.silent, r.noforwards, false);
         flag(&mut body, "remove_caption", r.drop_media_captions);
-        let copied = self.call("copyMessages", Value::Object(body)).await?;
-        let copied: Vec<bot::MessageId> = serde_json::from_value(copied).map_err(invalid)?;
+        let copied: Vec<bot::MessageId> = self.ask("copyMessages", Value::Object(body)).await?;
         let copies: Vec<i32> = copied.iter().map(|m| int(m.message_id)).collect();
         for &id in &copies {
             let mut raw = types::Message::new(id, get_peer(to), int(now()), String::new());
@@ -378,7 +377,7 @@ impl Transport {
         let id = sent["ephemeral_message_id"].as_i64().map(int);
         let receiver = receiver.or_else(|| sent["receiver_user"]["id"].as_i64());
         let mut peers = Peers::new(me);
-        let raw = self.sent_message(sent, &mut peers)?;
+        let raw = self.sent_message(serde_json::from_value(sent).map_err(invalid)?, &mut peers);
         let chat_id = get_peer_id(&raw.peer_id);
         let message = types::EphemeralMessage {
             out: true,
@@ -443,8 +442,8 @@ impl Transport {
             items.push(paid_item(&mut files, item).await?);
         }
         body.insert("media".into(), Value::Array(items));
-        let sent: Value = self.api.call_with_files("sendPaidMedia", Value::Object(body), files.0).await?;
-        let updates = base::Updates::Updates(Box::new(self.updates(vec![sent], false)?));
+        let sent = self.send_files(client, "sendPaidMedia", &Value::Object(body), &files.0).await?;
+        let updates = base::Updates::Updates(Box::new(self.updates(vec![sent], false)));
         Message::from_updates(client, updates, Message::request(chat_id, String::new(), None))
     }
 }

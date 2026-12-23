@@ -5,6 +5,7 @@ use crate::enums::ParseMode;
 use crate::parser::{self, Kind, Span};
 use crate::raw::base;
 use crate::types::MessageEntity;
+use crate::utils::utf16_len;
 
 /// Text with formatting entities, built piece by piece or parsed from HTML or Markdown.
 ///
@@ -57,7 +58,12 @@ impl Text {
 
     pub(crate) fn from_raw(text: &str, entities: &[base::MessageEntity]) -> Text {
         let spans = entities.iter().filter_map(Span::read).collect();
-        Text { text: text.into(), len: text.encode_utf16().count() as i32, spans, unparsed: false }
+        Text { text: text.into(), len: utf16_len(text) as i32, spans, unparsed: false }
+    }
+
+    /// An empty `Text` with room for `bytes` bytes.
+    pub(crate) fn with_capacity(bytes: usize) -> Text {
+        Text { text: String::with_capacity(bytes), ..Text::default() }
     }
 
     /// Appends `text` without adding formatting. Entities already on `text` are kept.
@@ -213,7 +219,8 @@ impl Text {
     }
 
     pub(crate) fn push_str(&mut self, s: &str) {
-        s.chars().for_each(|c| self.push(c));
+        self.text.push_str(s);
+        self.len += utf16_len(s) as i32;
     }
 
     pub(crate) fn span(&mut self, kind: Kind, start: i32) {
@@ -243,7 +250,7 @@ impl Text {
         }
         self.spans.retain(|s| s.end > s.start);
         self.text = self.text[lead_bytes..].trim_end().to_string();
-        self.len = self.text.encode_utf16().count() as i32;
+        self.len = end - lead;
         self
     }
 
@@ -307,8 +314,11 @@ impl Text {
         let mut cut = preferred.or(hard).unwrap_or((self.text.len(), self.len));
         let through = |s: &&Span, cut: i32| s.kind.is_atomic() && s.start < cut && cut < s.end;
         while let Some(s) = self.spans.iter().find(|s| through(s, cut.1)) {
-            if s.start > start {
-                cut = self.boundary((byte, start), s.start);
+            // Entities as received can start inside the surrogate pair the part starts with: cutting there would leave
+            // the part empty, and the next one the same, for ever.
+            let before = self.boundary((byte, start), s.start);
+            if before.1 > start {
+                cut = before;
                 continue;
             }
             // A span the part starts with stays whole when it fits; only a longer one is cut.
@@ -332,7 +342,7 @@ impl Text {
 
 impl From<String> for Text {
     fn from(text: String) -> Self {
-        let len = text.encode_utf16().count() as i32;
+        let len = utf16_len(&text) as i32;
         Text { text, len, spans: Vec::new(), unparsed: true }
     }
 }
@@ -498,6 +508,13 @@ mod tests {
         assert_eq!(texts(&Text::new().split(4096)), [""]);
         let long = Text::from("word ".repeat(2000)).split(4096);
         assert_eq!(long.iter().map(Text::len).collect::<Vec<_>>(), [4095, 4095, 1810]);
+    }
+
+    #[test]
+    fn a_split_goes_on_past_an_entity_inside_a_surrogate_pair() {
+        let emoji = crate::raw::types::MessageEntityCustomEmoji { offset: 1, length: 9, document_id: 7 };
+        let text = Text::from_raw("😀aaaaaaaaaa", &[E::MessageEntityCustomEmoji(Box::new(emoji))]);
+        assert_eq!(texts(&text.split(5)), ["😀aaa", "aaaaa", "aa"]);
     }
 
     #[test]

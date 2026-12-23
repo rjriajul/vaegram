@@ -244,7 +244,11 @@ fn decode_peer(mut b: &[u8]) -> Option<PeerRecord> {
     p.updated = i64::from_le_bytes(take(&mut b)?);
     p.phone_number = Some(take_str(&mut b)?).filter(|phone| !phone.is_empty());
     let [count] = take::<1>(&mut b)?;
-    p.usernames = (0..count).map(|_| take_str(&mut b)).collect::<Option<_>>()?;
+    // Sized to the count: `collect` would make room for four, in memory for as long as the session is open.
+    p.usernames.reserve_exact(count as usize);
+    for _ in 0..count {
+        p.usernames.push(take_str(&mut b)?);
+    }
     b.is_empty().then_some(p)
 }
 

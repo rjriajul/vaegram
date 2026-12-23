@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{done, parse};
+use super::done;
 use crate::bot_api::bridge::{Transport, unsupported};
 use crate::bot_api::convert::int;
 use crate::bot_api::raw::types as bot;
@@ -86,7 +86,7 @@ impl Transport {
     /// The set named `name` as TL's `messages.stickerSet`. The Bot API gives a set no id or access hash, so both
     /// are 0, and each sticker's emoji is the one pack it is in.
     pub(crate) async fn sticker_set(&self, name: &str) -> Result<base::messages::StickerSet> {
-        let set: Set = parse(self.call("getStickerSet", json!({ "name": name })).await?)?;
+        let set: Set = self.ask("getStickerSet", json!({ "name": name })).await?;
         let mut documents = Vec::with_capacity(set.stickers.len());
         let mut packs: Vec<(String, Vec<i64>)> = Vec::new();
         for sticker in &set.stickers {
@@ -131,8 +131,7 @@ impl Transport {
     async fn custom_emoji_stickers(&self, body: &[u8]) -> Result<Vec<u8>> {
         let r = f::messages::GetCustomEmojiDocuments::from_bytes(body)?;
         let ids: Vec<String> = r.document_id.iter().map(i64::to_string).collect();
-        let stickers: Vec<Sticker> =
-            parse(self.call("getCustomEmojiStickers", json!({ "custom_emoji_ids": ids })).await?)?;
+        let stickers: Vec<Sticker> = self.ask("getCustomEmojiStickers", json!({ "custom_emoji_ids": ids })).await?;
         let documents: Vec<base::Document> = stickers.iter().filter_map(sticker_document).collect();
         Ok(documents.to_bytes())
     }

@@ -20,22 +20,29 @@ pub struct Command<'a> {
 
 impl<'a> Command<'a> {
     pub(crate) fn parse(text: &'a str, prefixes: &str) -> Option<Command<'a>> {
-        let mut chars = text.chars();
-        if !prefixes.contains(chars.next()?) {
-            return None;
-        }
-        Command::read(chars.as_str())
+        Command::read(Command::body(text, prefixes)?)
     }
 
-    /// The longest of `prefixes` that starts `text` starts the command; empty prefixes never match.
     pub(crate) fn parse_prefixed<S: AsRef<str>>(text: &'a str, prefixes: &[S]) -> Option<Command<'a>> {
-        let len =
-            prefixes.iter().map(AsRef::as_ref).filter(|p| !p.is_empty() && text.starts_with(p)).map(str::len).max()?;
-        Command::read(&text[len..])
+        Command::read(Command::body_prefixed(text, prefixes)?)
     }
 
-    /// A name is 1 to 32 letters, digits or underscores, so `/usr/bin/python3:` or `/start:` is no command.
-    fn read(body: &'a str) -> Option<Command<'a>> {
+    /// `text` after its first character, when that is one of `prefixes`.
+    pub(crate) fn body(text: &'a str, prefixes: &str) -> Option<&'a str> {
+        let mut chars = text.chars();
+        let first = chars.next()?;
+        prefixes.chars().any(|prefix| prefix == first).then_some(chars.as_str())
+    }
+
+    /// `text` after the longest of `prefixes` that starts it; empty prefixes never match.
+    pub(crate) fn body_prefixed<S: AsRef<str>>(text: &'a str, prefixes: &[S]) -> Option<&'a str> {
+        let starts = prefixes.iter().map(AsRef::as_ref).filter(|p| !p.is_empty() && text.starts_with(p));
+        starts.map(str::len).max().map(|len| &text[len..])
+    }
+
+    /// Reads the command whose prefix was taken off `body`. A name is 1 to 32 letters, digits or underscores, so
+    /// `/usr/bin/python3:` or `/start:` is no command.
+    pub(crate) fn read(body: &'a str) -> Option<Command<'a>> {
         let (first, rest) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
         let (name, bot) = match first.split_once('@') {
             Some((name, bot)) => (name, Some(bot)),

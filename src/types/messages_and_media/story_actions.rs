@@ -97,6 +97,8 @@ mod tests {
 
         let _ = story.edit_media(InputStoryContent::photo(Upload::bytes("a.jpg", b"x"))).await;
         assert_eq!(rx.try_recv().unwrap()[..4], upload::SaveFilePart::CONSTRUCTOR_ID.to_le_bytes());
+        // The part again, since nothing answers it.
+        while rx.try_recv().is_ok() {}
 
         let _ = story.edit_caption("<i>new</i>").html().await;
         let italic = types::MessageEntityItalic { offset: 0, length: 3 };
