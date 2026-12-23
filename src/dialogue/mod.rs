@@ -72,5 +72,7 @@ pub use key::{DialogueKey, Scope};
 pub use memory::DialogueMemoryStorage;
 pub use router::DialogueRouter;
 pub use storage::{DialogueRecord, DialogueStorage};
+#[cfg(feature = "plugins")]
+pub(crate) use {key::sender, locks::KeyLocks};
 
 pub use crate::filters::StateFilter;

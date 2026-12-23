@@ -882,6 +882,8 @@ pub(crate) struct InnerFields {
     // The last app config `get_app_config` got; its hash lets Telegram answer "not modified".
     pub(crate) app_config: Mutex<Option<AppConfig>>,
     pub(crate) conversations: crate::conversation::Registry,
+    #[cfg(feature = "plugins")]
+    pub(crate) plugins: RwLock<crate::plugins::Installed>,
 }
 
 /// [`InnerFields`] with `Send` and `Sync` stated rather than worked out: every friendly type holds a `Client`, and
@@ -1025,6 +1027,8 @@ impl Inner {
             fetch: Fetch::default(),
             app_config: Mutex::new(None),
             conversations: Default::default(),
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
         })
     }
 }
@@ -1377,9 +1381,9 @@ impl Client {
         self.0.events.on_link(Arc::new(move |up| {
             let Some(inner) = client.upgrade() else { return };
             let kind = if up { UpdateKind::Connect } else { UpdateKind::Disconnect };
-            let hook = inner.handlers.current().hooks.get(kind);
-            if let Some(hook) = hook {
-                tokio::spawn(run_hook(Client(inner, None), kind, hook));
+            let hooks = inner.handlers.current().hooks.get(kind);
+            for hook in hooks {
+                tokio::spawn(run_hook(Client(inner.clone(), None), kind, hook));
             }
         }));
     }

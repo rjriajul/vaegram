@@ -74,6 +74,7 @@ full = [
     "bot-api",
     "webhook-server",
     "macros",
+    "plugins",
     "metrics",
     "opentelemetry",
     "regex",
@@ -108,6 +109,9 @@ bot-api = ["dep:reqwest", "dep:http-body", "dep:serde", "dep:serde_json", "dep:r
 webhook-server = ["bot-api", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 # `#[derive(BotCommands)]`, the `commands::BotCommands` trait written from an enum.
 macros = ["dep:vaegram-macros"]
+# `Client::plugin` and the ready-made plugins in `plugins`.
+# Beta: may change in any release.
+plugins = []
 # Observability.
 metrics = ["dep:metrics"]
 opentelemetry = ["dep:opentelemetry"]
@@ -149,6 +153,10 @@ required-features = ["webhook-server"]
 [[example]]
 name = "command_derive"
 required-features = ["macros"]
+
+[[example]]
+name = "plugins"
+required-features = ["plugins"]
 
 [[test]]
 name = "command_derive"

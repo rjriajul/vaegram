@@ -23,6 +23,8 @@ pub(crate) use events::Affected;
 pub use events::Events;
 #[cfg(not(feature = "unstable-raw"))]
 pub(crate) use events::Events;
+#[cfg(feature = "plugins")]
+pub(crate) use events::{ErrorWatcher, Watcher};
 pub use internals::data_center::Dc;
 pub use rate_limiter::{ChatRateLimits, RateCategory, RateLimiter, RateLimits};
 pub use replay::Replay;

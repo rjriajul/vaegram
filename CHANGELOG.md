@@ -30,12 +30,17 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `ChatPhoto::stripped_thumbnail`: the tiny preview of a profile photo, without a download.
 - `RetryContext::slow_mode_wait` tells a chat's slow mode apart from a FLOOD_WAIT.
 - Test kit: `TestUpdate::pre_checkout_query` with its builder `TestPreCheckoutQuery`, `TestMessage::successful_payment`
-  and `refunded_payment`.
+  and `refunded_payment`, and `TestBuilder::fetch_replies`.
 - `Photo::parse` (`unstable-raw`).
 - `Client::remember_peers` (`unstable-raw`) keeps the users and chats of a raw answer, so later calls can name them by
   id.
 - `variant_name` on every raw enum: the variant's name, such as `MessageMediaPhoto`, without matching each one.
 - `AppConfig::limit`: a limit for accounts with or without Premium, by name.
+- Plugins, in beta behind the `plugins` feature: `Client::plugin` adds a ready-made feature in one line, and the
+  `Plugin` trait lets anyone write one, with handlers, middleware around the whole bot, start and stop hooks,
+  background work and a look at what the client sends. Fifteen come with it: `Admins`, `Albums`, `AutoDelete`,
+  `Broadcast`, `Calls`, `Captcha`, `ErrorReports`, `FloodLimit`, `ForceJoin`, `I18n`, `Menus`, `Pager`, `Scheduler`,
+  `Sessions` and `SuggestCommand`.
 
 ### Changed
 

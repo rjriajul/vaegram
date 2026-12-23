@@ -16,6 +16,8 @@ vaegram = { path = "..", version = "=0.4.0" }
 [features]
 # `#[derive(BotCommands)]`. Give the enum `#[command(crate = "vae")]` so the code it writes names this crate.
 macros = ["vaegram/macros"]
+# `Client::plugin` and the ready-made plugins. Beta: may change in any release.
+plugins = ["vaegram/plugins"]
 
 [[test]]
 name = "command_derive"

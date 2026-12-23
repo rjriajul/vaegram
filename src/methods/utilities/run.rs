@@ -190,8 +190,8 @@ impl Client {
     }
 
     async fn lifecycle_hook(&self, kind: UpdateKind) {
-        let hook = self.0.handlers.current().hooks.get(kind);
-        if let Some(hook) = hook {
+        let hooks = self.0.handlers.current().hooks.get(kind);
+        for hook in hooks {
             run_hook(self.clone(), kind, hook).await;
         }
     }
