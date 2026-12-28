@@ -759,6 +759,13 @@ mod tests {
         );
     }
 
+    /// Counted on the store thread, between two saves: a full queue asks for another one, which has the peers out
+    /// until the engine refuses them.
+    async fn queued_peers(store: &Store) -> usize {
+        let pending = store.pending.clone();
+        store.call(move |_| async move { Ok(pending.lock().peers.len()) }).await.unwrap()
+    }
+
     // A full disk on a busy bot: every new peer used to start another write of the whole queue and report it.
     #[tokio::test]
     async fn a_full_queue_waits_for_the_timer_while_the_engine_fails() {
@@ -778,7 +785,7 @@ mod tests {
         // One more at most: the flush the full queue asked for before the engine first failed.
         let more = engine.calls().len() - before;
         assert!(more <= 1, "{more} more attempts for 30 peers");
-        assert_eq!(store.pending.lock().peers.len(), super::FLUSH_AT + 30, "a peer was lost");
+        assert_eq!(queued_peers(&store).await, super::FLUSH_AT + 30, "a peer was lost");
     }
 
     #[tokio::test]
@@ -793,7 +800,7 @@ mod tests {
         dropped.sort_unstable();
         assert!(dropped.into_iter().eq(1..=super::MAX_QUEUED as i64 / 8 + 1), "not the ones changed longest ago");
         store.flush().await;
-        assert_eq!(store.pending.lock().peers.len(), super::MAX_QUEUED - super::MAX_QUEUED / 8);
+        assert_eq!(queued_peers(&store).await, super::MAX_QUEUED - super::MAX_QUEUED / 8);
         let reports: Vec<String> = got.try_iter().map(|e| format!("{e:?}")).collect();
         assert!(reports.iter().any(|r| r.contains("known chats were dropped unsaved")), "{reports:?}");
     }
