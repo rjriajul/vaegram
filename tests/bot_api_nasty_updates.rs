@@ -4,7 +4,6 @@
 #![cfg(feature = "bot-api")]
 mod bot_api_stub;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -212,10 +211,9 @@ async fn a_photo_with_a_decodable_file_id_routes_as_a_photo_with_empty_text() {
     });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
-    assert_eq!(calls.len(), 1, "a photo with a decodable id reached no photo handler: {calls:?}");
-    assert_eq!(calls[0].method, "sendMessage");
-    assert_eq!(calls[0].body["text"], json!("text=\"\" caption=None"));
+    let call = stub.only().await;
+    assert_eq!(call.method, "sendMessage");
+    assert_eq!(call.body["text"], json!("text=\"\" caption=None"));
 
     client.stop();
     stopped(handle).await.unwrap();
@@ -267,9 +265,7 @@ async fn a_reply_to_an_ephemeral_message_names_its_ephemeral_id() {
     client.on_ephemeral_message(filters::all(), |m| async move { m.reply("hi").await });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
-    assert_eq!(calls.len(), 1, "an ephemeral message made no reply: {calls:?}");
-    let body = &calls[0].body;
+    let body = stub.only().await.body;
     assert_eq!(
         body["reply_parameters"]["ephemeral_message_id"],
         json!(31),
@@ -320,19 +316,12 @@ async fn a_callback_query_with_an_inline_id_is_not_dropped() {
     let mut stub = Stub::start(vec![update]).await;
     let client = stub.client(STORE).await;
 
-    let seen = Arc::new(AtomicBool::new(false));
-    let flag = seen.clone();
-    client.on_callback_query(filters::all(), move |q: CallbackQuery| {
-        flag.store(true, Ordering::SeqCst);
-        async move { q.answer().await }
-    });
+    client.on_callback_query(filters::all(), |q: CallbackQuery| async move { q.answer().await });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
-    assert!(seen.load(Ordering::SeqCst), "a callback query with an inline message id was dropped before its handler");
-    assert_eq!(calls.len(), 1, "the callback query was not answered: {calls:?}");
-    assert_eq!(calls[0].method, "answerCallbackQuery");
-    assert_eq!(calls[0].body["callback_query_id"], json!("4382901234567890124"));
+    let call = stub.only().await;
+    assert_eq!(call.method, "answerCallbackQuery");
+    assert_eq!(call.body["callback_query_id"], json!("4382901234567890124"));
 
     client.stop();
     stopped(handle).await.unwrap();
@@ -368,14 +357,13 @@ async fn an_inline_callback_edit_names_the_inline_message_id() {
     });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
+    let call = stub.only().await;
     let error = failure.lock().unwrap().clone();
     assert!(error.is_none(), "editing an inline message failed: {error:?}");
-    assert_eq!(calls.len(), 1, "the inline edit made no request: {calls:?}");
-    assert_eq!(calls[0].method, "editMessageText");
-    assert_eq!(calls[0].body["inline_message_id"], json!(INLINE));
-    assert!(calls[0].body.get("chat_id").is_none());
-    assert!(calls[0].body.get("message_id").is_none());
+    assert_eq!(call.method, "editMessageText");
+    assert_eq!(call.body["inline_message_id"], json!(INLINE));
+    assert!(call.body.get("chat_id").is_none());
+    assert!(call.body.get("message_id").is_none());
 
     client.stop();
     stopped(handle).await.unwrap();
@@ -400,12 +388,10 @@ async fn a_widget_query_reaches_its_handler_and_is_answered() {
     });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
-    assert!(seen.lock().unwrap().is_some(), "a widget query reached no handler");
-    assert_eq!(calls.len(), 1, "the widget query was not answered: {calls:?}");
-    assert_eq!(calls[0].method, "answerWidgetQuery");
-    assert_eq!(calls[0].body["widget_query_id"], json!("8123456789012345678"));
-    assert_eq!(calls[0].body["data"], json!("ok"));
+    let call = stub.only().await;
+    assert_eq!(call.method, "answerWidgetQuery");
+    assert_eq!(call.body["widget_query_id"], json!("8123456789012345678"));
+    assert_eq!(call.body["data"], json!("ok"));
     let (id, chat_id, message_id, widget_id, data) = seen.lock().unwrap().clone().unwrap();
     assert_eq!(
         (id, chat_id, message_id, widget_id, data.as_str()),
@@ -433,11 +419,9 @@ async fn a_shared_widget_query_reaches_its_handler() {
     });
     let handle = run(&client);
 
-    let calls = stub.calls_within(Duration::from_millis(500)).await;
-    assert!(seen.lock().unwrap().is_some(), "a shared widget query reached no handler");
-    assert_eq!(calls.len(), 1, "the shared widget query was not answered: {calls:?}");
-    assert_eq!(calls[0].method, "answerWidgetQuery");
-    assert_eq!(calls[0].body["widget_query_id"], json!("8123456789012340002"));
+    let call = stub.only().await;
+    assert_eq!(call.method, "answerWidgetQuery");
+    assert_eq!(call.body["widget_query_id"], json!("8123456789012340002"));
     let (id, widget_id, data) = seen.lock().unwrap().clone().unwrap();
     assert_eq!((id, widget_id, data.as_str()), (8123456789012340002, 7770011223344556677, "vote:2"));
 

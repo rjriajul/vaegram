@@ -106,8 +106,17 @@ impl Stub {
         self.next_where(|call| !is_background(call)).await
     }
 
+    /// The one request a handler made: waits for it as [`Stub::next`] does, then panics if another follows.
+    pub async fn only(&mut self) -> Call {
+        let call = self.next().await;
+        let extra = self.calls_within(Duration::from_millis(300)).await;
+        assert!(extra.is_empty(), "more than one request went out: {call:?}, then {extra:?}");
+        call
+    }
+
     /// Every request past `getMe`, `getChat` and `getUpdates` that arrives within `window`. Use it to check that
-    /// something happened once, or not at all.
+    /// nothing is sent; a request that must arrive can take longer on a slow machine, so wait for it with
+    /// [`Stub::next`] or [`Stub::only`].
     pub async fn calls_within(&mut self, window: Duration) -> Vec<Call> {
         let deadline = tokio::time::Instant::now() + window;
         let mut calls = Vec::new();
