@@ -26,8 +26,11 @@ pub(crate) const LARGE: u64 = 8 << 20;
 // photos: as before, its chunks go one at a time on one connection, and a pace or a gate would only queue many of
 // them behind each other. User accounts go unpaced; what is measured for them is at USER and USER_UPLOAD_SPREAD.
 const BOT: Shapes = Shapes { download: Shape::new(8, 1), upload: Shape::new(8, 2) };
-const BOT_DOWNLOAD_RATE: u64 = 20 << 20;
-const BOT_UPLOAD_RATE: u64 = 39 << 19;
+// Measured again 2026-12-30 with one bot on DC1, a fresh GitHub-hosted runner for each run of 2,000 MiB: 20 MiB/s both
+// ways gave 20.87 and 20.62 MB/s down and 20.60 and 20.47 up with 40-45 FLOOD_WAITs a run, against 16.94 and 17.11
+// down and 17.10 and 15.70 up with 1,331-1,401 unpaced. A bucket that holds more than one part didn't help: 5, 10 and
+// 20 MiB of it down gave 20.63, 17.62 and 17.75 MB/s.
+const BOT_RATE: u64 = 20 << 20;
 // A user account without Premium: 4 MiB of 512 KiB chunks on 4 connections down, two on each, so a connection always
 // has its next chunk asked for while one arrives. Measured 2026-10-28 from one server 180-230 ms from DC5, 5 runs of
 // 50 MiB each: a median 10.66 MB/s against 6.76 with one chunk on each connection, with no FLOOD_WAIT in any run.
@@ -169,12 +172,7 @@ impl TransferSettings {
     }
 
     fn rate(&self, direction: Direction, bot: bool) -> Option<u64> {
-        let default = match (bot, direction) {
-            (true, Direction::Download) => Some(BOT_DOWNLOAD_RATE),
-            (true, Direction::Upload) => Some(BOT_UPLOAD_RATE),
-            (false, _) => None,
-        };
-        self.lane(direction).max_bytes_per_sec.unwrap_or(default)
+        self.lane(direction).max_bytes_per_sec.unwrap_or(bot.then_some(BOT_RATE))
     }
 }
 
@@ -352,8 +350,8 @@ mod tests {
     fn a_bot_gets_8_connections_paced_from_8_mib() {
         let settings = TransferSettings::default();
         let bot = |direction, bytes| settings.plan(direction, true, false, bytes, 5);
-        let rate = 19 * (1 << 20) + (1 << 19);
-        assert_eq!(bot(Direction::Download, Some(LARGE)), plan(Shape::new(8, 1), Some(20 << 20), true));
+        let rate = 20 << 20;
+        assert_eq!(bot(Direction::Download, Some(LARGE)), plan(Shape::new(8, 1), Some(rate), true));
         assert_eq!(bot(Direction::Upload, Some(LARGE)), plan(Shape::new(8, 2), Some(rate), false));
         // Under 8 MiB, or of unknown size, a bot's transfer goes unpaced on a user's 4 connections, with one chunk
         // on each down.

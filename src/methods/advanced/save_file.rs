@@ -464,8 +464,8 @@ mod tests {
         let (client, mut sent) = Client::scripted_raw((0..16).map(|_| Ok(true.to_bytes())).collect());
         // 16 parts in flight on 8 connections.
         assert_eq!(client.upload_limits(20 << 20).await.unwrap(), (40, 16, 8));
-        // A part's time at 19.5 MiB/s, about 25.6 ms.
-        let part_time = Duration::from_nanos(PART_SIZE * 1_000_000_000 / (39 << 19));
+        // A part's time at 20 MiB/s, 25 ms.
+        let part_time = Duration::from_nanos(PART_SIZE * 1_000_000_000 / (20 << 20));
         for (k, at) in sixteen_parts(&client, &mut sent).await.into_iter().enumerate() {
             let turn = part_time * k as u32;
             assert!(turn <= at && at <= turn + Duration::from_millis(1), "part {k} went at {at:?}, not {turn:?}");

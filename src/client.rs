@@ -374,12 +374,11 @@ impl ClientBuilder {
 
     /// The most bytes a second the uploads of 8 MiB or more to one DC send, all of them together; `None` removes
     /// the cap. The pacer spaces out when their parts are sent, with several still in flight at once. Smaller
-    /// uploads aren't paced. By default 19.5 MiB/s for a bot, no cap for a user account. Measured 2026-11-14 with
-    /// one bot from one server 61 ms from DC5, 7 runs of 500 MiB and one of 2,000 MiB: 19.5 MiB/s gave a median
-    /// 20.14 MB/s with 0-7 FLOOD_WAITs a run, against 17.79 MB/s with 28-45 unpaced, and 20.37 MB/s over 2,000 MiB;
-    /// 20 MiB/s drew 9 and 21 MiB/s 42 in one run each. Pacing at 40 parts a second gives the same
-    /// 20 MiB/s. Nothing is measured on other DCs, nor for several processes on one bot token: the cap is per client
-    /// and per DC. 0 fails [`start`](Self::start) and [`connect`](Self::connect) with `Error::InvalidArgument`.
+    /// uploads aren't paced. By default 20 MiB/s for a bot, no cap for a user account. Measured 2026-12-30 with one
+    /// bot on DC1 from GitHub-hosted runners, two runs of 2,000 MiB each: 20 MiB/s gave 20.60 and 20.47 MB/s with 28
+    /// and 32 FLOOD_WAITs, against 17.10 and 15.70 MB/s with 858 and 944 unpaced. Nothing is measured for several
+    /// processes on one bot token: the cap is per client and per DC. 0 fails [`start`](Self::start) and
+    /// [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn max_upload_bytes_per_sec(mut self, rate: Option<u64>) -> Self {
         self.transfer_settings.upload.max_bytes_per_sec = Some(rate);
         self
