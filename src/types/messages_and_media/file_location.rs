@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use crate::enums::FileType;
 use crate::errors::Error;
 use crate::file_id::{FileId, ThumbnailSource};
@@ -83,11 +85,20 @@ impl From<&FileId> for FileLocation {
     }
 }
 
+impl FromStr for FileLocation {
+    type Err = Error;
+
+    fn from_str(file_id: &str) -> Result<Self, Error> {
+        Ok(FileLocation::from(&FileId::decode(file_id).map_err(Error::InvalidArgument)?))
+    }
+}
+
+// `download_media` and `stream_media` take a file id through `TryInto`, which `FromStr` doesn't give.
 impl TryFrom<&str> for FileLocation {
     type Error = Error;
 
     fn try_from(file_id: &str) -> Result<Self, Error> {
-        Ok(FileLocation::from(&FileId::decode(file_id).map_err(Error::InvalidArgument)?))
+        file_id.parse()
     }
 }
 

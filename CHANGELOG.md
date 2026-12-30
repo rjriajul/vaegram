@@ -10,6 +10,7 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `Client::set_bot_settings` changes the bot's own settings, such as inline mode, privacy mode and forum topics, which
   is Bot API 10.5's `setMySettings`. `enums::CallbackQueryMode` picks how callback queries arrive.
 - Telegram API layer 239: 48 new functions, among them feeds, AI agents and TON staking.
+- `FileLocation` implements `FromStr`, so a file id can be read with `parse`.
 
 ### Changed
 
