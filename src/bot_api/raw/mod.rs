@@ -1,7 +1,7 @@
 //! The Bot API's types and methods, generated from its published spec by the `gen` command of `tools/botapi`.
 //!
 //! They follow the specification as Telegram publishes it, so a Bot API update may add or change a field, a type or
-//! a method in any 0.4.x release: this module is exempt from semver, and its items may change in a patch release.
+//! a method in any 0.5.x release: this module is exempt from semver, and its items may change in a patch release.
 //! Pin `vaegram` to an exact version if a raw type must stay as it is. [`ChatId`] is vaegram's own helper, not part
 //! of the generated spec, and keeps the usual semver promise.
 

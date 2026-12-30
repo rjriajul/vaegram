@@ -3,7 +3,9 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-30
+
+Each breaking change below is marked **Breaking:** and says how to update code written for 0.4.0.
 
 ### Added
 
@@ -65,6 +67,7 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Reading updates, matching commands, parsing HTML and Markdown, and unpacking compressed answers take less time and
   memory. Many open conversations no longer slow down every update.
 - Downloads to a file or to memory ask for all their first parts at once.
+- A bot's uploads of 8 MiB or more go at up to 20 MiB/s by default, as its downloads do; it was 19.5 MiB/s.
 - Once Telegram no longer knows the session's key, every later request fails with that error, `Transport(404)`, and no
   longer with `Disconnected`.
 
@@ -278,5 +281,6 @@ Each breaking change below is marked **Breaking:** and says how to update code w
 - The Bot API webhook receiver refuses any request that does not carry the secret token, and answers as soon as the
   update is queued so a slow handler does not cause a retry.
 
+[0.5.0]: https://github.com/rjriajul/vaegram/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rjriajul/vaegram/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rjriajul/vaegram/releases/tag/v0.3.0
