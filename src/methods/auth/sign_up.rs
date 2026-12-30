@@ -25,6 +25,7 @@ impl Client {
     ) -> Result<User> {
         let request = functions::auth::SignUp {
             no_joined_notifications: false,
+            auto_code_entry: false,
             phone_number: phone_number.into(),
             phone_code_hash: phone_code_hash.into(),
             first_name: first_name.into(),
@@ -46,6 +47,7 @@ mod tests {
         let _ = client.sign_up("8801", "hash", "Ada", "").await;
         let expected = functions::auth::SignUp {
             no_joined_notifications: false,
+            auto_code_entry: false,
             phone_number: "8801".into(),
             phone_code_hash: "hash".into(),
             first_name: "Ada".into(),

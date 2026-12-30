@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use vaegram::Client;
 use vaegram::bot_api::Unsupported;
-use vaegram::enums::{MaskPointType, PassportElementType, StickerType};
+use vaegram::enums::{CallbackQueryMode, MaskPointType, PassportElementType, StickerType};
 use vaegram::types::{
     BotCommandScope, ChatPrivileges, InlineQueryResult, InlineQueryResultArticle, InputInvoice, InputSticker,
     InputStoryContent, KeyboardButton, KeyboardButtonRequestManagedBot, LabeledPrice, MaskPosition, MenuButton,
@@ -413,6 +413,11 @@ async fn bot_settings_and_answers() {
     assert_eq!(stub.call("setMyDescription").await.body, json!({ "description": "Stub description" }));
     client.set_bot_short_description("Stub about").await.unwrap();
     assert_eq!(stub.call("setMyShortDescription").await.body, json!({ "short_description": "Stub about" }));
+    client.set_bot_settings().can_join_groups(false).inline_feedback_share_denominator(10).await.unwrap();
+    let expected = json!({ "can_join_groups": false, "inline_feedback_share_denominator": 10 });
+    assert_eq!(stub.call("setMySettings").await.body, expected);
+    client.set_bot_settings().callback_query_mode(CallbackQueryMode::Default).await.unwrap();
+    assert_eq!(stub.call("setMySettings").await.body, json!({ "callback_query_mode": "default" }));
     // TL reads the name and both descriptions at once; each getter returns its own.
     assert_eq!(client.get_bot_name().await.unwrap(), "Stub name");
     assert_eq!(client.get_bot_description().await.unwrap(), "Stub description");

@@ -69,8 +69,10 @@ impl EditInlineMedia<'_> {
         let request = functions::messages::EditInlineBotMessage {
             no_webpage: false,
             invert_media: self.media.show_caption_above_media,
+            transcribed: false,
             id: self.inline_message_id.0,
             message: Some(message),
+            transcription_timestamps: None,
             media: Some(media),
             reply_markup: ReplyMarkup::write_option(self.reply_markup.as_ref(), self.client).await?,
             entities: (!entities.is_empty()).then_some(entities),

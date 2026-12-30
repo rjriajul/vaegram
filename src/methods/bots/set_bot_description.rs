@@ -42,6 +42,8 @@ impl SetBotDescription<'_> {
             name: None,
             about: None,
             description: Some(self.description),
+            description_photo: None,
+            description_document: None,
         };
         accepted(self.client.invoke(&request).await?)
     }

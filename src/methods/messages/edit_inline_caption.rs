@@ -50,8 +50,10 @@ mod tests {
         let expected = EditInlineBotMessage {
             no_webpage: false,
             invert_media: true,
+            transcribed: false,
             id: base::InputBotInlineMessageID::InputBotInlineMessageID64(Box::new(msg)),
             message: Some("new".into()),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: None,

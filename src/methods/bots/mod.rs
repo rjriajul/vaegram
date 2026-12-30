@@ -57,6 +57,7 @@ mod set_bot_commands;
 mod set_bot_default_privileges;
 mod set_bot_description;
 mod set_bot_name;
+mod set_bot_settings;
 mod set_bot_short_description;
 mod set_chat_menu_button;
 mod set_game_score;
@@ -99,6 +100,7 @@ pub use send_invoice::SendInvoice;
 pub use set_bot_commands::SetBotCommands;
 pub use set_bot_description::SetBotDescription;
 pub use set_bot_name::SetBotName;
+pub use set_bot_settings::SetBotSettings;
 pub use set_bot_short_description::SetBotShortDescription;
 pub use set_game_score::SetGameScore;
 pub use set_inline_game_score::SetInlineGameScore;
@@ -114,6 +116,8 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use crate::Client;
+    use crate::enums::CallbackQueryMode;
+    use crate::errors::Error;
     use crate::raw::{Serializable, base, functions, types};
     use crate::types::{BotCommand, BotCommandScope, BotPreviewMedia, InputMedia, Media};
 
@@ -193,6 +197,8 @@ mod tests {
                 name: name.map(Into::into),
                 about: about.map(Into::into),
                 description: description.map(Into::into),
+                description_photo: None,
+                description_document: None,
             }
             .to_bytes()
         };
@@ -218,6 +224,27 @@ mod tests {
         assert_eq!(sent(rx, client.get_bot_short_description().language_code("de")).await, get(None, "de"));
         assert_eq!(sent(rx, client.get_bot_info(BOT)).await, get(Some(input_user(BOT)), ""));
         assert_eq!(sent(rx, client.get_bot_info(BOT).language_code("de")).await, get(Some(input_user(BOT)), "de"));
+    }
+
+    #[tokio::test]
+    async fn bot_settings_send_only_what_was_set() {
+        let (client, mut rx) = recording();
+        let rx = &mut rx;
+        let body =
+            sent(rx, client.set_bot_settings().can_join_groups(true).callback_query_mode(CallbackQueryMode::Default))
+                .await;
+        let expected = functions::bots::SetBotSettings {
+            nochats: Some(false),
+            callback_mode: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(body, expected.to_bytes());
+
+        let nothing = client.set_bot_settings().await;
+        assert!(matches!(nothing, Err(Error::InvalidArgument(_))), "{nothing:?}");
+        let share = client.set_bot_settings().inline_feedback_share_denominator(5).await;
+        assert!(matches!(share, Err(Error::InvalidArgument(_))), "{share:?}");
+        assert!(rx.try_recv().is_err(), "a refused request was sent");
     }
 
     fn photo_preview(client: &Client) -> BotPreviewMedia {

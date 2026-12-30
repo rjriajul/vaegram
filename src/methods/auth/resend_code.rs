@@ -73,6 +73,7 @@ mod tests {
         let _ = client.sign_in("8801", &second.phone_code_hash, "22222").await;
         let bodies: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
         let sign_in = functions::auth::SignIn {
+            auto_code_entry: false,
             phone_number: "8801".into(),
             phone_code_hash: "h2".into(),
             phone_code: Some("22222".into()),

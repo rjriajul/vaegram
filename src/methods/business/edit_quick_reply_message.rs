@@ -45,8 +45,10 @@ impl EditQuickReplyMessage<'_> {
             invert_media: false,
             // Quick reply messages live in the account's own chat.
             peer: base::InputPeer::InputPeerSelf,
+            transcribed: false,
             id: self.message_id,
             message: Some(message),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: (!entities.is_empty()).then_some(entities),

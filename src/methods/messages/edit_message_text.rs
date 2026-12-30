@@ -131,9 +131,11 @@ pub(super) fn edit_request(peer: base::InputPeer, id: i32) -> functions::message
     functions::messages::EditMessage {
         no_webpage: false,
         invert_media: false,
+        transcribed: false,
         peer,
         id,
         message: None,
+        transcription_timestamps: None,
         media: None,
         reply_markup: None,
         entities: None,

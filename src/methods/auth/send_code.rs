@@ -114,6 +114,7 @@ pub(super) mod tests {
             logout_tokens: None,
             token: None,
             app_sandbox: None,
+            sim_status: None,
         };
         let expected = functions::auth::SendCode {
             phone_number: "8801".into(),

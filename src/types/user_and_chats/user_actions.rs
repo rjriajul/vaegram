@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(sent(rx, user.unarchive(&client)).await, folders::EditPeerFolders::CONSTRUCTOR_ID);
         assert_eq!(sent(rx, user.get_common_chats(&client)).await, messages::GetCommonChats::CONSTRUCTOR_ID);
         let _ = user.block(&client).block_list(BlockList::Stories).await;
-        let block = contacts::Block { my_stories_from: true, id: input.clone() };
+        let block = contacts::Block { my_stories_from: true, until_date: None, id: input.clone() };
         assert_eq!(rx.try_recv().unwrap(), block.to_bytes());
         let _ = user.unblock(&client).await;
         assert_eq!(rx.try_recv().unwrap(), contacts::Unblock { my_stories_from: false, id: input }.to_bytes());

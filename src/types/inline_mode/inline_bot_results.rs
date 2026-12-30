@@ -65,12 +65,14 @@ mod tests {
             reply_markup: None,
         }));
         let media = types::BotInlineMediaResult {
+            transcribed: false,
             id: "1".into(),
             r#type: "gif".into(),
             photo: None,
             document: None,
             title: Some("cat".into()),
             description: None,
+            transcription_timestamps: None,
             send_message: message,
         };
         let raw = types::messages::BotResults {

@@ -24,6 +24,7 @@ mod tests {
             encrypted_requests_disabled: false,
             call_requests_disabled: false,
             unconfirmed: false,
+            sim_bind_primary: false,
             hash: -77,
             device_model: String::new(),
             platform: String::new(),

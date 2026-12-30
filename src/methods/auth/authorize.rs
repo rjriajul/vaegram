@@ -147,6 +147,7 @@ mod tests {
     fn sign_up() -> Vec<u8> {
         let request = functions::auth::SignUp {
             no_joined_notifications: false,
+            auto_code_entry: false,
             phone_number: "8801".into(),
             phone_code_hash: "hash".into(),
             first_name: "Ada".into(),

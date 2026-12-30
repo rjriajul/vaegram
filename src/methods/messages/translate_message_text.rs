@@ -29,6 +29,7 @@ impl Client {
             text: None,
             to_lang: to_language_code.into(),
             tone: None,
+            r#ref: None,
         };
         Ok(TranslatedText::parse_all(self.invoke(&request).await?))
     }

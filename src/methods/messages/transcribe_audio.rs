@@ -42,6 +42,7 @@ mod tests {
             text: text.into(),
             trial_remains_num: None,
             trial_remains_until_date: None,
+            timestamps: None,
         };
         base::messages::TranscribedAudio::TranscribedAudio(Box::new(audio)).to_bytes()
     }
@@ -53,6 +54,7 @@ mod tests {
             msg_id: 9,
             transcription_id,
             text: text.into(),
+            timestamps: None,
         }))
     }
 

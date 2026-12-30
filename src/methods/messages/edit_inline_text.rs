@@ -127,8 +127,10 @@ impl EditInlineText<'_> {
         let request = functions::messages::EditInlineBotMessage {
             no_webpage,
             invert_media: self.show_caption_above_media || preview.invert_media,
+            transcribed: false,
             id: self.inline_message_id.0,
             message,
+            transcription_timestamps: None,
             media: if no_webpage { None } else { preview.media },
             reply_markup: ReplyMarkup::write_option(self.reply_markup.as_ref(), self.client).await?,
             entities,

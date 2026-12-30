@@ -2304,6 +2304,7 @@ mod tests {
                 msg_id: 3,
                 transcription_id: 77,
                 text: "hello".into(),
+                timestamps: None,
             };
             dispatch(&router, base::Update::UpdateTranscribedAudio(Box::new(update)));
             let draft = types::DraftMessageEmpty { date: Some(5), ai_style: None };
@@ -2388,6 +2389,7 @@ mod tests {
             msg_id: 9,
             transcription_id: 77,
             text: "done".into(),
+            timestamps: None,
         };
         let update = base::Update::UpdateTranscribedAudio(Box::new(update));
         router_of(&client).dispatch(&client, update, &Arc::default(), &mut Tasks::default());

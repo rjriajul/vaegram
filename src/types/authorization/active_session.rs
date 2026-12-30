@@ -109,6 +109,7 @@ mod tests {
             encrypted_requests_disabled: true,
             call_requests_disabled: false,
             unconfirmed: true,
+            sim_bind_primary: false,
             hash: 42,
             device_model: "Pixel".into(),
             platform: "Android".into(),

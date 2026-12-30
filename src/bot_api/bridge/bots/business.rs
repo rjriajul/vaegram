@@ -224,7 +224,7 @@ fn affected() -> Vec<u8> {
     types::messages::AffectedMessages { pts: 0, pts_count: 0 }.to_bytes()
 }
 
-/// The TL answer to a profile change: the Bot API returns no user, and the friendly methods read none.
-fn no_user() -> Vec<u8> {
+/// The TL answer to a profile or settings change: the Bot API returns no user, and the friendly methods read none.
+pub(super) fn no_user() -> Vec<u8> {
     base::User::UserEmpty(types::UserEmpty { id: 0 }).to_bytes()
 }

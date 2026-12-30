@@ -72,6 +72,7 @@ mod tests {
             host_id: None,
             offer_min_stars: None,
             craft_chance_permille: None,
+            value_week_ago_usd_amount: None,
         };
         let raw = types::ChatThemeUniqueGift {
             gift: base::StarGift::StarGiftUnique(gift.into()),

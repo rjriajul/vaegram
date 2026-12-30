@@ -79,6 +79,7 @@ mod tests {
             limited_per_user: false,
             peer_color_available: false,
             auction: false,
+            new: false,
             id,
             sticker: custom_emoji_sticker(id + 1, "💝"),
             stars,

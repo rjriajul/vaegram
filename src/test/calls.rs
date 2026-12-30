@@ -301,6 +301,7 @@ mod tests {
             preload_prefix_size: None,
             video_start_ts: None,
             video_codec: None,
+            display_metadata: None,
         }));
         let file = types::InputFile { id: 1, parts: 1, name: "a.mp4".into(), md5_checksum: String::new() };
         let document = types::InputMediaUploadedDocument::new(

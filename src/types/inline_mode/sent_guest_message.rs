@@ -70,8 +70,10 @@ mod tests {
         functions::messages::EditInlineBotMessage {
             no_webpage: false,
             invert_media: false,
+            transcribed: false,
             id: raw_id(),
             message: message.map(String::from),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: None,

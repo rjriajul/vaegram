@@ -24,7 +24,7 @@ impl Client {
             chat => {
                 let chat_id = self.peer_id(chat).await?;
                 let channel = self.resolve_channel(&chat_id.into()).await?;
-                (Some(chat_id), self.invoke(&functions::channels::JoinChannel { channel }).await?)
+                (Some(chat_id), self.invoke(&functions::channels::JoinChannel { for_news: false, channel }).await?)
             }
         };
         joined_chat(self, known_id, result)

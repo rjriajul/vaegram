@@ -805,6 +805,7 @@ fn ephemeral_message(m: &bot::Message, peers: &mut Peers) -> types::EphemeralMes
         welcome_template: false,
         invert_media: m.show_caption_above_media.unwrap_or(false),
         noforwards: m.has_protected_content.unwrap_or(false),
+        transcribed: false,
         id: int(m.ephemeral_message_id.unwrap_or(m.message_id)),
         from_id: from_id.unwrap_or_else(|| get_peer(m.chat.id)),
         peer_id: Some(get_peer(m.chat.id)),
@@ -812,6 +813,7 @@ fn ephemeral_message(m: &bot::Message, peers: &mut Peers) -> types::EphemeralMes
         top_msg_id: m.message_thread_id.map(int),
         date: int(m.date),
         message: text,
+        transcription_timestamps: None,
         entities: entities.map(|list| self::entities(&list, peers)).filter(|list| !list.is_empty()),
         media,
         reply_markup: m.reply_markup.clone().map(inline_markup),
@@ -961,6 +963,8 @@ fn wallet_card(card: &bot::TonWalletCard) -> base::wallet::Card {
         bg_nft_item: None,
         address: card.address.clone(),
         balance: card.amount.parse().unwrap_or(0),
+        staked_balance: None,
+        monthly_profit: None,
     };
     base::wallet::Card::Card(Box::new(card))
 }
@@ -1899,6 +1903,7 @@ fn video_attribute(duration: i64, w: i64, h: i64, round_message: bool) -> base::
         preload_prefix_size: None,
         video_start_ts: None,
         video_codec: None,
+        display_metadata: None,
     }))
 }
 

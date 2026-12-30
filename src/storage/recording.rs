@@ -5,10 +5,11 @@
 //! gzip_packed, or that drops a config's `autologin_token`, is stored unpacked.
 //!
 //! Credentials are cut down to their constructor id (answers keep `rpc_result` and `req_msg_id` too): all
-//! of auth.*, account.* password, email, phone, device and takeout calls and types, wrappers carrying app
-//! secrets, bot tokens, SRP proofs, payment credentials and temporary passwords, Passport data, wallet
-//! recovery phrases, call relay passwords, login code hashes and URL login codes, every request carrying or
-//! returning one of those, every update holding one along with its whole batch, and answers to those requests.
+//! of auth.*, account.* password, email, phone, device, takeout and SIM binding calls and types, wrappers carrying
+//! app secrets, bot tokens, SRP proofs, payment credentials and temporary passwords, Passport data, wallet
+//! recovery phrases, AI provider keys, call relay passwords, login code hashes and URL login codes, every request
+//! carrying or returning one of those, every update holding one along with its whole batch, and answers to those
+//! requests.
 //! An `rpc_error` answer stays whole, since errors hold no secrets. Wrappers, gzip_packed, containers and update
 //! batches are looked into first, and anything that can't be is cut too. Server salts are zeroed and the config's
 //! `autologin_token` is dropped. Chats, messages and media are kept. Order info (names, phone numbers, emails and
@@ -656,6 +657,7 @@ mod tests {
     #[test]
     fn call_json_cuts_logins_and_every_answer_to_them() {
         let sign_in = functions::auth::SignIn {
+            auto_code_entry: false,
             phone_number: "+15550100".into(),
             phone_code_hash: "code-hash-secret".into(),
             phone_code: Some("12345".into()),
@@ -674,12 +676,16 @@ mod tests {
             bot_auth_token: "4242:bot-token-secret".into(),
         };
         let import = functions::auth::ImportAuthorization { id: 1, bytes: b"exported-secret".to_vec() };
+        let provider = functions::agent::Connect { provider: "ai".into(), key: "api-key-secret".into() };
+        let sim_bind = functions::account::ConfirmSimBindOutbound { token: "sim-token-secret".into() };
         let calls = [
             (sign_in.to_bytes(), r#"{"cut":"auth.signIn"}"#),
             (check.to_bytes(), r#"{"cut":"auth.checkPassword"}"#),
             (bot.to_bytes(), r#"{"cut":"auth.importBotAuthorization"}"#),
             (init(bot).to_bytes(), r#"{"cut":"invokeWithLayer"}"#),
             (import.to_bytes(), r#"{"cut":"auth.importAuthorization"}"#),
+            (provider.to_bytes(), r#"{"cut":"agent.connect"}"#),
+            (sim_bind.to_bytes(), r#"{"cut":"account.confirmSimBindOutbound"}"#),
         ];
         // Harmless on its own: only the request it answers gets it cut.
         let pong = types::Pong { msg_id: 1, ping_id: 2 };

@@ -56,7 +56,10 @@ mod tests {
         client.0.peers.lock().unwrap().insert(9, id.clone());
         for (list, flag) in [(BlockList::Main, false), (BlockList::Stories, true)] {
             let _ = client.block_user(9_i64).block_list(list).await;
-            assert_eq!(rx.try_recv().unwrap(), contacts::Block { my_stories_from: flag, id: id.clone() }.to_bytes());
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                contacts::Block { my_stories_from: flag, until_date: None, id: id.clone() }.to_bytes()
+            );
             let _ = client.unblock_user(9_i64).block_list(list).await;
             assert_eq!(rx.try_recv().unwrap(), contacts::Unblock { my_stories_from: flag, id: id.clone() }.to_bytes());
             let _ = client.get_blocked_message_senders().offset(5).limit(10).block_list(list).await;

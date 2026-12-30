@@ -360,6 +360,7 @@ pub(crate) mod tests {
             preload_prefix_size: None,
             video_start_ts: None,
             video_codec: None,
+            display_metadata: None,
         }))
     }
 

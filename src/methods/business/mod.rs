@@ -346,9 +346,11 @@ mod tests {
         let request = messages::EditMessage {
             no_webpage: false,
             invert_media: false,
+            transcribed: false,
             peer: base::InputPeer::InputPeerSelf,
             id: 9,
             message: Some("hey".into()),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: None,

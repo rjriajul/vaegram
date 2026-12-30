@@ -4,6 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::business::no_user;
 use super::{admin_rights_json, admin_rights_tl, done, inline_message_id, parse};
 use crate::bot_api::bridge::{Transport, unsupported};
 use crate::bot_api::convert::{self, Peers, int};
@@ -24,6 +25,7 @@ const RESET_COMMANDS: u32 = <f::bots::ResetBotCommands as Identifiable>::CONSTRU
 const GET_COMMANDS: u32 = <f::bots::GetBotCommands as Identifiable>::CONSTRUCTOR_ID;
 const SET_INFO: u32 = <f::bots::SetBotInfo as Identifiable>::CONSTRUCTOR_ID;
 const GET_INFO: u32 = <f::bots::GetBotInfo as Identifiable>::CONSTRUCTOR_ID;
+const SET_SETTINGS: u32 = <f::bots::SetBotSettings as Identifiable>::CONSTRUCTOR_ID;
 const SET_MENU_BUTTON: u32 = <f::bots::SetBotMenuButton as Identifiable>::CONSTRUCTOR_ID;
 const GET_MENU_BUTTON: u32 = <f::bots::GetBotMenuButton as Identifiable>::CONSTRUCTOR_ID;
 const CHANNEL_RIGHTS: u32 = <f::bots::SetBotBroadcastDefaultAdminRights as Identifiable>::CONSTRUCTOR_ID;
@@ -46,6 +48,7 @@ impl Transport {
             GET_COMMANDS => self.get_commands(body).await,
             SET_INFO => self.set_bot_info(body).await,
             GET_INFO => self.get_bot_info(body).await,
+            SET_SETTINGS => self.set_bot_settings(body).await,
             SET_MENU_BUTTON => self.set_menu_button(body).await,
             GET_MENU_BUTTON => self.get_menu_button(body).await,
             CHANNEL_RIGHTS => match f::bots::SetBotBroadcastDefaultAdminRights::from_bytes(body) {
@@ -252,6 +255,46 @@ impl Transport {
             self.call(method, Value::Object(out)).await?;
         }
         Ok(done())
+    }
+
+    async fn set_bot_settings(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let r = f::bots::SetBotSettings::from_bytes(body)?;
+        if r.bot.is_some() {
+            return Err(unsupported("the settings of another bot"));
+        }
+        let mut out = Map::new();
+        let flags = [
+            ("supports_inline_queries", r.inline_mode),
+            ("needs_inline_query_location", r.inline_geo),
+            ("can_join_groups", r.nochats.map(|nochats| !nochats)),
+            ("can_read_all_group_messages", r.chat_history),
+            ("can_connect_to_business", r.business),
+            ("can_manage_bots", r.can_manage_bots),
+            ("supports_guest_queries", r.guestchat),
+            ("supports_join_request_queries", r.guard),
+            ("has_topics_enabled", r.forum_view),
+            ("allows_users_to_create_topics", r.forum_can_manage_topics),
+            ("has_topic_sidebar", r.forum_sidebar),
+            ("can_communicate_with_bots", r.bot_to_bot_communication_mode),
+        ];
+        for (key, value) in flags {
+            if let Some(value) = value {
+                out.insert(key.into(), value.into());
+            }
+        }
+        if let Some(placeholder) = r.inline_placeholder {
+            out.insert("inline_query_placeholder".into(), placeholder.into());
+        }
+        if let Some(denominator) = r.inline_feedback {
+            out.insert("inline_feedback_share_denominator".into(), denominator.into());
+        }
+        if let Some(mode) = r.callback_mode {
+            // TL names the default mode with an empty string.
+            let mode = if mode.is_empty() { "default".into() } else { mode };
+            out.insert("callback_query_mode".into(), mode.into());
+        }
+        self.call("setMySettings", Value::Object(out)).await?;
+        Ok(no_user())
     }
 
     /// The Bot API reads the name and both descriptions apart, so this makes three calls, at once.

@@ -58,6 +58,7 @@ impl InputStoryContent<'_> {
                     preload_prefix_size: None,
                     video_start_ts: Some(cover_frame_timestamp),
                     video_codec: None,
+                    display_metadata: None,
                 };
                 let file_name = types::DocumentAttributeFilename { file_name: video.name().into() };
                 base::InputMedia::InputMediaUploadedDocument(Box::new(types::InputMediaUploadedDocument {

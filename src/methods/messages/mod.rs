@@ -311,9 +311,11 @@ mod saved_tests {
         let expected = messages::EditMessage {
             no_webpage: false,
             invert_media: false,
+            transcribed: false,
             peer: user(),
             id: 3,
             message: Some("later".into()),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: None,
@@ -653,12 +655,19 @@ mod search_tests {
         let _ = client.translate_text("hi", "es").await;
         let hi = types::TextWithEntities { text: "hi".into(), entities: Vec::new() };
         let text = Some(vec![base::TextWithEntities::TextWithEntities(Box::new(hi))]);
-        let expected = messages::TranslateText { peer: None, id: None, text, to_lang: "es".into(), tone: None };
+        let expected =
+            messages::TranslateText { peer: None, id: None, text, to_lang: "es".into(), tone: None, r#ref: None };
         assert_eq!(rx.try_recv().unwrap(), expected.to_bytes());
         let _ = client.translate_message_text(GROUP, &[1, 2], "es").await;
         let group = Some(base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: 5 }));
-        let expected =
-            messages::TranslateText { peer: group, id: Some(vec![1, 2]), text: None, to_lang: "es".into(), tone: None };
+        let expected = messages::TranslateText {
+            peer: group,
+            id: Some(vec![1, 2]),
+            text: None,
+            to_lang: "es".into(),
+            tone: None,
+            r#ref: None,
+        };
         assert_eq!(rx.try_recv().unwrap(), expected.to_bytes());
         assert_eq!(sent(rx, client.transcribe_audio(GROUP, 1)).await, messages::TranscribeAudio::CONSTRUCTOR_ID);
 

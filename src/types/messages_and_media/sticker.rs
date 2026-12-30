@@ -244,6 +244,7 @@ pub(crate) mod tests {
             preload_prefix_size: None,
             video_start_ts: None,
             video_codec: None,
+            display_metadata: None,
         }));
         let video = Sticker::parse(&document(3, "video/webm", vec![video, sticker_attribute("🎉", None)])).unwrap();
         assert_eq!((video.width, video.is_video, video.is_animated), (512, true, false));

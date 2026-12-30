@@ -152,6 +152,7 @@ mod tests {
             request_chat_broadcast: true,
             business_bot_paused: true,
             business_bot_can_reply: true,
+            spam: false,
             geo_distance: Some(500),
             request_chat_title: Some("News".into()),
             request_chat_date: Some(100),

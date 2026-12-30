@@ -224,6 +224,7 @@ mod tests {
             pinned: false,
             unread_mark: false,
             view_forum_as_messages: false,
+            spam: false,
             peer: peer(2),
             top_message: 7,
             read_inbox_max_id: 0,

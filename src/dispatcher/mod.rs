@@ -1108,7 +1108,15 @@ mod tests {
     }
 
     fn channel_too_long(pts: Option<i32>) -> base::Update {
-        let too_long = types::UpdateChannelTooLong { channel_id: 9, pts, last_msg_id: None, last_msg_date: None };
+        let too_long = types::UpdateChannelTooLong {
+            channel_id: 9,
+            pts,
+            last_msg_id: None,
+            last_msg_date: None,
+            last_message: None,
+            read_inbox_max_id: None,
+            read_outbox_max_id: None,
+        };
         base::Update::UpdateChannelTooLong(Box::new(too_long))
     }
 

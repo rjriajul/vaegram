@@ -138,6 +138,7 @@ impl PhoneNumberAuthenticationSettings {
             logout_tokens: (!self.authentication_tokens.is_empty()).then(|| self.authentication_tokens.clone()),
             token,
             app_sandbox,
+            sim_status: None,
         }))
     }
 }

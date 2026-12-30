@@ -11,7 +11,7 @@ use std::io::Write;
 
 use crate::connection::{Framing, RecvBuf, Transport};
 use crate::raw::core::{gzip_packed, msg_container};
-use crate::raw::{Deserializable, Error, Serializable, base, types};
+use crate::raw::{Deserializable, Error, Identifiable, Serializable, base, types};
 use crate::storage::{SessionData, session_string};
 
 const MAX_UNPACKED: usize = 32 << 20;
@@ -93,7 +93,8 @@ fn message_with(media: &[u8]) -> Vec<u8> {
     let flags = 1u32 << 1 | 1 << 7 | 1 << 9;
     let (text, url) = ("hello *bold*".to_string(), "https://t.me".to_string());
     let (bold, text_url) = (0xbd610bc9u32, 0x76a6d327u32);
-    let head = tl(&[&0x7600b9d3u32, &flags, &0u32, &42, &0x59511722u32, &777000i64, &1_700_000_000, &text]);
+    let id = types::Message::CONSTRUCTOR_ID;
+    let head = tl(&[&id, &flags, &0u32, &42, &0x59511722u32, &777000i64, &1_700_000_000, &text]);
     let entities = tl(&[&VECTOR, &2u32, &bold, &6, &6, &text_url, &0, &5, &url]);
     [head, media.to_vec(), entities].concat()
 }

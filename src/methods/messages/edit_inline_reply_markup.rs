@@ -55,8 +55,10 @@ impl EditInlineReplyMarkup<'_> {
         let request = functions::messages::EditInlineBotMessage {
             no_webpage: false,
             invert_media: false,
+            transcribed: false,
             id: self.inline_message_id.0,
             message: None,
+            transcription_timestamps: None,
             media: None,
             reply_markup: InlineKeyboardMarkup::write_option(self.reply_markup.as_ref(), self.client).await?,
             entities: None,

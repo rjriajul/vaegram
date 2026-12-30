@@ -177,6 +177,8 @@ pub(crate) mod tests {
             bg_nft_item: Some(nft),
             address: "wallet".into(),
             balance: 1234,
+            staked_balance: None,
+            monthly_profit: None,
         }))
     }
 

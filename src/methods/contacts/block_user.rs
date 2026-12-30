@@ -35,7 +35,9 @@ impl BlockUser<'_> {
 
     async fn send(self) -> Result<()> {
         let id = self.client.resolve_peer(self.user_id).await?;
-        self.client.invoke(&functions::contacts::Block { my_stories_from: self.list.my_stories_from(), id }).await?;
+        self.client
+            .invoke(&functions::contacts::Block { my_stories_from: self.list.my_stories_from(), until_date: None, id })
+            .await?;
         Ok(())
     }
 }

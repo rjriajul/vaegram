@@ -343,10 +343,12 @@ impl CheckedResult {
             }
             Some(Stored::Document(document)) => base::InputBotInlineResult::InputBotInlineResultDocument(Box::new(
                 types::InputBotInlineResultDocument {
+                    transcribed: false,
                     id: p.id,
                     r#type: kind.into(),
                     title: p.title,
                     description: p.description,
+                    transcription_timestamps: None,
                     document,
                     send_message,
                 },
@@ -382,6 +384,7 @@ fn attributes(kind: &str, file: &WebFile, title: Option<&str>) -> Vec<base::Docu
                 preload_prefix_size: None,
                 video_start_ts: None,
                 video_codec: None,
+                display_metadata: None,
             }))
         }
         _ if file.width > 0 || file.height > 0 => {

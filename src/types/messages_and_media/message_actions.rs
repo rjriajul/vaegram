@@ -176,7 +176,7 @@ mod tests {
     use crate::dispatcher::listeners::tests::query;
     use crate::enums::ChatType;
     use crate::errors::Error;
-    use crate::raw::{Serializable, base, functions, types};
+    use crate::raw::{Identifiable, Serializable, base, functions, types};
     use crate::types::messages_and_media::ephemeral_message::tests::ephemeral;
     use crate::types::messages_and_media::media::tests::document_media;
     use crate::types::{EphemeralMessage, FileSource, InputChecklist, InputMedia, Message, Text};
@@ -400,7 +400,7 @@ mod tests {
         std::sync::Arc::make_mut(&mut message.chat).id = 1000;
         assert!(message.reply_ephemeral("hi").await.is_err());
         let request = sent.try_recv().expect("no request sent");
-        assert_eq!(request[..4], 0xba8d5f35_u32.to_le_bytes());
+        assert_eq!(request[..4], functions::ephemeral::SendMessage::CONSTRUCTOR_ID.to_le_bytes());
         // reply_to is flags.5 of ephemeral.sendMessage, right after the constructor id.
         assert_eq!(request[4] & 0x20, 0x20);
     }
@@ -437,7 +437,8 @@ mod tests {
         ];
         for result in results {
             assert!(result.is_err());
-            assert_eq!(sent.try_recv().expect("no request sent")[..4], 0xcf9c725b_u32.to_le_bytes());
+            let request = sent.try_recv().expect("no request sent");
+            assert_eq!(request[..4], functions::ephemeral::EditMessage::CONSTRUCTOR_ID.to_le_bytes());
         }
     }
 }

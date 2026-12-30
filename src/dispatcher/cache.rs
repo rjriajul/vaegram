@@ -203,6 +203,7 @@ impl Caches {
             U::UpdateEditChannelMessage(u) => self.store(&u.message, entities),
             U::UpdateDeleteMessages(u) => self.evict_ids(0, &u.messages),
             U::UpdateDeleteChannelMessages(u) => self.evict_ids(u.channel_id, &u.messages),
+            U::UpdateDeleteMessagesUpTo(u) => self.evict_up_to(&u.peer, u.max_id),
             U::UpdateMessageReactions(u) => self.evict_ids(channel_of(&u.peer), &[u.msg_id]),
             U::UpdateChannelMessageViews(u) => self.evict_ids(u.channel_id, &[u.id]),
             U::UpdateChannelMessageForwards(u) => self.evict_ids(u.channel_id, &[u.id]),
@@ -272,11 +273,16 @@ impl Caches {
 
     /// Drops every cached message of a chat, after its history (or a topic's) was deleted.
     pub(crate) fn evict_chat(&self, chat_id: i64) {
+        self.evict_up_to(&crate::utils::get_peer(chat_id), i32::MAX);
+    }
+
+    /// Drops the cached messages of a chat up to `max_id`. When only one topic was deleted the others' messages go
+    /// too, and a later read asks Telegram for them.
+    fn evict_up_to(&self, peer: &base::Peer, max_id: i32) {
         let Some(messages) = &self.messages else { return };
-        let peer = crate::utils::get_peer(chat_id);
-        messages.lock().unwrap().retain(|_, cached| match &cached.raw {
-            base::Message::Message(m) => m.peer_id != peer,
-            base::Message::MessageService(m) => m.peer_id != peer,
+        messages.lock().unwrap().retain(|&(_, id), cached| match &cached.raw {
+            base::Message::Message(m) => id > max_id || m.peer_id != *peer,
+            base::Message::MessageService(m) => id > max_id || m.peer_id != *peer,
             base::Message::MessageEmpty(_) => false,
         });
     }
@@ -443,6 +449,20 @@ mod tests {
             (cached_ids(&caches, 7, &[5]), cached_ids(&caches, get_channel_id(9), &[6])),
             (vec![false], vec![false])
         );
+    }
+
+    #[test]
+    fn deleting_up_to_a_message_evicts_the_older_ones_of_that_chat_alone() {
+        let caches = Caches::new(10, 0);
+        for (id, chat) in [(4, 7), (5, 7), (6, 7), (3, 8), (4, get_channel_id(9))] {
+            caches.store(&raw(id, chat), &Arc::default());
+        }
+        let deleted =
+            types::UpdateDeleteMessagesUpTo { peer: get_peer(7), top_msg_id: None, max_id: 5, pts: 1, pts_count: 2 };
+        caches.observe(&base::Update::UpdateDeleteMessagesUpTo(Box::new(deleted)), &Arc::default());
+        assert_eq!(cached_ids(&caches, 7, &[4, 5, 6]), [false, false, true]);
+        assert_eq!(cached_ids(&caches, 8, &[3]), [true]);
+        assert_eq!(cached_ids(&caches, get_channel_id(9), &[4]), [true]);
     }
 
     #[test]

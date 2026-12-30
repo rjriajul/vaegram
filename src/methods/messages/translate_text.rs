@@ -40,6 +40,7 @@ impl TranslateText<'_> {
             text: Some(vec![base::TextWithEntities::TextWithEntities(Box::new(text))]),
             to_lang: self.to_language_code,
             tone: None,
+            r#ref: None,
         };
         let result = self.client.invoke(&request).await?;
         TranslatedText::parse_all(result).pop().ok_or(Error::Unexpected("Telegram sent no translation back"))

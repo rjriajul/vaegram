@@ -3,6 +3,22 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Client::set_bot_settings` changes the bot's own settings, such as inline mode, privacy mode and forum topics, which
+  is Bot API 10.5's `setMySettings`. `enums::CallbackQueryMode` picks how callback queries arrive.
+- Telegram API layer 239: 48 new functions, among them feeds, AI agents and TON staking.
+
+### Changed
+
+- **Breaking:** the raw API (`vaegram::raw`, what `Client::invoke` sends) follows layer 239 rather than 234.
+  `base::Update` and `base::WalletTransactionPeer` gain variants, so an exhaustive `match` over either needs the new
+  arms, and struct literals of the types and functions Telegram extended need the new fields: a new optional field is
+  `None`, a new flag `false`.
+- Recordings and call JSON also cut SIM binding calls and the API key in `agent.connect`.
+
 ## [0.4.0] - 2026-12-05
 
 Each breaking change below is marked **Breaking:** and says how to update code written for 0.3.0.

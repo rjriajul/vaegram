@@ -138,9 +138,11 @@ mod tests {
         let request = messages::EditMessage {
             no_webpage: false,
             invert_media: true,
+            transcribed: false,
             peer: base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: 5 }),
             id: 7,
             message: Some("new".into()),
+            transcription_timestamps: None,
             media: Some(base::InputMedia::InputMediaDocument(document)),
             reply_markup: None,
             entities: Some(vec![base::MessageEntity::MessageEntityBold(bold)]),

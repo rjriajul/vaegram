@@ -74,8 +74,10 @@ mod tests {
         let edit = functions::messages::EditInlineBotMessage {
             no_webpage: false,
             invert_media: false,
+            transcribed: false,
             id,
             message: Some("edited".into()),
+            transcription_timestamps: None,
             media: None,
             reply_markup: None,
             entities: None,

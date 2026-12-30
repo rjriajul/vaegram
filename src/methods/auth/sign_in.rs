@@ -27,6 +27,7 @@ impl Client {
         phone_code: &str,
     ) -> Result<base::auth::Authorization> {
         let request = functions::auth::SignIn {
+            auto_code_entry: false,
             phone_number: phone_number.into(),
             phone_code_hash: phone_code_hash.into(),
             phone_code: Some(phone_code.into()),

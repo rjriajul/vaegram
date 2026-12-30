@@ -53,6 +53,7 @@ mod tests {
             limited_per_user: false,
             peer_color_available: false,
             auction: true,
+            new: false,
             id: 1,
             sticker: media.document.expect("a sticker"),
             stars: 50,

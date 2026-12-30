@@ -76,10 +76,10 @@ fn split_ns(name: &str) -> (&str, &str) {
 }
 
 // Types whose every value is a credential: bot tokens, SRP proofs, payment credentials, Passport data and
-// secrets, wallet recovery phrases, email login tokens, call relay passwords and order contact details and
-// addresses. Order info is cut only when a top-level request, answer or update carries it: order info nested
-// inside another object (messageActionPaymentSentMe inside a message in an update container) is kept.
-const SECRET_TYPES: [&str; 16] = [
+// secrets, wallet recovery phrases, email login tokens, SIM verification tokens, call relay passwords and order
+// contact details and addresses. Order info is cut only when a top-level request, answer or update carries it: order
+// info nested inside another object (messageActionPaymentSentMe inside a message in an update container) is kept.
+const SECRET_TYPES: [&str; 17] = [
     "bots.ExportedBotToken",
     "InputCheckPasswordSRP",
     "InputPaymentCredentials",
@@ -93,6 +93,7 @@ const SECRET_TYPES: [&str; 16] = [
     "wallet.SecretPhraseParts",
     "wallet.EncryptedSecretPhrasePart",
     "EmailVerification",
+    "InputSimInfo",
     "PhoneConnection",
     "PaymentRequestedInfo",
     "PostAddress",
@@ -100,7 +101,7 @@ const SECRET_TYPES: [&str; 16] = [
 // Fields that are credentials wherever they appear.
 const SECRET_FIELDS: [&str; 4] = ["tmp_password", "phone_code_hash", "match_code", "match_codes"];
 
-/// Logins, codes, passwords, recovery, takeout and every definition that carries or returns a credential:
+/// Logins, codes, passwords, recovery, takeout, SIM binding and every definition that carries or returns a credential:
 /// everything `storage::recording` must not keep. A request is cut when it carries one or is answered with one,
 /// so its answer is cut too.
 fn credential(d: &Def) -> bool {
@@ -115,7 +116,10 @@ fn credential(d: &Def) -> bool {
         SECRET_TYPES.contains(&ty) || split_ns(ty).0 == "auth"
     };
     ns == "auth"
-        || (ns == "account" && ["password", "email", "takeout", "phone", "device"].iter().any(|w| name.contains(w)))
+        || (ns == "account"
+            && ["password", "email", "takeout", "phone", "device", "simbind"].iter().any(|w| name.contains(w)))
+        // Carries the user's API key for an AI provider.
+        || d.name == "agent.connect"
         || matches!(name.as_str(), "invokewithapnssecret" | "invokewithgoogleplayintegrity" | "invokewithrecaptcha")
         || secret_ty(&d.ty)
         || d.fields.iter().any(|f| secret_ty(&f.ty) || SECRET_FIELDS.contains(&f.name.as_str()))
