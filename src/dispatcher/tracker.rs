@@ -74,6 +74,12 @@ pub(super) enum Key {
     Channel(i64),
 }
 
+impl Key {
+    pub(super) fn channel(self) -> Option<i64> {
+        if let Key::Channel(id) = self { Some(id) } else { None }
+    }
+}
+
 pub(super) enum Item {
     Update(base::Update, Arc<Entities>),
     Batch(Vec<base::Update>, Arc<Entities>, i32, bool),

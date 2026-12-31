@@ -174,6 +174,11 @@ impl Client {
     /// unless the client logged out or into another account meanwhile, which leaves the state unsaved. To bound
     /// that wait, use [`stop_with_timeout`](Self::stop_with_timeout).
     ///
+    /// Channels known to have missed updates are fetched first. One Telegram gives no answer about for 5 seconds, or
+    /// by that deadline, is given up on with those after it. Each is reported as
+    /// [`ClientEvent::UpdatesSkipped`](crate::enums::ClientEvent::UpdatesSkipped), as is each whose fetch failed and
+    /// was waiting for its next try.
+    ///
     /// For Ctrl-C, use [`run_until_ctrl_c`](Self::run_until_ctrl_c) in place of `run`; for Ctrl-C or SIGTERM, as a
     /// service needs, [`run_until_signal`](Self::run_until_signal).
     ///
