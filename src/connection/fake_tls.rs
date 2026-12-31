@@ -242,7 +242,8 @@ impl<F: FnMut(&mut [u8])> Hello<'_, F> {
 
 pub(crate) struct RecordWriter {
     header: Option<[u8; 64]>,
-    out: Vec<u8>,
+    /// The records of the last packet wrapped.
+    pub(super) out: Vec<u8>,
 }
 
 impl RecordWriter {

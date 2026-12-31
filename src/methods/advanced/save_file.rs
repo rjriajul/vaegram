@@ -8,10 +8,12 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use crate::Client;
 use crate::crypto::random;
 use crate::errors::{Error, Result};
-use crate::raw::{base, functions, types};
+use crate::raw::{Identifiable, Serializable, base, functions, types};
 use crate::session::Session;
-use crate::session::pacer::{Direction, LARGE, Pace, Pacer};
-use crate::session::transfer::{Progress, Report, invoke_saved_part, part_timeout, take, try_join_all, workers};
+use crate::session::pacer::{Direction, LARGE, Pace, Pacer, Plan};
+use crate::session::transfer::{
+    PartBody, Progress, Report, invoke_saved_part, part_timeout, take, try_join_all, workers,
+};
 use crate::types::Upload;
 
 // https://core.telegram.org/api/files#uploading-files
@@ -71,7 +73,7 @@ impl<'a> SaveFile<'a> {
             return Err(Error::FileSize { size: 0, limit: MAX_PARTS * PART_SIZE });
         }
         let _slot = self.client.upload_slot().await;
-        let (parts, workers, connections) = self.client.upload_limits(size).await?;
+        let ((parts, workers, connections), plan) = self.client.upload_limits(size).await?;
         let home = self.client.dc(self.client.session().dc_id())?;
         let lease = self.client.transfer_sessions(home, connections).await?;
         let sessions = &lease.sessions;
@@ -80,8 +82,6 @@ impl<'a> SaveFile<'a> {
         let (big, id) = (size > BIG_FILE_SIZE, i64::from_le_bytes(random()));
         let upload = Parts { source, size, count: parts, big, id, timeout };
         let (next, progress) = (AtomicI32::new(0), Progress::new(self.progress, size));
-        // Premium changes the shape only, which upload_limits already took.
-        let plan = self.client.transfer_plan(Direction::Upload, false, Some(size));
         let pacer = self.client.pacer(home.id, Direction::Upload, plan);
         let send = |i: usize| upload.send(&sessions[i % sessions.len()], &next, &progress, pacer.as_ref());
         try_join_all((0..workers).map(send)).await?;
@@ -92,17 +92,18 @@ impl<'a> SaveFile<'a> {
 into_future!(SaveFile, base::InputFile);
 
 impl Client {
-    async fn upload_limits(&self, size: u64) -> Result<(i32, usize, usize)> {
-        let limits = |premium| -> Result<(i32, usize, usize)> {
+    /// The parts, workers and connections of an upload of `size` bytes, and the plan they come from.
+    async fn upload_limits(&self, size: u64) -> Result<((i32, usize, usize), Plan)> {
+        let limits = |premium| -> Result<((i32, usize, usize), Plan)> {
             let parts = part_count(size, premium)?;
-            let shape = self.transfer_plan(Direction::Upload, premium, Some(size)).shape;
-            let workers = workers(parts, PART_SIZE, shape.in_flight(PART_SIZE));
-            Ok((parts, workers, workers.min(shape.connections)))
+            let plan = self.transfer_plan(Direction::Upload, premium, Some(size));
+            let workers = workers(parts, PART_SIZE, plan.shape.in_flight(PART_SIZE));
+            Ok(((parts, workers, workers.min(plan.shape.connections)), plan))
         };
         // A file of a few parts goes the same way with Premium, so it doesn't wait for the lookup.
         if size < LARGE {
             let regular = limits(false)?;
-            if regular == limits(true)? {
+            if regular.0 == limits(true)?.0 {
                 return Ok(regular);
             }
         }
@@ -172,45 +173,22 @@ struct Parts<'a> {
     timeout: Duration,
 }
 
-impl Parts<'_> {
+impl<'p> Parts<'p> {
     fn len(&self, part: i32) -> usize {
         (self.size - part as u64 * PART_SIZE).min(PART_SIZE) as usize
     }
 
-    async fn read(&self, next: &AtomicI32, buf: &mut Vec<u8>) -> Result<Option<i32>> {
-        match &self.source {
-            Source::File(file) => {
-                let Some(part) = take(next, self.count) else { return Ok(None) };
-                let (file, at) = (file.clone(), part as u64 * PART_SIZE);
-                let mut bytes = std::mem::take(buf);
-                bytes.resize(self.len(part), 0);
-                let read = tokio::task::spawn_blocking(move || read_whole_at(&file, &mut bytes, at).map(|()| bytes));
-                *buf = read.await.map_err(std::io::Error::other)??;
-                Ok(Some(part))
-            }
-            Source::Stream(stream) => self.read_locked(stream, next, buf).await,
-            Source::Bytes(data) => {
-                let Some(part) = take(next, self.count) else { return Ok(None) };
-                let start = part as usize * PART_SIZE as usize;
-                buf.clear();
-                buf.extend_from_slice(&data[start..start + self.len(part)]);
-                Ok(Some(part))
-            }
-        }
-    }
-
-    /// The part number is taken under the lock, so parts are read in order.
-    async fn read_locked<R: AsyncRead + Unpin + Send>(
-        &self,
-        reader: &tokio::sync::Mutex<R>,
-        next: &AtomicI32,
-        buf: &mut Vec<u8>,
-    ) -> Result<Option<i32>> {
+    /// The next part to send. A stream's comes with its bytes, as it can be read only once and in order: the part number
+    /// is taken under the lock.
+    async fn next(&self, next: &AtomicI32) -> Result<Option<Part<'_, 'p>>> {
+        let Source::Stream(reader) = &self.source else {
+            return Ok(take(next, self.count).map(|part| Part { of: self, part, read: Vec::new() }));
+        };
         let mut reader = reader.lock().await;
         let Some(part) = take(next, self.count) else { return Ok(None) };
-        buf.resize(self.len(part), 0);
-        reader.read_exact(buf).await?;
-        Ok(Some(part))
+        let mut read = vec![0; self.len(part)];
+        reader.read_exact(&mut read).await?;
+        Ok(Some(Part { of: self, part, read }))
     }
 
     async fn send(
@@ -220,23 +198,17 @@ impl Parts<'_> {
         progress: &Progress<'_>,
         pacer: Option<&Arc<Pacer>>,
     ) -> Result<()> {
-        let (file_id, mut bytes) = (self.id, Vec::with_capacity(PART_SIZE.min(self.size) as usize));
-        while let Some(file_part) = self.read(next, &mut bytes).await? {
-            let pace = Pace { pacer, bytes: bytes.len() as u64, gated: false };
-            let saved = if self.big {
-                let total = self.count;
-                let request = functions::upload::SaveBigFilePart { file_id, file_part, file_total_parts: total, bytes };
-                let saved = invoke_saved_part(session, &request, self.timeout, pace, file_part).await;
-                bytes = request.bytes;
-                saved
+        while let Some(part) = self.next(next).await? {
+            let len = self.len(part.part);
+            let pace = Pace { pacer, bytes: len as u64, gated: false };
+            if self.big {
+                type Save = functions::upload::SaveBigFilePart;
+                invoke_saved_part::<Save>(session, &part, self.timeout, pace, part.part).await?;
             } else {
-                let request = functions::upload::SaveFilePart { file_id, file_part, bytes };
-                let saved = invoke_saved_part(session, &request, self.timeout, pace, file_part).await;
-                bytes = request.bytes;
-                saved
-            };
-            saved?;
-            progress.add(bytes.len());
+                type Save = functions::upload::SaveFilePart;
+                invoke_saved_part::<Save>(session, &part, self.timeout, pace, part.part).await?;
+            }
+            progress.add(len);
         }
         Ok(())
     }
@@ -251,6 +223,60 @@ impl Parts<'_> {
     }
 }
 
+/// One part of an upload.
+struct Part<'a, 'p> {
+    of: &'a Parts<'p>,
+    part: i32,
+    /// A stream's bytes.
+    read: Vec<u8>,
+}
+
+impl PartBody for Part<'_, '_> {
+    /// `upload.saveFilePart` or `upload.saveBigFilePart` with the part read straight into it, so its bytes are in memory
+    /// once.
+    async fn body(&self) -> Result<Vec<u8>> {
+        let (of, len) = (self.of, self.of.len(self.part));
+        let mut body = Vec::with_capacity(len + 32);
+        if of.big {
+            functions::upload::SaveBigFilePart::CONSTRUCTOR_ID.serialize(&mut body);
+        } else {
+            functions::upload::SaveFilePart::CONSTRUCTOR_ID.serialize(&mut body);
+        }
+        of.id.serialize(&mut body);
+        self.part.serialize(&mut body);
+        if of.big {
+            of.count.serialize(&mut body);
+        }
+        let start = self.part as usize * PART_SIZE as usize;
+        match &of.source {
+            Source::Stream(_) => self.read.serialize(&mut body),
+            Source::Bytes(data) => data[start..start + len].serialize(&mut body),
+            Source::File(file) => {
+                let at = begin_bytes(&mut body, len);
+                let file = file.clone();
+                let read = move || read_whole_at(&file, &mut body[at..at + len], start as u64).map(|()| body);
+                body = tokio::task::spawn_blocking(read).await.map_err(std::io::Error::other)??;
+            }
+        }
+        Ok(body)
+    }
+}
+
+/// Adds a TL `bytes` field of `len` zeros to `body` and returns where they start.
+fn begin_bytes(body: &mut Vec<u8>, len: usize) -> usize {
+    let start = body.len();
+    let header = if len < 254 {
+        body.push(len as u8);
+        1
+    } else {
+        body.push(254);
+        body.extend_from_slice(&(len as u32).to_le_bytes()[..3]);
+        4
+    };
+    body.resize(start + (header + len).next_multiple_of(4), 0);
+    start + header
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -261,9 +287,10 @@ mod tests {
     use crate::Client;
     use crate::client::Transmissions;
     use crate::errors::{Error, RpcError};
+    use crate::raw::functions::upload::{SaveBigFilePart, SaveFilePart};
     use crate::raw::functions::users::GetUsers;
     use crate::raw::{Identifiable, Serializable, base, types};
-    use crate::session::transfer::{MIN_PART_TIMEOUT, try_join_all};
+    use crate::session::transfer::{MIN_PART_TIMEOUT, PartBody, try_join_all};
     use crate::types::Upload;
 
     fn premium_user() -> Vec<u8> {
@@ -287,10 +314,10 @@ mod tests {
         let mut lookups = || std::iter::from_fn(|| sent.try_recv().ok()).filter(|b| b[..4] == get_users).count();
         let big = MAX_PARTS * PART_SIZE + 1;
 
-        assert_eq!(client.upload_limits(3 << 20).await.unwrap(), (6, 6, 4));
-        assert!(matches!(client.upload_limits(big).await, Ok((4001, 8, 8))));
+        assert_eq!(client.upload_limits(3 << 20).await.unwrap().0, (6, 6, 4));
+        assert!(matches!(client.upload_limits(big).await, Ok(((4001, 8, 8), _))));
         assert_eq!(lookups(), 2);
-        assert_eq!(client.upload_limits(3 << 20).await.unwrap(), (6, 6, 6));
+        assert_eq!(client.upload_limits(3 << 20).await.unwrap().0, (6, 6, 6));
         assert_eq!(lookups(), 0);
 
         client.0.events.reconnected();
@@ -324,13 +351,23 @@ mod tests {
         let count = part_count(data.len() as u64, false).unwrap();
         let big = data.len() as u64 > BIG_FILE_SIZE;
         let parts = Parts { source, size: data.len() as u64, count, big, id: 7, timeout: MIN_PART_TIMEOUT };
-        let (next, mut sizes, mut joined, mut buf) = (AtomicI32::new(0), Vec::new(), Vec::new(), Vec::new());
-        while let Some(n) = parts.read(&next, &mut buf).await.unwrap() {
-            assert_eq!(n as usize, sizes.len());
-            sizes.push(buf.len());
-            joined.extend_from_slice(&buf);
+        let (next, mut sizes) = (AtomicI32::new(0), Vec::new());
+        while let Some(part) = parts.next(&next).await.unwrap() {
+            let (file_id, file_part) = (7, sizes.len() as i32);
+            assert_eq!(part.part, file_part);
+            let bytes = data.chunks(PART_SIZE as usize).nth(sizes.len()).unwrap().to_vec();
+            sizes.push(bytes.len());
+            let request = if big {
+                SaveBigFilePart { file_id, file_part, file_total_parts: count, bytes }.to_bytes()
+            } else {
+                SaveFilePart { file_id, file_part, bytes }.to_bytes()
+            };
+            // A part sent again is made anew.
+            for _ in 0..2 {
+                assert!(part.body().await.unwrap() == request, "part {file_part} differs");
+            }
         }
-        assert_eq!(joined, data);
+        assert_eq!(sizes.len() as i32, count);
         sizes
     }
 
@@ -354,10 +391,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_a_file_into_its_requests() {
+        let path = std::env::temp_dir().join(format!("vaegram-parts-{}", std::process::id()));
+        let part = PART_SIZE as usize;
+        for len in [1, 253, 254, 255, part - 1, part, part + 1, BIG_FILE_SIZE as usize + 253] {
+            let data: Vec<u8> = (0..len).map(|i| (i * 7 + i / part) as u8).collect();
+            std::fs::write(&path, &data).unwrap();
+            let sizes = split_from(Source::File(Arc::new(std::fs::File::open(&path).unwrap())), &data).await;
+            assert_eq!(sizes.iter().sum::<usize>(), len);
+        }
+        // The file got shorter since its size was read.
+        let source = Source::File(Arc::new(std::fs::File::open(&path).unwrap()));
+        std::fs::write(&path, b"short").unwrap();
+        let parts = Parts { source, size: 10, count: 1, big: false, id: 7, timeout: MIN_PART_TIMEOUT };
+        let e = parts.next(&AtomicI32::new(0)).await.unwrap().unwrap().body().await.err();
+        assert!(matches!(&e, Some(Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{e:?}");
+        drop(parts);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_short_stream_fails_with_unexpected_eof() {
         let source = stream(b"hello");
         let parts = Parts { source, size: 10, count: 1, big: false, id: 7, timeout: MIN_PART_TIMEOUT };
-        let e = parts.read(&AtomicI32::new(0), &mut Vec::new()).await.err();
+        let e = parts.next(&AtomicI32::new(0)).await.err();
         assert!(matches!(&e, Some(Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{e:?}");
     }
 
@@ -463,9 +520,9 @@ mod tests {
     async fn a_bots_parts_go_two_to_a_connection_at_its_pace() {
         let (client, mut sent) = Client::scripted_raw((0..16).map(|_| Ok(true.to_bytes())).collect());
         // 16 parts in flight on 8 connections.
-        assert_eq!(client.upload_limits(20 << 20).await.unwrap(), (40, 16, 8));
-        // A part's time at 20 MiB/s, 25 ms.
-        let part_time = Duration::from_nanos(PART_SIZE * 1_000_000_000 / (20 << 20));
+        assert_eq!(client.upload_limits(20 << 20).await.unwrap().0, (40, 16, 8));
+        // A part's time at 28 MiB/s, 18 ms.
+        let part_time = Duration::from_nanos(PART_SIZE * 1_000_000_000 / (28 << 20));
         for (k, at) in sixteen_parts(&client, &mut sent).await.into_iter().enumerate() {
             let turn = part_time * k as u32;
             assert!(turn <= at && at <= turn + Duration::from_millis(1), "part {k} went at {at:?}, not {turn:?}");
@@ -473,11 +530,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_user_accounts_upload_is_not_paced() {
+    async fn a_premium_accounts_upload_is_not_paced() {
         let (client, mut sent) = Client::scripted_raw((0..16).map(|_| Ok(true.to_bytes())).collect());
         {
             let mut me = client.0.me.lock().unwrap();
-            (me.is_bot, me.premium) = (false, Some(false));
+            (me.is_bot, me.premium) = (false, Some(true));
         }
         assert_eq!(sixteen_parts(&client, &mut sent).await, [Duration::ZERO; 16]);
     }
@@ -487,7 +544,7 @@ mod tests {
         let (client, mut sent) = Client::scripted_raw((0..20).map(|_| Ok(true.to_bytes())).collect());
         on_eight(&client);
         // Under 8 MiB a bot's upload goes as a user's: 2 parts each on 2 connections, unpaced.
-        assert_eq!(client.upload_limits(1 << 20).await.unwrap(), (2, 2, 2));
+        assert_eq!(client.upload_limits(1 << 20).await.unwrap().0, (2, 2, 2));
         let (start, data) = (tokio::time::Instant::now(), vec![1u8; 1 << 20]);
         let (client, data) = (&client, &data[..]);
         let upload = |_| async move { client.save_file(Upload::bytes("a.jpg", data)).await };

@@ -253,7 +253,7 @@ impl Storage for S3Storage {
                 return Ok(());
             }
             for p in peers {
-                object.tables.upsert(p.clone());
+                object.tables.upsert(p);
             }
             self.changed(&mut object, false).await
         })

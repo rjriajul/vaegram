@@ -17,7 +17,7 @@ use crate::dialogue::Scope;
 use crate::dispatcher::{panicked, report};
 use crate::errors::{Error, Result};
 use crate::filters::{self, Filter};
-use crate::handlers::{BoxFuture, HandlerError};
+use crate::handlers::{BoxFuture, DropOk, HandlerError};
 use crate::types::Message;
 
 type Start<T> = Arc<dyn Fn(Conversation, T) -> BoxFuture + Send + Sync>;
@@ -147,10 +147,8 @@ impl Registry {
         F: Fn(Conversation, T) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<R>> + Send + 'static,
     {
-        let start: Start<T> = Arc::new(move |conversation, update| {
-            let future = f(conversation, update);
-            Box::pin(async move { future.await.map(drop) }) as BoxFuture
-        });
+        let start: Start<T> =
+            Arc::new(move |conversation, update| Box::pin(DropOk(f(conversation, update))) as BoxFuture);
         let name: Arc<str> = name.into();
         let def = Def { start: Box::new(Starter(start)), options: Options::default() };
         lock(&self.defs).insert(Arc::clone(&name), def);

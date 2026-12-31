@@ -195,6 +195,14 @@ fn field_ty(f: &Field, generic: bool) -> String {
     }
 }
 
+/// The readers' `?`, without its error conversion: thousands of copies of that slow the build.
+const TRI: &str = "macro_rules! tri {
+    ($read:expr) => {
+        match $read { Ok(value) => value, Err(e) => return Err(e) }
+    };
+}
+";
+
 fn gen_struct(out: &mut String, d: &Def) {
     let name = pascal(split_ns(&d.name).1);
     let (g, g_ser) = if d.generic { ("<X>", "<X: crate::raw::Serializable>") } else { ("", "") };
@@ -325,11 +333,15 @@ fn gen_deserialize_bare(out: &mut String, d: &Def) {
 fn gen_reads(out: &mut String, d: &Def) -> Vec<String> {
     let mut names = Vec::new();
     for f in d.fields.iter().filter(|f| !(d.generic && f.ty == "X")) {
-        let read = |ty: &str| format!("<{} as crate::raw::Deserializable>::deserialize(buf)?", rust_ty(ty, false));
+        let read = |ty: &str| format!("tri!(<{} as crate::raw::Deserializable>::deserialize(buf))", rust_ty(ty, false));
         match &f.flag {
             _ if f.ty == "#" => {
-                writeln!(out, "        let __{} = <u32 as crate::raw::Deserializable>::deserialize(buf)?;", f.name)
-                    .unwrap();
+                writeln!(
+                    out,
+                    "        let __{} = tri!(<u32 as crate::raw::Deserializable>::deserialize(buf));",
+                    f.name
+                )
+                .unwrap();
                 continue;
             }
             Some((flags, bit)) if f.ty == "true" => {
@@ -511,7 +523,7 @@ fn gen_enum(out: &mut String, ty: &str, ctors: &[&Def], recursive: bool) {
     writeln!(out, "impl crate::raw::Deserializable for {name} {{").unwrap();
     writeln!(out, "    fn deserialize(buf: &mut &[u8]) -> ::std::result::Result<Self, crate::raw::Error> {{").unwrap();
     let (open, close) = if recursive { ("crate::raw::core::nested(|| ", ")") } else { ("", "") };
-    writeln!(out, "        {open}{{\n        let id = <u32 as crate::raw::Deserializable>::deserialize(buf)?;")
+    writeln!(out, "        {open}{{\n        let id = tri!(<u32 as crate::raw::Deserializable>::deserialize(buf));")
         .unwrap();
     writeln!(out, "        Ok(match id {{").unwrap();
     for (c, v) in ctors.iter().zip(&variants) {
@@ -519,7 +531,7 @@ fn gen_enum(out: &mut String, ty: &str, ctors: &[&Def], recursive: bool) {
             writeln!(out, "            {:#010x} => Self::{v},", c.id).unwrap();
         } else {
             let read = if is_inline(c) { "deserialize_bare" } else { "deserialize_boxed" };
-            writeln!(out, "            {:#010x} => Self::{v}({}::{read}(buf)?),", c.id, path("types", &c.name))
+            writeln!(out, "            {:#010x} => Self::{v}(tri!({}::{read}(buf))),", c.id, path("types", &c.name))
                 .unwrap();
         }
     }
@@ -595,7 +607,7 @@ fn gen_function(out: &mut String, d: &Def, reads: bool) {
 fn gen_deserialize_call(out: &mut String, d: &Def, name: &str) {
     writeln!(out, "impl crate::raw::Deserializable for {name} {{").unwrap();
     writeln!(out, "    fn deserialize(buf: &mut &[u8]) -> ::std::result::Result<Self, crate::raw::Error> {{").unwrap();
-    writeln!(out, "        let id = <u32 as crate::raw::Deserializable>::deserialize(buf)?;").unwrap();
+    writeln!(out, "        let id = tri!(<u32 as crate::raw::Deserializable>::deserialize(buf));").unwrap();
     writeln!(
         out,
         "        if id != {:#010x} {{ return Err(crate::raw::Error::UnexpectedConstructor {{ id }}); }}",
@@ -667,6 +679,7 @@ pub fn generate(api: &str, mtproto: &str, json: bool, reads: bool) -> String {
     let mut credentials: Vec<u32> = defs.iter().filter(|d| credential(d)).map(|d| d.id).collect();
     credentials.sort_unstable();
     let mut out = format!("/// The API layer this code was generated from.\npub const LAYER: i32 = {layer};\n");
+    out.push_str(TRI);
     writeln!(out, "pub(crate) const CREDENTIALS: [u32; {}] = {credentials:#010x?};", credentials.len()).unwrap();
     // The TL name of each function by constructor id, without the `json` feature: for a request read back from its
     // bytes, such as one inside a wrapper.

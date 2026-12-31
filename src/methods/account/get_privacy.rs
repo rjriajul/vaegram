@@ -48,6 +48,6 @@ mod tests {
         assert_eq!(rules, [PrivacyRule::AllowUsers(vec![7])]);
         let cached = types::InputPeerUser { user_id: 7, access_hash: 99 };
         let cached = base::InputPeer::InputPeerUser(Box::new(cached));
-        assert_eq!(client.0.peers.lock().unwrap().get(&7), Some(&cached));
+        assert_eq!(client.0.peers.lock().unwrap().get(&7), Some(cached));
     }
 }

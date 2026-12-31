@@ -18,11 +18,7 @@ impl Client {
         title: impl Into<String>,
         user_ids: impl IntoIterator<Item = impl Into<PeerRef>>,
     ) -> Result<CreatedGroup> {
-        let user_ids: Vec<PeerRef> = user_ids.into_iter().map(Into::into).collect();
-        let mut users = Vec::with_capacity(user_ids.len());
-        for id in user_ids {
-            users.push(self.resolve_user(&id).await?);
-        }
+        let users = self.resolve_users(user_ids).await?;
         let request = functions::messages::CreateChat { users, title: title.into(), ttl_period: None };
         let base::messages::InvitedUsers::InvitedUsers(invited) = self.invoke(&request).await?;
         let failed_members = super::add_chat_members::failed_members(&invited);

@@ -9,6 +9,9 @@ impl Client {
     /// task of its own, so it has no order with `on_connect`; file connections don't trigger it. An `Err` goes to
     /// `on_error`. Registering again replaces it.
     ///
+    /// It has to return: each outage starts it anew, so one that never ends leaves one more task each time, and keeps
+    /// a disconnected client in memory.
+    ///
     /// Returns a [`HandlerRef`].
     ///
     /// ```no_run

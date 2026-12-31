@@ -115,7 +115,8 @@ impl Feeds {
 }
 
 /// What the listeners took for a conversation and it hasn't read yet, both kinds in the order they came.
-pub(crate) struct Inbox(pub(crate) mpsc::Receiver<Answer>);
+// Boxed: a channel makes room for 32 items at once, 55 KB of answers for each conversation that only waits.
+pub(crate) struct Inbox(pub(crate) mpsc::Receiver<Box<Answer>>);
 
 /// What a conversation's listener takes of one update kind.
 enum Mode<T> {
@@ -276,12 +277,12 @@ impl Drop for Armed<'_> {
 }
 
 /// Moves what a listener of kind `T` takes into the conversation's one inbox, and tells `shared` once it is there.
-fn feeder<T: Item + Send + 'static>(tx: mpsc::Sender<Answer>, shared: Arc<Shared>) -> Feeder<T> {
+fn feeder<T: Item + Send + 'static>(tx: mpsc::Sender<Box<Answer>>, shared: Arc<Shared>) -> Feeder<T> {
     Box::new(move |item: T| match tx.try_reserve() {
         Ok(slot) => {
             let answer = item.into_answer();
             let message = matches!(answer, Answer::Message(_));
-            slot.send(answer);
+            slot.send(Box::new(answer));
             shared.claimed(message);
             Ok(())
         }
@@ -346,7 +347,7 @@ mod tests {
         let client = Client::offline();
         let shared = shared(true);
         let (tx, _rx) = mpsc::channel(1);
-        tx.try_send(Answer::Message(message(&client, 1, 7, Some(7), false))).unwrap();
+        tx.try_send(Box::new(Answer::Message(message(&client, 1, 7, Some(7), false)))).unwrap();
         let _armed = shared.arm(&only_text(), false);
         let feed = feeder::<Message>(tx, Arc::clone(&shared));
 
@@ -367,8 +368,8 @@ mod tests {
         assert!(matches!(lock(&shared.modes).messages, Mode::All));
         // Both kinds share one inbox, in the order they came.
         assert!(feeder::<CallbackQuery>(tx, Arc::clone(&shared))(query(&client, 7, 7, 3)).is_ok());
-        assert!(matches!(rx.recv().await, Some(Answer::Message(_))));
-        assert!(matches!(rx.recv().await, Some(Answer::CallbackQuery(_))));
+        assert!(matches!(rx.recv().await.as_deref(), Some(Answer::Message(_))));
+        assert!(matches!(rx.recv().await.as_deref(), Some(Answer::CallbackQuery(_))));
     }
 
     #[test]

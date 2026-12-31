@@ -1,8 +1,11 @@
 use std::pin::Pin;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::Client;
@@ -48,21 +51,31 @@ impl Client {
     /// free slot, already counts its update, so a kill before that handler finishes loses it, as does a handler that
     /// [`stop_with_timeout`](Self::stop_with_timeout) cancels.
     ///
+    /// Awaited straight in a multi-thread `#[tokio::main]`, it takes the updates in a task of their own, so filters
+    /// and stop hooks don't see a `task_local!` value or a tracing span put around `run`.
+    ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
     /// client.run().await?;
     /// # Ok(()) }
     /// ```
     pub async fn run(&self) -> Result<()> {
-        // Boxed: callers' `Send` proofs stop here, not deep in `drive` (nightly `recursion_depth_exceeding_limit`).
-        let run: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> = Box::pin(async move {
+        self.running().await
+    }
+
+    // Boxed: callers' `Send` proofs stop here, not deep in `drive` (nightly `recursion_depth_exceeding_limit`). In a
+    // plain function, so a release build compiles it here and not again in every bot.
+    fn running(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move {
             let running = self.claim_run()?;
             match self.prepare().await? {
-                Some(dispatcher) => self.drive(running, dispatcher).await,
+                Some(dispatcher) => {
+                    let client = self.clone();
+                    on_worker(Box::pin(async move { client.drive(running, dispatcher).await })).await
+                }
                 None => Ok(()),
             }
-        });
-        run.await
+        })
     }
 
     /// The client's updates for one `run`, until the returned guard is dropped.
@@ -141,6 +154,10 @@ impl Client {
         // Dropped first, so the update state is back in the client when the stop hook runs.
         drop(dispatcher);
         crate::observe::untagged(self.lifecycle_hook(UpdateKind::Stop)).await;
+        // Awaited here, or `running` would block a thread that runs other tasks on the last save.
+        if self.0.disconnected.load(Ordering::SeqCst) {
+            self.0.close_store().await;
+        }
         // Cleared here, not on entry, so a stop() that lands before run gets going still counts.
         *self.0.stop_deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.0.stop.send_replace(false);
@@ -200,8 +217,42 @@ impl Client {
     }
 }
 
+type Drive = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+/// Awaits `drive` on one of the runtime's worker threads. `#[tokio::main]` polls its body outside them, where every
+/// update would wake that thread and its handler wake a worker again. Dropping this drops `drive` before it returns,
+/// so the update state is saved by then, as when it is awaited in place.
+async fn on_worker(drive: Drive) -> Result<()> {
+    // In a task already, or on a runtime with no other thread, there is nothing to gain.
+    if tokio::task::try_id().is_some() || Handle::current().runtime_flavor() == RuntimeFlavor::CurrentThread {
+        return drive.await;
+    }
+    let drive = Arc::new(Mutex::new(Some(drive)));
+    let polled = drive.clone();
+    let task = tokio::spawn(std::future::poll_fn(move |cx| {
+        let mut drive = polled.lock().unwrap_or_else(PoisonError::into_inner);
+        drive.as_mut().map_or(Poll::Pending, |drive| drive.as_mut().poll(cx))
+    }));
+    let _dropped_here = OnWorker(drive, task.abort_handle());
+    match task.await {
+        Ok(result) => result,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => Err(Error::Disconnected),
+    }
+}
+
+struct OnWorker(Arc<Mutex<Option<Drive>>>, AbortHandle);
+
+impl Drop for OnWorker {
+    fn drop(&mut self) {
+        self.1.abort();
+        // Aborting alone would drop it some time later, on a worker.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+}
+
 /// Held while a `run` owns the client's updates; dropping it, however `run` ends, lets the next one start, and
-/// closes the storage of a client `disconnect` was called on meanwhile.
+/// closes the storage and lets go of the callbacks of a client `disconnect` was called on meanwhile.
 pub(super) struct Running(Client);
 
 impl Drop for Running {
@@ -209,7 +260,9 @@ impl Drop for Running {
         let inner = &self.0.0;
         inner.running.store(false, Ordering::SeqCst);
         if inner.disconnected.load(Ordering::SeqCst) {
+            // First, so `on_event` still hears of a last save that failed.
             inner.finish_store();
+            self.0.let_go();
         }
     }
 }
@@ -285,6 +338,29 @@ pub(super) mod tests {
         let saved = engine.load_state().await.unwrap().map(|s| (s.owner, s.update.map(|u| u.pts)));
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(saved, Some((owner, Some(10))));
+    }
+
+    // The body of a multi-thread `#[tokio::main]` is no task, so the updates are taken on a worker.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_dropped_outside_a_task_has_handed_its_state_back() {
+        let (client, updates) = stopped_client().await;
+        client.0.stop.send_replace(false);
+        let handled = Arc::new(Notify::new());
+        let seen = handled.clone();
+        client.on_raw_update(move |_, _| {
+            seen.notify_one();
+            ready(Ok(()))
+        });
+        let update = types::UpdateDeleteMessages { messages: vec![1], pts: 11, pts_count: 1 };
+        let update = base::Update::UpdateDeleteMessages(Box::new(update));
+        let short = base::Updates::UpdateShort(Box::new(types::UpdateShort { update, date: 3 }));
+        updates.send(Incoming { updates: short, from_request: false }).await.unwrap();
+        tokio::select! {
+            ended = client.run() => panic!("run ended: {ended:?}"),
+            () = handled.notified() => {}
+        }
+        assert_eq!(client.0.state.lock().unwrap().as_ref().map(|s| s.pts), Some(11));
+        assert!(!client.0.running.load(Ordering::Relaxed), "a run right after it would be refused");
     }
 
     #[tokio::test]

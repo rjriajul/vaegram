@@ -193,17 +193,12 @@ impl Entities {
         let chat = match chat {
             base::Peer::PeerChat(p) => base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: p.chat_id }),
             chat => match peers.get(&get_peer_id(chat)) {
-                Some(peer) => peer.clone(),
+                Some(peer) => peer,
                 None => return,
             },
         };
         named_peers(message, |id| {
-            if !self.is_min(id)
-                || matches!(
-                    peers.get(&id),
-                    Some(base::InputPeer::InputPeerUser(_) | base::InputPeer::InputPeerChannel(_))
-                )
-            {
+            if !self.is_min(id) || peers.has_hash(&id) {
                 return;
             }
             let peer = chat.clone();
@@ -286,15 +281,15 @@ pub(crate) fn remember_peers(client: &Client, users: &[base::User], chats: &[bas
                     remember_named(&mut peers, get_channel_id(c.id), access_hash, (&c.username, &c.usernames), None);
                 }
             }
-            base::Chat::ChannelForbidden(c) => peers.remember(get_channel_id(c.id), c.access_hash, &[], None),
+            base::Chat::ChannelForbidden(c) => peers.remember_hash(get_channel_id(c.id), c.access_hash),
             base::Chat::Community(c) => {
                 if let (false, Some(access_hash)) = (c.min, c.access_hash) {
-                    peers.remember(get_channel_id(c.id), access_hash, &[], None);
+                    peers.remember_hash(get_channel_id(c.id), access_hash);
                 }
             }
             base::Chat::CommunityForbidden(c) => {
                 if let Some(access_hash) = c.access_hash {
-                    peers.remember(get_channel_id(c.id), access_hash, &[], None);
+                    peers.remember_hash(get_channel_id(c.id), access_hash);
                 }
             }
             _ => {}

@@ -21,11 +21,10 @@ impl Client {
         if chat_ids.is_empty() {
             return Err(Error::InvalidArgument("archiving or unarchiving needs at least one chat"));
         }
-        let mut folder_peers = Vec::with_capacity(chat_ids.len());
-        for chat_id in chat_ids {
-            let peer = types::InputFolderPeer { peer: self.resolve_peer(chat_id).await?, folder_id };
-            folder_peers.push(base::InputFolderPeer::InputFolderPeer(Box::new(peer)));
-        }
+        let peers = self.resolve_peers(chat_ids).await?.into_iter();
+        let folder_peers = peers
+            .map(|peer| base::InputFolderPeer::InputFolderPeer(Box::new(types::InputFolderPeer { peer, folder_id })))
+            .collect();
         self.invoke(&functions::folders::EditPeerFolders { folder_peers }).await?;
         Ok(())
     }

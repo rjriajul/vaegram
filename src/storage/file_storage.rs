@@ -11,7 +11,8 @@ use super::{Reports, SessionData, create_private, file_format, remove_unfinished
 const MIN_COMPACT: usize = 1 << 20;
 
 /// Keeps everything in one file, `<name>.session`, that each save appends to and that is rewritten whole once
-/// the appended bytes outgrow what it holds. Every record is also kept in memory.
+/// the appended bytes outgrow what it holds. Every record is also kept in memory, each user and chat ever seen
+/// included, so a bot that meets very many is better off with a database engine such as `SqliteStorage`.
 ///
 /// The file is created private to the user (0600 on Unix). One client per file: while one has it open, it holds
 /// `<name>.session.lock`, and another client opening the same file, in this process or another, fails with
@@ -283,7 +284,7 @@ impl Storage for FileStorage {
             self.with(|open, path| {
                 FileStorage::append(open, path, |b| peers.iter().for_each(|p| file_format::peer(b, p)))?;
                 for p in peers {
-                    open.tables.upsert(p.clone());
+                    open.tables.upsert(p);
                 }
                 self.compact_if_due(open, path);
                 Ok(())

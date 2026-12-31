@@ -641,6 +641,17 @@ impl Writer {
     }
 
     pub(crate) async fn finish(&mut self) -> Result<()> {
+        let sent = self.write_out().await;
+        // What a file part took isn't needed again before the next one, which may be a round trip away or never come.
+        for buf in std::iter::once(&mut self.buf).chain(self.records.as_mut().map(|records| &mut records.out)) {
+            if buf.capacity() > 64 << 10 {
+                *buf = Vec::new();
+            }
+        }
+        sent
+    }
+
+    async fn write_out(&mut self) -> Result<()> {
         let fresh = !std::mem::take(&mut self.repeat);
         let start = self.framing.frame_after(&mut self.buf, self.room);
         if let Some(encrypt) = &mut self.encrypt {
@@ -960,6 +971,16 @@ mod tests {
         // That packet only: the next one is new work again.
         w.send(&[0; 1020]).await.unwrap();
         assert_eq!(w.drained_by(), tokio::time::Instant::now() + at_min_rate(1024));
+    }
+
+    #[tokio::test]
+    async fn a_sent_file_part_leaves_no_large_buffer_behind() {
+        let (link, _far) = slow_link::SlowLink::new(4 << 20, 1, 0);
+        let mut connection = connected(link).await;
+        let w = &mut connection.writer;
+        w.records = Some(RecordWriter::new([0; 64]));
+        w.send(&vec![0; 512 << 10]).await.unwrap();
+        assert!(w.buf.capacity() <= 64 << 10 && w.records.as_ref().unwrap().out.capacity() <= 64 << 10);
     }
 
     #[tokio::test]

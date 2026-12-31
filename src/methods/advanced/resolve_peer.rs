@@ -9,6 +9,9 @@ use crate::storage::{USERNAME_TTL, input_peer};
 use crate::types::PeerRef;
 use crate::utils::{CHANNEL_OFFSET, channel_id_of, chats_of, input_user};
 
+/// Users asked about in one request. Telegram's page on users.getUsers names no limit.
+const USERS_AT_ONCE: usize = 100;
+
 pub(crate) enum ChatPeer {
     Group(i64),
     Channel(base::InputChannel),
@@ -98,6 +101,8 @@ impl Client {
                     _ => None,
                 })
                 .ok_or(Error::PeerNotFound(chat_id))?;
+            // With its names: the engine may hold them where it can't be asked, as a hybrid's remote side.
+            Entities::new(self, users, Vec::new());
             base::InputPeer::InputPeerUser(Box::new(types::InputPeerUser { user_id: chat_id, access_hash }))
         } else if chat_id <= -CHANNEL_OFFSET {
             let channel_id = channel_id_of(chat_id);
@@ -107,7 +112,8 @@ impl Client {
                     id: vec![base::InputChannel::InputChannel(Box::new(input))],
                 })
                 .await?;
-            let access_hash = chats_of(chats)
+            let chats = chats_of(chats);
+            let access_hash = chats
                 .iter()
                 .find_map(|c| match c {
                     base::Chat::Channel(c) if c.id == channel_id => c.access_hash,
@@ -117,6 +123,7 @@ impl Client {
                     _ => None,
                 })
                 .ok_or(Error::PeerNotFound(chat_id))?;
+            Entities::new(self, Vec::new(), chats);
             base::InputPeer::InputPeerChannel(Box::new(types::InputPeerChannel { channel_id, access_hash }))
         } else {
             base::InputPeer::InputPeerChat(types::InputPeerChat { chat_id: chat_id.wrapping_neg() })
@@ -134,8 +141,8 @@ impl Client {
         let seen_in_message = match self.0.peers.lock().unwrap().get(&chat_id) {
             Some(
                 peer @ (base::InputPeer::InputPeerUserFromMessage(_) | base::InputPeer::InputPeerChannelFromMessage(_)),
-            ) => Some(peer.clone()),
-            Some(peer) => return Some(peer.clone()),
+            ) => Some(peer),
+            Some(peer) => return Some(peer),
             None => None,
         };
         if chat_id == self.0.me.lock().unwrap().id {
@@ -168,14 +175,50 @@ impl Client {
         }
     }
 
-    /// Resolves one at a time, so it's meant for cached ids: each unknown username costs a request.
+    /// Asks Telegram together about the users among `ids` this account can't address yet, so resolving them one by
+    /// one afterwards finds them known. One Telegram doesn't give is left to that, with its own answer or error, and
+    /// so is a lone one. Any error but a 400, such as a flood wait, is returned at once, ahead of what an earlier
+    /// item would have failed with. Channels aren't asked about: one bad id fails such a request for all of them.
+    pub(crate) async fn meet_users(&self, mut ids: Vec<i64>) -> Result<()> {
+        ids.retain(|&id| id > 0 && id < 1 << 52);
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() < 2 {
+            return Ok(());
+        }
+        let mut unknown = Vec::new();
+        for id in ids {
+            if self.known_peer(id).await.is_none() {
+                unknown.push(id);
+            }
+        }
+        if unknown.len() < 2 {
+            return Ok(());
+        }
+        for ids in unknown.chunks(USERS_AT_ONCE) {
+            let input = |&user_id| base::InputUser::InputUser(Box::new(types::InputUser { user_id, access_hash: 0 }));
+            let request = functions::users::GetUsers { id: ids.iter().map(input).collect() };
+            match self.invoke(&request).await {
+                Ok(users) => {
+                    Entities::new(self, users, Vec::new());
+                }
+                Err(e) if e.rpc().is_some_and(|e| e.code == 400) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Unknown users are looked up together; each unknown username or channel costs a request of its own.
     pub(crate) async fn resolve_peers(
         &self,
         chats: impl IntoIterator<Item = impl Into<PeerRef>>,
     ) -> Result<Vec<base::InputPeer>> {
-        let mut peers = Vec::new();
-        for chat in chats {
-            peers.push(self.resolve_peer(chat).await?);
+        let chats: Vec<PeerRef> = chats.into_iter().map(Into::into).collect();
+        self.meet_users(ids_in(&chats)).await?;
+        let mut peers = Vec::with_capacity(chats.len());
+        for chat in &chats {
+            peers.push(self.resolve(chat).await?.1);
         }
         Ok(peers)
     }
@@ -184,9 +227,11 @@ impl Client {
         &self,
         users: impl IntoIterator<Item = impl Into<PeerRef>>,
     ) -> Result<Vec<base::InputUser>> {
-        let mut input = Vec::new();
-        for user in users {
-            input.push(self.resolve_user(&user.into()).await?);
+        let users: Vec<PeerRef> = users.into_iter().map(Into::into).collect();
+        self.meet_users(ids_in(&users)).await?;
+        let mut input = Vec::with_capacity(users.len());
+        for user in &users {
+            input.push(self.resolve_user(user).await?);
         }
         Ok(input)
     }
@@ -203,26 +248,17 @@ impl Client {
         &self,
         entities: Vec<base::MessageEntity>,
     ) -> Result<Vec<base::MessageEntity>> {
-        use base::MessageEntity as E;
-        if !entities.iter().any(|e| matches!(e, E::MessageEntityMentionName(_) | E::InputMessageEntityMentionName(_))) {
+        let ids: Vec<i64> = entities.iter().filter_map(mentioned).map(|(_, _, id)| id).collect();
+        if ids.is_empty() {
             return Ok(entities);
         }
+        self.meet_users(ids).await?;
         let mut known: HashMap<i64, Option<base::InputUser>> = HashMap::new();
         let mut resolved = Vec::with_capacity(entities.len());
         for entity in entities {
-            let (offset, length, id) = match &entity {
-                E::MessageEntityMentionName(m) => (m.offset, m.length, m.user_id),
-                E::InputMessageEntityMentionName(m) => match &m.user_id {
-                    base::InputUser::InputUser(u) => (m.offset, m.length, u.user_id),
-                    _ => {
-                        resolved.push(entity);
-                        continue;
-                    }
-                },
-                _ => {
-                    resolved.push(entity);
-                    continue;
-                }
+            let Some((offset, length, id)) = mentioned(&entity) else {
+                resolved.push(entity);
+                continue;
             };
             let user_id = match known.get(&id) {
                 Some(user) => user.clone(),
@@ -234,7 +270,7 @@ impl Client {
             };
             if let Some(user_id) = user_id {
                 let mention = types::InputMessageEntityMentionName { offset, length, user_id };
-                resolved.push(E::InputMessageEntityMentionName(Box::new(mention)));
+                resolved.push(base::MessageEntity::InputMessageEntityMentionName(Box::new(mention)));
             }
         }
         Ok(resolved)
@@ -285,10 +321,27 @@ impl Client {
     }
 }
 
+fn ids_in(chats: &[PeerRef]) -> Vec<i64> {
+    let id = |chat: &PeerRef| if let PeerRef::Id(id) = chat { Some(*id) } else { None };
+    chats.iter().filter_map(id).collect()
+}
+
+/// The offset, length and user id of a mention by id.
+fn mentioned(entity: &base::MessageEntity) -> Option<(i32, i32, i64)> {
+    match entity {
+        base::MessageEntity::MessageEntityMentionName(m) => Some((m.offset, m.length, m.user_id)),
+        base::MessageEntity::InputMessageEntityMentionName(m) => match &m.user_id {
+            base::InputUser::InputUser(u) => Some((m.offset, m.length, u.user_id)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Client;
-    use crate::errors::Error;
+    use crate::errors::{Error, RpcError};
     use crate::raw::functions::{contacts, messages, users};
     use crate::raw::{Identifiable, Serializable, base, types};
     use crate::types::PeerRef;
@@ -430,6 +483,52 @@ mod tests {
         base::User::User(Box::new(types::User::deserialize_bare(&mut &buf[..]).unwrap()))
     }
 
+    /// `users.getUsers` for these ids, none with a hash.
+    fn asked(ids: &[i64]) -> Vec<u8> {
+        let input = |&user_id| base::InputUser::InputUser(Box::new(types::InputUser { user_id, access_hash: 0 }));
+        users::GetUsers { id: ids.iter().map(input).collect() }.to_bytes()
+    }
+
+    #[tokio::test]
+    async fn unknown_mentions_are_looked_up_together_and_keep_their_order() {
+        let found = vec![user_named(1, "one"), user_named(3, "three")];
+        let nobody: Vec<base::User> = Vec::new();
+        let (client, mut sent) = Client::scripted_raw(vec![Ok(found.to_bytes()), Ok(nobody.to_bytes())]);
+        let mention = |(offset, user_id)| {
+            let mention = types::MessageEntityMentionName { offset, length: 1, user_id };
+            base::MessageEntity::MessageEntityMentionName(Box::new(mention))
+        };
+        let entities = [(0, 3), (1, 2), (2, 1), (3, 3)].map(mention).into();
+        let resolved = client.resolve_mentions(entities).await.unwrap();
+        let kept: Vec<(i32, i64)> =
+            resolved.iter().filter_map(super::mentioned).map(|(offset, _, id)| (offset, id)).collect();
+        assert_eq!(kept, [(0, 3), (2, 1), (3, 3)], "only the user nobody knows loses the mention");
+        assert_eq!(sent.try_recv().unwrap(), asked(&[1, 2, 3]));
+        assert_eq!(sent.try_recv().unwrap(), asked(&[2]), "asked alone, for the answer it always got");
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_user_looked_up_by_id_is_known_by_name_too() {
+        let found = vec![user_named(1, "one")];
+        let (client, mut sent) = Client::scripted_raw(vec![Ok(found.to_bytes())]);
+        client.resolve_peer(1).await.unwrap();
+        assert_eq!(client.resolve(&PeerRef::Username("one".into())).await.unwrap().0, 1);
+        assert_eq!(std::iter::from_fn(|| sent.try_recv().ok()).count(), 1, "the name cost a request");
+    }
+
+    #[tokio::test]
+    async fn an_id_that_fails_the_shared_lookup_fails_only_itself() {
+        let refused = || Err(Error::Rpc(RpcError::parse(400, "USER_ID_INVALID")));
+        let found = vec![user_named(1, "one")];
+        let (client, mut sent) = Client::scripted_raw(vec![refused(), Ok(found.to_bytes()), refused()]);
+        let result = client.resolve_users([1, 2]).await;
+        assert!(result.as_ref().is_err_and(|e| e.is("USER_ID_INVALID")), "{result:?}");
+        for ids in [&[1, 2][..], &[1], &[2]] {
+            assert_eq!(sent.try_recv().unwrap(), asked(ids));
+        }
+    }
+
     #[tokio::test]
     async fn a_fresh_username_is_resolved_without_a_request() {
         let (client, mut sent) = Client::scripted_raw(Vec::new());
@@ -532,7 +631,7 @@ mod tests {
         client.0.peers.lock().unwrap().insert(7, base::InputPeer::InputPeerUserFromMessage(Box::new(seen)));
         let full = base::InputPeer::InputPeerUser(Box::new(types::InputPeerUser { user_id: 7, access_hash: 5 }));
         assert_eq!(client.resolve_peer(7).await.unwrap(), full);
-        assert_eq!(client.0.peers.lock().unwrap().get(&7), Some(&full), "the stored hash replaced the context");
+        assert_eq!(client.0.peers.lock().unwrap().get(&7), Some(full), "the stored hash replaced the context");
         assert!(sent.try_recv().is_err());
     }
 }

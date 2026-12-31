@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mongodb::bson::spec::BinarySubtype;
 use mongodb::bson::{Binary, Bson, Document, doc};
-use mongodb::error::ErrorKind;
+use mongodb::error::{ErrorKind, RETRYABLE_WRITE_ERROR};
+use mongodb::options::Acknowledgment;
 use mongodb::{Client, Collection, Cursor, Database, IndexModel};
 
 use super::engine::{PeerRecord, Storage, StorageFuture, StoredState};
@@ -16,6 +17,8 @@ use crate::session::Salt;
 use crate::utils::{CHANNEL_OFFSET, get_channel_id};
 
 const VERSION: i64 = 1;
+/// Documents in one `update` command, which must stay under MongoDB's 16 MiB for a document.
+const BATCH: usize = 1000;
 
 /// Keeps everything in MongoDB, in the collections the Python MTProto libraries use, in the database named after
 /// the session unless [`database`](Self::database) says otherwise. Point it at their database to pick up a session
@@ -136,18 +139,54 @@ impl MongoStorage {
         self.write()?;
         vaegram.update_one(doc! { "_id": 0 }, saved).upsert(true).await.map_err(io_error)?;
         // Each row is replaced where it is, then the rows the state no longer has go: no moment without a state.
-        let states: Collection<Document> = db.collection("update_state");
         let rows = state_rows(state);
-        let mut kept = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id = row.get("_id").cloned().unwrap_or(Bson::Null);
-            self.write()?;
-            states.replace_one(doc! { "_id": id.clone() }, row).upsert(true).await.map_err(io_error)?;
-            kept.push(id);
+        let kept: Vec<Bson> = rows.iter().filter_map(|row| row.get("_id").cloned()).collect();
+        self.update_many(&db, "update_state", rows.into_iter().map(replacement).collect()).await?;
+        let stale = doc! { "q": { "_id": { "$nin": kept } }, "limit": 0 };
+        self.write_command(&db, doc! { "delete": "update_state", "deletes": [stale] }).await
+    }
+
+    /// Runs `updates`, the statements of an `update` command, in order and a [`BATCH`] in a round trip. It stops at
+    /// the first one that fails, with those before it written. The driver's own bulk write needs MongoDB 8.
+    async fn update_many(&self, db: &Database, collection: &str, updates: Vec<Document>) -> io::Result<()> {
+        let mut updates = updates.into_iter();
+        while updates.len() > 0 {
+            let batch: Vec<Document> = updates.by_ref().take(BATCH).collect();
+            self.write_command(db, doc! { "update": collection, "updates": batch }).await?;
         }
-        self.write()?;
-        states.delete_many(doc! { "_id": { "$nin": kept } }).await.map_err(io_error)?;
         Ok(())
+    }
+
+    /// Runs a write command that can safely run twice, and does so when a failover or a lost connection stopped it.
+    /// `run_command` has neither that retry of the driver's own writes nor the write concern the URI asked for.
+    async fn write_command(&self, db: &Database, mut command: Document) -> io::Result<()> {
+        self.write()?;
+        if let Some(concern) = db.write_concern() {
+            let mut d = Document::new();
+            match &concern.w {
+                Some(Acknowledgment::Nodes(n)) => drop(d.insert("w", *n as i32)),
+                Some(Acknowledgment::Majority) => drop(d.insert("w", "majority")),
+                Some(Acknowledgment::Custom(tag)) => drop(d.insert("w", tag.as_str())),
+                _ => {}
+            }
+            if let Some(limit) = concern.w_timeout {
+                d.insert("wtimeout", limit.as_millis() as i64);
+            }
+            if let Some(journal) = concern.journal {
+                d.insert("j", journal);
+            }
+            command.insert("writeConcern", d);
+        }
+        let mut answer = db.run_command(command.clone()).await;
+        if is_retryable(&answer) {
+            answer = db.run_command(command).await;
+        }
+        let answer = answer.map_err(io_error)?;
+        // The command itself succeeds when one of its writes doesn't.
+        match answer.get("writeErrors").or_else(|| answer.get("writeConcernError")) {
+            Some(e) => Err(io::Error::other(format!("mongodb: {e}"))),
+            None => Ok(()),
+        }
     }
 
     async fn update_peers(&self, peers: &[PeerRecord]) -> io::Result<()> {
@@ -172,50 +211,61 @@ impl MongoStorage {
         touched.dedup();
 
         // Peers first, so a username never points at a peer that isn't there yet.
-        for p in batch.values() {
-            self.write()?;
-            peer_docs.replace_one(doc! { "_id": p.id }, peer_document(p)).upsert(true).await.map_err(io_error)?;
+        let documents = batch.values().map(|p| replacement(peer_document(p))).collect();
+        self.update_many(&db, "peers", documents).await?;
+        if touched.is_empty() {
+            return Ok(());
         }
+
+        let current = all(names.find(doc! { "_id": { "$in": touched.clone() } }).await.map_err(io_error)?).await?;
+        let current: HashMap<&str, i64> =
+            current.iter().filter_map(|d| Some((d.get_str("_id").ok()?, int(d, "peer_id")?))).collect();
+        // A name goes to the newest `(updated, id)` peer listing it.
+        let claim = |d: &Document| Some((int(d, "last_update_on").unwrap_or(0), int(d, "_id")?));
+        let listing = peer_docs.find(doc! { "usernames": { "$in": touched.clone() } });
+        let listing = listing.projection(doc! { "last_update_on": 1, "usernames": 1 }).await.map_err(io_error)?;
+        let listing = all(listing).await?;
+        let mut newest: HashMap<&str, (i64, i64)> = HashMap::new();
+        for (d, claim) in listing.iter().filter_map(|d| Some((d, claim(d)?))) {
+            for name in d.get_array("usernames").into_iter().flatten().filter_map(Bson::as_str) {
+                let best = newest.entry(name).or_insert(claim);
+                *best = claim.max(*best);
+            }
+        }
+        // A peer written by another library lists no names of its own, so a current holder counts too when it is one
+        // of those.
+        let holders: Vec<i64> = current.values().copied().collect();
+        let silent = doc! { "_id": { "$in": holders }, "usernames": { "$not": { "$type": "array" } } };
+        let silent = peer_docs.find(silent).projection(doc! { "last_update_on": 1 }).await.map_err(io_error)?;
+        let silent: HashMap<i64, (i64, i64)> =
+            all(silent).await?.iter().filter_map(claim).map(|claim| (claim.1, claim)).collect();
+        for (&name, holder) in &current {
+            if let Some(&claim) = silent.get(holder) {
+                let best = newest.entry(name).or_insert(claim);
+                *best = claim.max(*best);
+            }
+        }
+
+        let (mut moved, mut free) = (Vec::new(), Vec::new());
         for name in &touched {
-            let current = names.find_one(doc! { "_id": name.as_str() }).await.map_err(io_error)?;
-            let current = current.as_ref().and_then(|d| int(d, "peer_id"));
-            let owner = self.newest_holder(&peer_docs, name, current).await?;
-            if owner == current {
+            let owner = newest.get(name.as_str()).map(|claim| claim.1);
+            if owner == current.get(name.as_str()).copied() {
                 continue;
             }
-            self.write()?;
             match owner {
                 Some(owner) => {
                     let set = doc! { "$set": { "peer_id": owner } };
-                    names.update_one(doc! { "_id": name.as_str() }, set).upsert(true).await.map_err(io_error)?;
+                    moved.push(doc! { "q": { "_id": name.as_str() }, "u": set, "upsert": true });
                 }
-                None => {
-                    names.delete_one(doc! { "_id": name.as_str() }).await.map_err(io_error)?;
-                }
+                None => free.push(name.as_str()),
             }
         }
-        Ok(())
-    }
-
-    /// The newest `(updated, id)` peer listing `name`. A peer written by another library lists no names of its
-    /// own, so the current holder counts too when it is one of those.
-    async fn newest_holder(
-        &self,
-        peer_docs: &Collection<Document>,
-        name: &str,
-        current: Option<i64>,
-    ) -> io::Result<Option<i64>> {
-        let sort = doc! { "last_update_on": -1, "_id": -1 };
-        let listed = all(peer_docs.find(doc! { "usernames": name }).sort(sort).limit(1).await.map_err(io_error)?);
-        let mut newest =
-            listed.await?.first().and_then(|d| Some((int(d, "last_update_on").unwrap_or(0), int(d, "_id")?)));
-        if let Some(current) = current {
-            let doc = peer_docs.find_one(doc! { "_id": current }).await.map_err(io_error)?;
-            if let Some(doc) = doc.filter(|d| d.get_array("usernames").is_err()) {
-                newest = newest.max(Some((int(&doc, "last_update_on").unwrap_or(0), current)));
-            }
+        self.update_many(&db, "usernames", moved).await?;
+        if free.is_empty() {
+            return Ok(());
         }
-        Ok(newest.map(|(_, id)| id))
+        let free = doc! { "q": { "_id": { "$in": free } }, "limit": 0 };
+        self.write_command(&db, doc! { "delete": "usernames", "deletes": [free] }).await
     }
 
     async fn peer_where(&self, filter: Document) -> io::Result<Option<PeerRecord>> {
@@ -288,6 +338,21 @@ async fn all(mut cursor: Cursor<Document>) -> io::Result<Vec<Document>> {
         out.push(cursor.deserialize_current().map_err(io_error)?);
     }
     Ok(out)
+}
+
+/// Whether a write failed the way the driver retries its own: a network error, or a server that is shutting down or
+/// no longer the primary. The server labels those only for the driver's retryable writes, so the codes count too.
+fn is_retryable(answer: &mongodb::error::Result<Document>) -> bool {
+    let code = match answer {
+        Ok(answer) => answer.get_document("writeConcernError").ok().and_then(|e| int(e, "code")),
+        Err(e) if e.contains_label(RETRYABLE_WRITE_ERROR) => return true,
+        Err(e) => match &*e.kind {
+            ErrorKind::Io(_) | ErrorKind::ConnectionPoolCleared { .. } => return true,
+            ErrorKind::Command(e) => Some(e.code.into()),
+            _ => None,
+        },
+    };
+    matches!(code, Some(6 | 7 | 89 | 91 | 189 | 262 | 9001 | 10107 | 11600 | 11602 | 13435 | 13436))
 }
 
 fn io_error(e: mongodb::error::Error) -> io::Error {
@@ -393,6 +458,12 @@ fn peer_document(p: &PeerRecord) -> Document {
         "last_update_on": p.updated,
         "usernames": p.usernames.clone(),
     }
+}
+
+/// The statement of an `update` command that puts `d` in place of the document with its id, or adds it.
+fn replacement(d: Document) -> Document {
+    let id = d.get("_id").cloned().unwrap_or(Bson::Null);
+    doc! { "q": { "_id": id }, "u": d, "upsert": true }
 }
 
 fn peer(d: &Document) -> Option<PeerRecord> {
@@ -573,9 +644,8 @@ mod tests {
             StoredState::new(1, Salt::default(), Some(update))
         };
 
-        // A save writes the owner, the account row, the channel row, then deletes stale rows: stop it after the
-        // account row, and after every row.
-        for writes in [2, 3] {
+        // A save writes the owner, the rows, then deletes stale ones: stop it after each of the first two.
+        for writes in [1, 2] {
             storage.save_state(&state(1, 5, 9)).await.unwrap();
             fail_after(writes);
             let interrupted = storage.save_state(&state(2, 6, 10)).await;
@@ -585,9 +655,9 @@ mod tests {
             assert!(loaded.and_then(|s| s.update).is_some_and(|u| u.date != 0), "{writes}: the state went missing");
         }
 
-        // Two peer writes, then "alice" moving to 200 and "alice2" going to 100: stop before each of them.
+        // Both peers, then "alice" moving to 200 and "alice2" going to 100: stop before each of the two writes.
         let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&database);
-        for writes in 0..4 {
+        for writes in 0..2 {
             storage.delete().await.unwrap();
             let mut alice = PeerRecord::new(100, 1);
             (alice.usernames, alice.updated) = (vec!["alice".into()], 10);
@@ -611,12 +681,40 @@ mod tests {
                 let listed = found.as_ref().is_none_or(|p| p.usernames.iter().any(|n| n == name));
                 assert!(listed, "{writes}: {name} went to {found:?}");
             }
-            if writes >= 2 {
+            if writes == 1 {
                 let found = storage.get_peer_by_username("alice").await.unwrap();
                 assert_eq!(found.map(|p| p.id), Some(200), "{writes}: both peers are written");
             }
         }
         db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs VAEGRAM_MONGO_URL, a MongoDB server it may write to"]
+    async fn conformance_on_a_live_server_saves_more_than_one_batch() {
+        let Some(uri) = live_uri() else { return };
+        let database = format!("vaegram_live_batches_{}", std::process::id());
+        // A majority of a standalone server is the server itself, so the write concern is sent and accepted.
+        let joined = if uri.contains('?') { "&" } else { "/?" };
+        let storage = MongoStorage::new(format!("{uri}{joined}w=majority&wtimeoutMS=5000"), "bot");
+        let storage = storage.database(database.clone());
+        let rows = super::BATCH as i64 + 1;
+        let channels = (1..=rows).map(|id| (id, 5)).collect();
+        let state = StoredState::new(1, Salt::default(), Some(UpdateState { date: 5, channels, ..Default::default() }));
+        storage.save_state(&state).await.unwrap();
+        assert_eq!(storage.load_state().await.unwrap(), Some(state));
+
+        let peers: Vec<PeerRecord> = (1..=rows)
+            .map(|id| {
+                let mut p = PeerRecord::new(id, 1);
+                (p.usernames, p.updated) = (vec![format!("user{id}")], rows - id);
+                p
+            })
+            .collect();
+        storage.update_peers(&peers).await.unwrap();
+        assert_eq!(storage.export_peers(None).await.unwrap(), peers);
+        assert_eq!(storage.get_peer_by_username(&format!("user{rows}")).await.unwrap(), peers.last().cloned());
+        mongodb::Client::with_uri_str(uri).await.unwrap().database(&database).drop().await.unwrap();
     }
 
     #[tokio::test]

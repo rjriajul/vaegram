@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use tokio::sync::Notify;
 
@@ -78,6 +78,18 @@ impl Events {
     pub(crate) fn watch(&self, watchers: Vec<Watcher>, errors: Vec<ErrorWatcher>) {
         self.watchers.write().unwrap().extend(watchers);
         self.error_watchers.write().unwrap().extend(errors);
+    }
+
+    /// The user's and the plugins' callbacks, taken out for the caller to drop: dropping one can drop the last
+    /// `Client`, whose last save reports here, so it must not happen under these locks. Warnings go to stderr after.
+    pub(crate) fn take_callbacks(&self) -> impl Sized + use<> {
+        (
+            self.listener.write().unwrap_or_else(PoisonError::into_inner).take(),
+            #[cfg(feature = "plugins")]
+            std::mem::take(&mut *self.watchers.write().unwrap_or_else(PoisonError::into_inner)),
+            #[cfg(feature = "plugins")]
+            std::mem::take(&mut *self.error_watchers.write().unwrap_or_else(PoisonError::into_inner)),
+        )
     }
 
     #[cfg(feature = "plugins")]

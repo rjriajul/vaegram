@@ -68,8 +68,8 @@ mod wallet;
 mod webhooks;
 
 pub use account::*;
-pub(crate) use advanced::invoke_sleeping_floods;
 pub use advanced::*;
+pub(crate) use advanced::{Outgoing, Wrappers, send_sleeping_floods};
 pub use auth::*;
 pub use bots::*;
 pub use business::*;

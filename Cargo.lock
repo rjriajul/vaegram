@@ -1685,7 +1685,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_with",
- "sha1",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2",
  "stringprep",
@@ -2699,6 +2699,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3261,6 +3272,7 @@ dependencies = [
 name = "vaegram"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "crc32fast",
  "flate2",
  "getrandom 0.2.17",
@@ -3286,8 +3298,8 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha1",
- "sha2 0.10.9",
+ "sha1 0.11.0",
+ "sha2 0.11.0",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",

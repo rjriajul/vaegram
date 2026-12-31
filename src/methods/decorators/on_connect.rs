@@ -10,6 +10,8 @@ impl Client {
     /// order with `on_disconnect`; file connections don't trigger it. An `Err` goes to `on_error`. Registering
     /// again replaces it.
     ///
+    /// It has to return: each reconnect starts it anew, so one that never ends leaves one more task each time.
+    ///
     /// Returns a [`HandlerRef`].
     ///
     /// ```no_run

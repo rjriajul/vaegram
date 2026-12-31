@@ -98,6 +98,7 @@ struct Shared {
     mute: bool,
     // The `g` the key exchange offers; Telegram sends 3.
     g: i32,
+    stale_exports: usize,
 }
 
 pub(crate) struct TestDc {
@@ -163,6 +164,11 @@ impl TestDc {
     /// Answers nothing encrypted from now on, on any connection, while still reading all of it.
     pub(crate) fn mute(&self) {
         self.shared.lock().unwrap().mute = true;
+    }
+
+    /// Refuses the next `n` imported logins as too old.
+    pub(crate) fn expire_exports(&self, n: usize) {
+        self.shared.lock().unwrap().stale_exports = n;
     }
 
     /// Offers `g` in every key exchange from now on.
@@ -308,6 +314,10 @@ fn call(
         EXPORT_AUTHORIZATION => {
             let exported = types::auth::ExportedAuthorization { id: 1, bytes: vec![1] };
             base::auth::ExportedAuthorization::ExportedAuthorization(Box::new(exported)).to_bytes()
+        }
+        IMPORT_AUTHORIZATION if s.stale_exports > 0 => {
+            s.stale_exports -= 1;
+            error(400, "AUTH_BYTES_INVALID")
         }
         IMPORT_AUTHORIZATION => [AUTHORIZATION_SIGN_UP_REQUIRED, 0].iter().flat_map(|w| w.to_le_bytes()).collect(),
         GET_USERS => match s.user {

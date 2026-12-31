@@ -16,8 +16,10 @@ pub struct CopyMessage<'a> {
     caption: Option<Text>,
     parse_mode: Option<ParseMode>,
     options: SendOptions,
-    // The message to copy when the caller already holds it and it can't be fetched by id.
+    // The message to copy when the caller already holds it.
     held: Option<Box<types::Message>>,
+    // Whether `held` is fetched anew once Telegram no longer takes its file reference.
+    or_fetch: bool,
     video_start_timestamp: Option<i32>,
 }
 
@@ -48,6 +50,7 @@ impl Client {
             parse_mode: None,
             options: SendOptions::default(),
             held: None,
+            or_fetch: false,
             video_start_timestamp: None,
         }
     }
@@ -64,6 +67,12 @@ impl CopyMessage<'_> {
     /// Copies `message` as it is instead of fetching `message_id` from `from_chat_id`.
     pub(crate) fn held(mut self, message: Box<types::Message>) -> Self {
         self.held = Some(message);
+        self
+    }
+
+    /// With [`held`](Self::held): when its file reference has expired, fetches the message by id and copies that.
+    pub(crate) fn or_fetch(mut self) -> Self {
+        self.or_fetch = true;
         self
     }
 
@@ -84,15 +93,23 @@ impl CopyMessage<'_> {
             let (source, start) = ((&self.from_chat_id, self.message_id), self.video_start_timestamp);
             return bot.copy_message(client, &self.chat_id, source, caption, start, self.options).await;
         }
-        let source = match self.held.take() {
-            Some(held) => *held,
-            None => {
-                let (mut found, _) = client.get_raw_messages(self.from_chat_id, &[self.message_id]).await?;
-                *found.pop().flatten().ok_or(Error::Unexpected("getMessages returned no message to copy"))?
+        if let Some(held) = self.held.take() {
+            match self.send_copy(*held).await {
+                // Telegram refused the send, so nothing was posted and it can go again.
+                Err(error) if self.or_fetch && error.is_file_reference_error() => {}
+                sent => return sent,
             }
-        };
-        self.options.no_webpage = !matches!(source.media, Some(base::MessageMedia::MessageMediaWebPage(_)));
-        self.options.invert_media = source.invert_media;
+        }
+        let (mut found, _) = client.get_raw_messages(self.from_chat_id.clone(), &[self.message_id]).await?;
+        let source = found.pop().flatten().ok_or(Error::Unexpected("getMessages returned no message to copy"))?;
+        self.send_copy(*source).await
+    }
+
+    async fn send_copy(&self, source: types::Message) -> Result<Message> {
+        let client = self.client;
+        let mut options = self.options.clone();
+        options.no_webpage = !matches!(source.media, Some(base::MessageMedia::MessageMediaWebPage(_)));
+        options.invert_media = source.invert_media;
         let is_video = source.media.as_ref().is_some_and(is_video);
         let mut media = source.media.map(input_media).transpose()?.flatten();
         if let (true, Some(seconds), Some(base::InputMedia::InputMediaDocument(document))) =
@@ -100,14 +117,14 @@ impl CopyMessage<'_> {
         {
             document.video_timestamp = Some(seconds);
         }
-        let text = match (self.caption.take(), media.is_some()) {
+        let text = match (self.caption.clone(), media.is_some()) {
             (Some(caption), true) => {
                 let (text, entities) = client.write_text(caption, self.parse_mode).await?;
                 (text, (!entities.is_empty()).then_some(entities))
             }
             _ => (source.message, input_entities(client, source.entities).await?),
         };
-        client.send_parsed(self.chat_id, media, text, None, self.options).await
+        client.send_parsed(self.chat_id.clone(), media, text, None, options).await
     }
 }
 

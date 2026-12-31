@@ -256,7 +256,8 @@ struct Entry<T> {
 }
 
 enum Sink<T> {
-    Wait(oneshot::Sender<T>),
+    /// Boxed, since the channel holds room for the update from the start, and most of a wait has none.
+    Wait(oneshot::Sender<Box<T>>),
     Call(Callback<T>),
     /// Keeps the updates it matches until [`Book::release`], oldest first and at most [`MAX_HELD`]; the entry stays
     /// on the shelf meanwhile.
@@ -513,7 +514,7 @@ impl<T> Book<T> {
         mem::take(&mut *self.returned.lock().unwrap())
     }
 
-    fn wait(&self, id: u64, criteria: Criteria<T>) -> Result<oneshot::Receiver<T>> {
+    fn wait(&self, id: u64, criteria: Criteria<T>) -> Result<oneshot::Receiver<Box<T>>> {
         let (tx, rx) = oneshot::channel();
         self.add(Entry { id, criteria, sink: Sink::Wait(tx) })?;
         Ok(rx)
@@ -565,21 +566,22 @@ impl<T> Book<T> {
     }
 
     /// Waits until `deadline` for what listener `id` is handed through `rx`, as `listen` describes.
-    async fn receive(&self, id: u64, rx: oneshot::Receiver<T>, deadline: Option<Instant>) -> Result<T> {
+    async fn receive(&self, id: u64, rx: oneshot::Receiver<Box<T>>, deadline: Option<Instant>) -> Result<T> {
         let mut guard = Guard { book: self, id, rx };
-        let Some(deadline) = deadline else { return (&mut guard.rx).await.map_err(|_| Error::ListenerStopped) };
+        let taken = |got: std::result::Result<Box<T>, _>| got.map(|item| *item).map_err(|_| Error::ListenerStopped);
+        let Some(deadline) = deadline else { return taken((&mut guard.rx).await) };
         match tokio::time::timeout_at(deadline, &mut guard.rx).await {
-            Ok(got) => got.map_err(|_| Error::ListenerStopped),
+            Ok(got) => taken(got),
             Err(_) => self.expired(id, &mut guard.rx).await,
         }
     }
 
-    async fn expired(&self, id: u64, rx: &mut oneshot::Receiver<T>) -> Result<T> {
+    async fn expired(&self, id: u64, rx: &mut oneshot::Receiver<Box<T>>) -> Result<T> {
         // The dispatcher can take the entry as the timer fires; then the update is already in `rx`.
         if self.remove(id) {
             return Err(Error::ListenerTimeout);
         }
-        rx.await.map_err(|_| Error::ListenerStopped)
+        rx.await.map(|item| *item).map_err(|_| Error::ListenerStopped)
     }
 }
 
@@ -601,7 +603,7 @@ impl<T: Listened> Book<T> {
             let first = held.iter().position(|item| item.identity(me).is_some_and(|i| entry.criteria.matches(&i)));
             let answer = match first {
                 Some(first) => {
-                    let answer = held.remove(first);
+                    let answer = Box::new(held.remove(first));
                     shelf.take(turn);
                     self.count(&shelf);
                     Some(answer)
@@ -615,7 +617,7 @@ impl<T: Listened> Book<T> {
         };
         self.give_back(rest, false);
         match answer {
-            Some(answer) => Ok(answer),
+            Some(answer) => Ok(*answer),
             None => self.receive(id, rx, deadline).await,
         }
     }
@@ -696,9 +698,9 @@ impl<T: Listened> Book<T> {
                 entry
             };
             match entry.sink {
-                Sink::Wait(tx) => match tx.send(item) {
+                Sink::Wait(tx) => match tx.send(Box::new(item)) {
                     Ok(()) => return Offer::Claimed,
-                    Err(back) => item = back,
+                    Err(back) => item = *back,
                 },
                 Sink::Call(callback) => return Offer::Call(callback, item),
                 Sink::Hold(_) => unreachable!("a holding entry stays on the shelf"),
@@ -715,7 +717,7 @@ impl<T: Listened> Book<T> {
 struct Guard<'a, T> {
     book: &'a Book<T>,
     id: u64,
-    rx: oneshot::Receiver<T>,
+    rx: oneshot::Receiver<Box<T>>,
 }
 
 impl<T> Drop for Guard<'_, T> {
@@ -723,7 +725,7 @@ impl<T> Drop for Guard<'_, T> {
         self.book.remove(self.id);
         // Handed over after the last poll: the update is in `rx`, taken from every other listener and handler.
         if let Ok(item) = self.rx.try_recv() {
-            self.book.give_back([item], false);
+            self.book.give_back([*item], false);
         }
     }
 }
@@ -988,7 +990,7 @@ pub(crate) mod tests {
             (seed >> 33) % n
         };
         // Every listener on the shelf, oldest first; waiters come with the end their update arrives at.
-        let mut all: Vec<(Wants, Option<oneshot::Receiver<CallbackQuery>>)> = Vec::new();
+        let mut all: Vec<(Wants, Option<oneshot::Receiver<Box<CallbackQuery>>>)> = Vec::new();
         let (mut claims, mut strangers) = (0, 0);
         for id in 1..=20_000 {
             if all.len() < 12 {

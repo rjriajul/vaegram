@@ -4,15 +4,17 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use tokio::time::Instant;
 
+use super::quota::{LONGEST_WAIT, Quota, Sent};
 use crate::errors::{Error, Result};
 
 /// The most connections one transfer opens: what Premium accounts already got, and the most measured.
 pub(crate) const MAX_CONNECTIONS: usize = 8;
 
-/// A transfer of this many bytes or more by a bot gets the bot shape, the pace and one getFile per connection.
+/// A transfer of this many bytes or more is paced, unless the account has Premium, and one by a bot gets the bot shape
+/// and one getFile per connection.
 pub(crate) const LARGE: u64 = 8 << 20;
 
 // Bots, measured 2026-11-14 with one bot from one server 61 ms from DC5, 7 runs of 500 MiB and one of 2,000 MiB:
@@ -24,13 +26,14 @@ pub(crate) const LARGE: u64 = 8 << 20;
 // under LARGE goes unpaced on a user's 4 connections, see SMALL_BOT, and doesn't wait for 8 handshakes before its
 // first byte. So does a download of unknown size, which is anything fetched by file_id, a large file too, and chat
 // photos: as before, its chunks go one at a time on one connection, and a pace or a gate would only queue many of
-// them behind each other. User accounts go unpaced; what is measured for them is at USER and USER_UPLOAD_SPREAD.
+// them behind each other. What is measured for user accounts is at USER and USER_UPLOAD_SPREAD.
 const BOT: Shapes = Shapes { download: Shape::new(8, 1), upload: Shape::new(8, 2) };
 // Measured again 2026-12-30 with one bot on DC1, a fresh GitHub-hosted runner for each run of 2,000 MiB: 20 MiB/s both
 // ways gave 20.87 and 20.62 MB/s down and 20.60 and 20.47 up with 40-45 FLOOD_WAITs a run, against 16.94 and 17.11
 // down and 17.10 and 15.70 up with 1,331-1,401 unpaced. A bucket that holds more than one part didn't help: 5, 10 and
 // 20 MiB of it down gave 20.63, 17.62 and 17.75 MB/s.
-const BOT_RATE: u64 = 20 << 20;
+// Since 2026-12-31 the default follows the windows Telegram counts in, see quota.rs, for a user account without Premium
+// too: one on DC1 had the same 100 MiB taken in each.
 // A user account without Premium: 4 MiB of 512 KiB chunks on 4 connections down, two on each, so a connection always
 // has its next chunk asked for while one arrives. Measured 2026-10-28 from one server 180-230 ms from DC5, 5 runs of
 // 50 MiB each: a median 10.66 MB/s against 6.76 with one chunk on each connection, with no FLOOD_WAIT in any run.
@@ -84,12 +87,21 @@ struct Shapes {
     upload: Shape,
 }
 
+/// How fast parts go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rate {
+    /// Bytes a second, evenly.
+    Even(u64),
+    /// Telegram's quota windows, a user account's or a bot's; see [`Quota`].
+    Windows { user: bool },
+}
+
 /// How one transfer goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) shape: Shape,
-    /// Bytes a second, shared with every transfer to the same DC in the same direction; `None` for unpaced.
-    pub(crate) rate: Option<u64>,
+    /// Shared with every transfer to the same DC in the same direction; `None` for unpaced.
+    pub(crate) rate: Option<Rate>,
     /// Whether each upload.getFile holds its connection's [`Gate`] while it's out.
     pub(crate) gated: bool,
 }
@@ -135,9 +147,8 @@ impl TransferSettings {
         let large = bytes.is_some_and(|bytes| bytes >= LARGE);
         let spread = large && direction == Direction::Upload && self.spreads_upload(bot, premium, home);
         let shape = if spread { USER_UPLOAD_SPREAD } else { self.shape(direction, bot, large, premium) };
-        let bot = bot && large;
-        let rate = if large { self.rate(direction, bot) } else { None };
-        Plan { shape, rate, gated: bot && direction == Direction::Download }
+        let rate = if large { self.rate(direction, bot, premium) } else { None };
+        Plan { shape, rate, gated: bot && large && direction == Direction::Download }
     }
 
     /// Whether a large upload goes as USER_UPLOAD_SPREAD: a user account's without Premium, to a DC other than 2 and
@@ -171,8 +182,12 @@ impl TransferSettings {
         Shape { connections: self.lane(direction).connections.unwrap_or(shape.connections), ..shape }
     }
 
-    fn rate(&self, direction: Direction, bot: bool) -> Option<u64> {
-        self.lane(direction).max_bytes_per_sec.unwrap_or(bot.then_some(BOT_RATE))
+    /// With Premium the quota isn't measured, so such an account isn't paced.
+    fn rate(&self, direction: Direction, bot: bool, premium: bool) -> Option<Rate> {
+        match self.lane(direction).max_bytes_per_sec {
+            Some(cap) => cap.map(Rate::Even),
+            None => (!premium).then_some(Rate::Windows { user: !bot }),
+        }
     }
 }
 
@@ -205,11 +220,81 @@ impl Gate {
 /// What a pacer lets through at once: one 512 KiB part, the download chunk and the upload part both.
 const BURST: u64 = 512 << 10;
 
+/// Gives the parts one client sends in one direction to one DC their turns.
+pub(crate) enum Pacer {
+    Even(Even),
+    Windows(Quota),
+}
+
+impl Pacer {
+    pub(crate) fn new(rate: Rate) -> Pacer {
+        match rate {
+            Rate::Even(rate) => Pacer::Even(Even::new(rate)),
+            Rate::Windows { user } => Pacer::Windows(Quota::new(user)),
+        }
+    }
+
+    /// Returns once a part of `bytes` may go, with its place in the quota's window when there is one.
+    pub(crate) async fn pace(&self, bytes: u64) -> Option<Sent> {
+        match self {
+            Pacer::Even(even) => {
+                even.pace(bytes).await;
+                None
+            }
+            Pacer::Windows(quota) => Some(quota.pace(bytes).await),
+        }
+    }
+
+    /// [`pace`](Self::pace) for a part its transfer sends itself. The turn at the quota is waited for on a task of its
+    /// own: nothing polls a stream's parts while its reader is away, and one holding the turn then would stop every
+    /// other large transfer.
+    pub(crate) async fn pace_apart(self: &Arc<Self>, bytes: u64) -> Option<Sent> {
+        if let Pacer::Even(even) = &**self {
+            even.pace(bytes).await;
+            return None;
+        }
+        let pacer = self.clone();
+        let (mut done, place) = oneshot::channel();
+        tokio::spawn(async move {
+            let place = tokio::select! {
+                place = pacer.pace(bytes) => place,
+                () = done.closed() => return,
+            };
+            // Given up on just now, it leaves its place to another part.
+            if let (Err(Some(place)), Pacer::Windows(quota)) = (done.send(place), &*pacer) {
+                quota.lost(place);
+            }
+        });
+        place.await.ok().flatten()
+    }
+
+    /// What became of a part that went as `sent`. True when Telegram refused it for the window's quota: the pacer
+    /// then says when it goes again, not the FLOOD_WAIT.
+    pub(crate) fn settle<T>(&self, sent: Option<Sent>, result: &Result<T>) -> bool {
+        let (Pacer::Windows(quota), Some(sent)) = (self, sent) else { return false };
+        match result {
+            Ok(_) => quota.taken(sent),
+            Err(Error::Rpc(e))
+                if (e.is("FLOOD_WAIT") || e.is("FLOOD_PREMIUM_WAIT"))
+                    && e.flood_wait().is_some_and(|wait| wait <= LONGEST_WAIT) =>
+            {
+                quota.refused(sent, Duration::ZERO);
+                return true;
+            }
+            Err(Error::Rpc(e)) if e.is("FLOOD_PREMIUM_WAIT") => {
+                quota.refused(sent, e.flood_wait().unwrap_or_default());
+            }
+            Err(_) => quota.lost(sent),
+        }
+        false
+    }
+}
+
 /// Spaces out the sends of the parts one client sends in one direction to one DC, so they go at `rate` bytes a
-/// second: a token bucket that holds one part and starts full. An idle pacer lets a part through at once, and
+/// second: a token bucket that holds one part and starts full. An idle one lets a part through at once, and
 /// small ones several, while parts that keep coming leave one part's time apart, not in bursts. Every send takes
 /// its own bytes, a resend too.
-pub(crate) struct Pacer {
+pub(crate) struct Even {
     rate: u64,
     bucket: Mutex<Bucket>,
 }
@@ -246,7 +331,7 @@ impl Bucket {
 
 /// A booking still waiting for its turn; dropped before it came, it hands its bytes back.
 struct Booked<'a> {
-    pacer: &'a Pacer,
+    pacer: &'a Even,
     id: u64,
     sent: bool,
 }
@@ -257,10 +342,10 @@ impl Drop for Booked<'_> {
     }
 }
 
-impl Pacer {
-    pub(crate) fn new(rate: u64) -> Pacer {
+impl Even {
+    pub(crate) fn new(rate: u64) -> Even {
         let bucket = Bucket { full: Instant::now(), booked: VecDeque::new(), next_id: 0 };
-        Pacer { rate, bucket: Mutex::new(bucket) }
+        Even { rate, bucket: Mutex::new(bucket) }
     }
 
     fn time(&self, bytes: u64) -> Duration {
@@ -314,25 +399,26 @@ mod tests {
 
     use tokio::time::Instant;
 
-    use super::{Direction, LARGE, Lane, MAX_CONNECTIONS, Pacer, Plan, Shape, TransferSettings};
+    use super::{Direction, Even, LARGE, Lane, MAX_CONNECTIONS, Plan, Rate, Shape, TransferSettings};
     use crate::errors::Error;
 
     const PART: u64 = 512 << 10;
 
-    fn plan(shape: Shape, rate: Option<u64>, gated: bool) -> Plan {
+    fn plan(shape: Shape, rate: Option<Rate>, gated: bool) -> Plan {
         Plan { shape, rate, gated }
     }
 
     #[test]
-    fn a_user_account_goes_unpaced_and_uploads_large_files_on_8_connections_off_dc_2_and_4() {
+    fn a_user_account_is_paced_without_premium_and_uploads_large_files_on_8_connections_off_dc_2_and_4() {
         let settings = TransferSettings::default();
         let user = |direction, premium, home| settings.plan(direction, false, premium, Some(LARGE), home);
+        let windows = Some(Rate::Windows { user: true });
         for home in 1..=5 {
-            assert_eq!(user(Direction::Download, false, home), plan(Shape::new(4, 2), None, false));
+            assert_eq!(user(Direction::Download, false, home), plan(Shape::new(4, 2), windows, false));
             assert_eq!(user(Direction::Download, true, home), plan(Shape::new(8, 4), None, false));
             assert_eq!(user(Direction::Upload, true, home), plan(Shape::new(8, 1), None, false));
             let upload = if matches!(home, 2 | 4) { Shape::new(4, 2) } else { Shape::new(8, 1) };
-            assert_eq!(user(Direction::Upload, false, home), plan(upload, None, false));
+            assert_eq!(user(Direction::Upload, false, home), plan(upload, windows, false));
             // 4 MiB of parts in flight wherever the account is.
             assert_eq!(upload.in_flight(PART), 4 << 20);
             // An upload under 8 MiB keeps the 4 connections.
@@ -350,9 +436,14 @@ mod tests {
     fn a_bot_gets_8_connections_paced_from_8_mib() {
         let settings = TransferSettings::default();
         let bot = |direction, bytes| settings.plan(direction, true, false, bytes, 5);
-        let rate = 20 << 20;
-        assert_eq!(bot(Direction::Download, Some(LARGE)), plan(Shape::new(8, 1), Some(rate), true));
-        assert_eq!(bot(Direction::Upload, Some(LARGE)), plan(Shape::new(8, 2), Some(rate), false));
+        assert_eq!(
+            bot(Direction::Download, Some(LARGE)),
+            plan(Shape::new(8, 1), Some(Rate::Windows { user: false }), true)
+        );
+        assert_eq!(
+            bot(Direction::Upload, Some(LARGE)),
+            plan(Shape::new(8, 2), Some(Rate::Windows { user: false }), false)
+        );
         // Under 8 MiB, or of unknown size, a bot's transfer goes unpaced on a user's 4 connections, with one chunk
         // on each down.
         for small in [Some(LARGE - 1), None] {
@@ -372,8 +463,8 @@ mod tests {
         assert_eq!(large(Direction::Download, false, true), plan(Shape::new(2, 4), None, false));
         // The builder's download connections reach a CDN's too.
         assert_eq!(settings.cdn_shape(true), Shape::new(2, 4));
-        assert_eq!(large(Direction::Upload, true, false), plan(Shape::new(8, 2), Some(1000), false));
-        assert_eq!(large(Direction::Upload, false, false), plan(Shape::new(4, 2), Some(1000), false));
+        assert_eq!(large(Direction::Upload, true, false), plan(Shape::new(8, 2), Some(Rate::Even(1000)), false));
+        assert_eq!(large(Direction::Upload, false, false), plan(Shape::new(4, 2), Some(Rate::Even(1000)), false));
         // The builder's upload connections carry 2 parts each for a user account in any DC.
         let three = TransferSettings { upload: lane(Some(3), None), ..settings };
         assert_eq!(three.plan(Direction::Upload, false, false, Some(LARGE), 5).shape, Shape::new(3, 2));
@@ -392,7 +483,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn parts_go_one_parts_time_apart_and_an_idle_pacer_lets_one_through() {
         // A part a second.
-        let pacer = Pacer::new(PART);
+        let pacer = Even::new(PART);
         let start = Instant::now();
         for k in 0..3 {
             pacer.pace(PART).await;
@@ -412,7 +503,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn small_parts_fill_one_part_before_waiting() {
-        let pacer = Pacer::new(PART);
+        let pacer = Even::new(PART);
         let start = Instant::now();
         for _ in 0..4 {
             pacer.pace(PART / 4).await;
@@ -424,7 +515,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn parts_dropped_while_waiting_give_their_time_back() {
-        let pacer = Pacer::new(PART);
+        let pacer = Even::new(PART);
         let start = Instant::now();
         // The first goes at once; the other three book 1, 2 and 3 s and are dropped, oldest first.
         let mut started: Vec<_> = (0..4).map(|_| Box::pin(pacer.pace(PART))).collect();
@@ -438,7 +529,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_part_dropped_before_a_waiting_one_stays_charged() {
-        let pacer = Pacer::new(PART);
+        let pacer = Even::new(PART);
         let start = Instant::now();
         pacer.pace(PART).await;
         let mut dropped = Box::pin(pacer.pace(PART));

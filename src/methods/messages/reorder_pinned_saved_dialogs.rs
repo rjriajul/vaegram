@@ -19,12 +19,10 @@ impl Client {
         chat_ids: impl IntoIterator<Item = impl Into<PeerRef>>,
         force: bool,
     ) -> Result<()> {
-        let chat_ids: Vec<PeerRef> = chat_ids.into_iter().map(Into::into).collect();
-        let mut order = Vec::with_capacity(chat_ids.len());
-        for chat_id in chat_ids {
-            let peer = types::InputDialogPeer { peer: self.resolve_peer(chat_id).await? };
-            order.push(base::InputDialogPeer::InputDialogPeer(Box::new(peer)));
-        }
+        let peers = self.resolve_peers(chat_ids).await?.into_iter();
+        let order = peers
+            .map(|peer| base::InputDialogPeer::InputDialogPeer(Box::new(types::InputDialogPeer { peer })))
+            .collect();
         accepted(self.invoke(&functions::messages::ReorderPinnedSavedDialogs { force, order }).await?)
     }
 }

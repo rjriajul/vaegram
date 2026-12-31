@@ -209,11 +209,7 @@ impl<'a, T: Send + 'static> Observer<'a, T> {
     /// see it, and before its outer middleware runs. Built-in filters decide before the update is parsed. Adding
     /// another keeps both.
     pub fn filter(&mut self, filter: Filter<T>) -> &mut Self {
-        let list = (self.list)(&mut *self.router);
-        list.filter = Some(match list.filter.take() {
-            Some(old) => old & filter,
-            None => filter,
-        });
+        (self.list)(&mut *self.router).restrict(filter);
         self
     }
 

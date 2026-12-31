@@ -1,6 +1,7 @@
-use std::ops::ControlFlow;
+use std::marker::PhantomData;
+use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::Entities;
 use super::listeners::{Listeners, Offer};
@@ -10,13 +11,13 @@ pub(crate) use super::tasks::run_hook;
 pub(crate) use super::tasks::run_reported;
 #[cfg(feature = "plugins")]
 pub(crate) use super::tasks::run_reported_about;
-use super::tasks::{Tasks, guard, report};
+use super::tasks::{Job, Tasks, guard, report};
 use crate::Client;
 use crate::client::Me;
-use crate::filters::{Facts, Filter, Inspect, PeerKinds, Subject};
+use crate::filters::{Facts, Filter, Inspect, PeerKinds, Pred};
 use crate::handlers::{
-    BoxFuture, Callback, Data, Endpoint, ErrorCallback, GateFn, Glance, HandlerError, HandlerId, HandlerInfo, Mw,
-    RawCallback, Registered, Routed, Verdict, callback,
+    BoxFuture, Callback, Data, Endpoint, ErrorCallback, Event, GateFn, Glance, HandlerId, HandlerInfo, Item, Mw,
+    RawCallback, Registered, Routed, Verdict, callback, erased,
 };
 use crate::raw::base;
 use crate::session::Events;
@@ -67,93 +68,151 @@ pub(crate) fn next_id() -> u32 {
     }
 }
 
-pub(crate) struct Route<T> {
+#[derive(Clone)]
+pub(crate) struct Route {
     pub(crate) group: i32,
     pub(crate) stop: bool,
     pub(crate) id: u32,
-    pub(crate) filter: Filter<T>,
-    pub(crate) target: Target<T>,
+    pub(crate) filter: Pred,
+    pub(crate) step: Step,
 }
 
-impl<T> Clone for Route<T> {
-    fn clone(&self) -> Self {
-        let (filter, target) = (self.filter.clone(), self.target.clone());
-        Route { group: self.group, stop: self.stop, id: self.id, filter, target }
-    }
-}
-
-/// What a route runs once its filter matches.
+/// What a route is registered to run once its filter matches.
 pub(crate) enum Target<T> {
     /// A handler from a `Client::on_*` or `Router::on_*` method.
     Call(Callback<T>),
     /// A handler that takes values from the update's context, from `Observer::handle`. It only runs in the update's
     /// task, after the update is parsed.
     Handle(Endpoint),
-    /// An included router: its own routes for this kind decide. Its filter is unused.
-    Router(Mount<T>),
 }
 
-impl<T> Clone for Target<T> {
-    fn clone(&self) -> Self {
-        match self {
-            Target::Call(callback) => Target::Call(callback.clone()),
-            Target::Handle(endpoint) => Target::Handle(endpoint.clone()),
-            Target::Router(mount) => Target::Router(mount.clone()),
-        }
-    }
+/// A [`Target`] as the walk runs it, or an included router.
+#[derive(Clone)]
+pub(crate) enum Step {
+    Call(Callback<Item>),
+    Handle(Endpoint),
+    /// An included router: its own routes for this kind decide. Its filter is unused.
+    Router(Mount),
 }
 
 /// An included router, as one route in its parent's list for a kind.
-pub(crate) struct Mount<T> {
+#[derive(Clone)]
+pub(crate) struct Mount {
     pub(crate) node: Arc<Router>,
     /// The router's list for this route's kind.
-    pub(crate) list: fn(&Router) -> &Handlers<T>,
+    list: fn(&Router) -> &List,
     /// Whether an outer middleware runs for this kind in the router or in one included in it, so its routes can't be
     /// tested before the update is parsed.
     pub(crate) deferred: bool,
 }
 
-impl<T> Clone for Mount<T> {
-    fn clone(&self) -> Self {
-        Mount { node: self.node.clone(), list: self.list, deferred: self.deferred }
-    }
-}
-
-impl<T> Mount<T> {
-    pub(crate) fn handlers(&self) -> &Handlers<T> {
+impl Mount {
+    pub(crate) fn list(&self) -> &List {
         (self.list)(&self.node)
     }
-}
 
-impl<T: Routed + Subject + Inspect> Mount<T> {
     /// `Some(false)` when the raw update's facts show nothing in the router can match it, so it is never parsed for
     /// the router; `None` when only the parsed update can tell.
     fn decide(&self, facts: &Facts<'_>) -> Option<bool> {
-        let handlers = self.handlers();
-        if handlers.filter.as_ref().is_some_and(|filter| filter.decide(facts) == Some(false)) {
+        let list = self.list();
+        if list.filter.as_ref().is_some_and(|filter| filter.decide(facts) == Some(false)) {
             return Some(false);
         }
-        if self.deferred || handlers.scan(facts).is_some() { None } else { Some(false) }
+        if self.deferred || list.scan(facts).is_some() { None } else { Some(false) }
     }
 }
 
-impl<T: Routed + Subject + Inspect> Route<T> {
+impl Route {
     /// The route's verdict on the raw update's facts, for the walk before parsing.
     pub(super) fn decide(&self, facts: &Facts<'_>) -> Option<bool> {
-        match &self.target {
-            Target::Call(_) => self.filter.decide(facts),
+        match &self.step {
+            Step::Call(_) => self.filter.decide(facts),
             // A match needs the parsed update, since the handler only runs in the update's task.
-            Target::Handle(_) => self.filter.decide(facts).filter(|&matched| !matched),
-            Target::Router(mount) => mount.decide(facts),
+            Step::Handle(_) => self.filter.decide(facts).filter(|&matched| !matched),
+            Step::Router(mount) => mount.decide(facts),
         }
     }
 }
 
+/// The routes for the kinds of update that are a `T`. Only what goes in is typed: the [`List`] behind it, with the
+/// walk over it, is compiled once for every kind.
 pub(crate) struct Handlers<T> {
-    pub(crate) routes: Arc<Vec<Route<T>>>,
+    list: List,
+    of: PhantomData<fn(T)>,
+}
+
+impl<T> Default for Handlers<T> {
+    fn default() -> Self {
+        Handlers { list: List::default(), of: PhantomData }
+    }
+}
+
+impl<T> Clone for Handlers<T> {
+    fn clone(&self) -> Self {
+        Handlers { list: self.list.clone(), of: PhantomData }
+    }
+}
+
+impl<T> Deref for Handlers<T> {
+    type Target = List;
+
+    fn deref(&self) -> &List {
+        &self.list
+    }
+}
+
+impl<T> DerefMut for Handlers<T> {
+    fn deref_mut(&mut self) -> &mut List {
+        &mut self.list
+    }
+}
+
+impl<T: 'static> Handlers<T> {
+    pub(crate) fn push(&mut self, id: u32, filter: Filter<T>, callback: Callback<T>) {
+        self.add(id, filter, Target::Call(callback));
+    }
+
+    pub(crate) fn add(&mut self, id: u32, filter: Filter<T>, target: Target<T>) {
+        let step = match target {
+            Target::Call(callback) => Step::Call(erased(callback)),
+            Target::Handle(endpoint) => Step::Handle(endpoint),
+        };
+        self.list.add(id, filter.into_pred(), step);
+    }
+
+    /// Adds a filter every update must pass before the router's routes see it.
+    pub(crate) fn restrict(&mut self, filter: Filter<T>) {
+        let filter = filter.into_pred();
+        self.list.filter = Some(match self.list.filter.take() {
+            Some(old) => old.and(filter),
+            None => filter,
+        });
+    }
+}
+
+impl<T: Routed> Handlers<T> {
+    /// `true` if a handler's filter matched, so a handler runs, or the update reached an included router or a
+    /// handler that takes values, which decide in the update's task. In that last case, with nothing matched before,
+    /// the task takes the unhandled-update fallback `dispatch` left in `tasks`, for when nothing there takes it either.
+    fn finish(&self, kind: UpdateKind, tasks: &mut Tasks, me: &Me, scan: Scan, item: T) -> bool {
+        match self.list.choose(kind, tasks, me, scan, &item) {
+            ControlFlow::Break(handled) => handled,
+            // Boxed only now, so an update no handler wants never is.
+            ControlFlow::Continue(job) => {
+                tasks.start(kind, Box::new(item), job);
+                true
+            }
+        }
+    }
+}
+
+/// The routes for one kind of update, whatever its type.
+#[derive(Clone, Default)]
+pub(crate) struct List {
+    pub(crate) routes: Arc<Vec<Route>>,
     /// A router's own filter for this kind, which an update must pass before the router's routes see it. Only
     /// included routers have one.
-    pub(crate) filter: Option<Filter<T>>,
+    pub(crate) filter: Option<Pred>,
     /// What plugins put around the list. Only the client's own lists have any.
     pub(crate) plugins: Option<Arc<Around>>,
 }
@@ -170,19 +229,7 @@ pub(crate) struct Around {
     pub(crate) wraps: Vec<Mw>,
 }
 
-impl<T> Default for Handlers<T> {
-    fn default() -> Self {
-        Handlers { routes: Arc::default(), filter: None, plugins: None }
-    }
-}
-
-impl<T> Clone for Handlers<T> {
-    fn clone(&self) -> Self {
-        Handlers { routes: self.routes.clone(), filter: self.filter.clone(), plugins: self.plugins.clone() }
-    }
-}
-
-impl<T> Handlers<T> {
+impl List {
     pub(crate) fn is_empty(&self) -> bool {
         self.routes.is_empty()
             && !self.gates().iter().any(|(scoped, _)| *scoped)
@@ -211,50 +258,44 @@ impl<T> Handlers<T> {
 
     /// Removes the route or included router `id` from this list, or, through `inner`, from the router included here
     /// that holds it.
-    fn remove_deep(&mut self, id: u32, inner: impl FnOnce(&mut Router) -> bool) -> bool {
+    fn remove_deep(&mut self, id: u32, inner: &dyn Fn(&mut Router) -> bool) -> bool {
         if self.remove(id) {
             return true;
         }
-        let holder = |r: &Route<T>| matches!(&r.target, Target::Router(mount) if mount.handlers().contains(id));
+        let holder = |r: &Route| matches!(&r.step, Step::Router(mount) if mount.list().contains(id));
         let Some(at) = self.routes.iter().position(holder) else { return false };
-        match &mut Arc::make_mut(&mut self.routes)[at].target {
-            Target::Router(mount) => inner(Arc::make_mut(&mut mount.node)),
-            Target::Call(_) | Target::Handle(_) => false,
+        match &mut Arc::make_mut(&mut self.routes)[at].step {
+            Step::Router(mount) => inner(Arc::make_mut(&mut mount.node)),
+            Step::Call(_) | Step::Handle(_) => false,
         }
     }
 
     fn contains(&self, id: u32) -> bool {
-        self.routes
-            .iter()
-            .any(|r| r.id == id || matches!(&r.target, Target::Router(mount) if mount.handlers().contains(id)))
+        self.routes.iter().any(|r| r.id == id || matches!(&r.step, Step::Router(mount) if mount.list().contains(id)))
     }
 
     /// Whether an included router here can't be tested before the update is parsed.
     fn deferred(&self) -> bool {
-        self.routes.iter().any(|r| matches!(&r.target, Target::Router(mount) if mount.deferred))
+        self.routes.iter().any(|r| matches!(&r.step, Step::Router(mount) if mount.deferred))
     }
 
     /// Lists the routes in run order; an included router's routes take its place.
     fn describe(&self, kind: UpdateKind, list: &mut Vec<HandlerInfo>) {
         for route in self.routes.iter() {
-            match &route.target {
-                Target::Router(mount) => mount.handlers().describe(kind, list),
-                Target::Call(_) | Target::Handle(_) => {
+            match &route.step {
+                Step::Router(mount) => mount.list().describe(kind, list),
+                Step::Call(_) | Step::Handle(_) => {
                     list.push(HandlerInfo::new(kind, route.id, Some(route.group), route.stop));
                 }
             }
         }
     }
 
-    pub(crate) fn push(&mut self, id: u32, filter: Filter<T>, callback: Callback<T>) {
-        self.add(id, filter, Target::Call(callback));
+    fn add(&mut self, id: u32, filter: Pred, step: Step) {
+        self.insert(Route { group: 0, stop: false, id, filter, step });
     }
 
-    pub(crate) fn add(&mut self, id: u32, filter: Filter<T>, target: Target<T>) {
-        self.insert(Route { group: 0, stop: false, id, filter, target });
-    }
-
-    fn insert(&mut self, route: Route<T>) {
+    fn insert(&mut self, route: Route) {
         let routes = Arc::make_mut(&mut self.routes);
         let at = routes.partition_point(|r| (r.group, r.id) < (route.group, route.id));
         routes.insert(at, route);
@@ -268,17 +309,10 @@ impl<T> Handlers<T> {
             self.insert(route);
         }
     }
-}
 
-impl<T: Routed + Subject + Inspect> Handlers<T> {
     /// Adds to `matched` the routes from `start` on that `test` takes, up to the first one it can't decide, whose
     /// index comes back.
-    pub(super) fn walk(
-        &self,
-        start: usize,
-        matched: &mut Vec<usize>,
-        test: impl Fn(&Route<T>) -> Option<bool>,
-    ) -> Option<usize> {
+    fn walk(&self, start: usize, matched: &mut Vec<usize>, test: impl Fn(&Route) -> Option<bool>) -> Option<usize> {
         let mut group = matched.last().map(|&i| self.routes[i].group);
         for (i, route) in self.routes.iter().enumerate().skip(start) {
             if group == Some(route.group) {
@@ -297,6 +331,25 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
         None
     }
 
+    /// Walks the filters that the raw update's facts decide; returns the route the first other one is on.
+    pub(super) fn match_facts(&self, facts: &Facts<'_>, matched: &mut Vec<usize>) -> Option<usize> {
+        self.walk(0, matched, |route| route.decide(facts))
+    }
+
+    /// Goes on from `start` with `test` on the parsed update, up to a route the update's task decides: middleware may
+    /// wait, so a router and a handler that takes values are left to it, with the rest of the walk.
+    pub(super) fn match_item(
+        &self,
+        start: usize,
+        matched: &mut Vec<usize>,
+        test: impl Fn(&Pred) -> bool,
+    ) -> Option<usize> {
+        self.walk(start, matched, |route| match &route.step {
+            Step::Call(_) => Some(test(&route.filter)),
+            Step::Handle(_) | Step::Router(_) => None,
+        })
+    }
+
     /// Walks the raw update's facts. `None` when nothing can match, so the update is never parsed; a miss
     /// allocates nothing.
     fn scan(&self, facts: &Facts<'_>) -> Option<Scan> {
@@ -305,7 +358,7 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
             return (!self.is_empty()).then_some(PARSED);
         }
         let mut matched = Vec::new();
-        let resume = self.walk(0, &mut matched, |r| r.decide(facts));
+        let resume = self.match_facts(facts, &mut matched);
         (!matched.is_empty() || resume.is_some()).then_some(Scan { matched, resume, gated: None })
     }
 
@@ -340,92 +393,99 @@ impl<T: Routed + Subject + Inspect> Handlers<T> {
         }
     }
 
-    /// `true` if a handler's filter matched, so a handler runs, or the update reached an included router or a
-    /// handler that takes values, which decide in the update's task. In that last case, with nothing matched before,
-    /// the task takes the unhandled-update fallback `dispatch` left in `tasks`, for when nothing there takes it either.
-    fn finish(&self, kind: UpdateKind, tasks: &mut Tasks, me: &Me, scan: Scan, item: T) -> bool {
+    /// What the update's task has to run, or `Break` with whether the update was handled when it gets none; see
+    /// [`Handlers::finish`].
+    fn choose(
+        &self,
+        kind: UpdateKind,
+        tasks: &mut Tasks,
+        me: &Me,
+        scan: Scan,
+        item: &dyn Event,
+    ) -> ControlFlow<bool, Job> {
         if self.is_empty() {
-            return false;
+            return ControlFlow::Break(false);
         }
         let Scan { mut matched, mut resume, gated } = scan;
         let gated = match gated {
             Some(gated) => gated,
             None if self.gates().is_empty() => Gated::default(),
             None => {
-                let facts = item.facts(me);
-                let glance = Glance::parsed(Inspect::client(&item), kind, &facts, &item);
-                let Some(gated) = self.ask(&tasks.events, glance) else { return true };
+                let facts = item.view(me);
+                let glance = Glance::parsed(kind, &facts, item);
+                let Some(gated) = self.ask(&tasks.events, glance) else { return ControlFlow::Break(true) };
                 gated
             }
         };
         // With middleware around the list, the whole walk is the update's task's.
         if !gated.checks.is_empty() || !self.outer().is_empty() {
             let fallback = tasks.fallback.take();
-            let run = self.in_task(kind, Plan::Whole(gated.checks), gated.data, fallback);
-            tasks.run_unprepared(kind, item, vec![run]);
-            return true;
+            let rest = self.rest(kind, Plan::Whole(gated.checks), gated.data, fallback);
+            return ControlFlow::Continue(Job { fetch: false, ..Job::rest(rest) });
         }
         if let Some(start) = resume {
-            let facts = item.facts(me);
+            let (facts, chat_id) = (item.view(me), item.about().chat_id);
             let events = &tasks.events;
-            let test = |r: &Route<T>| match &r.target {
-                Target::Call(_) => {
-                    Some(guard(events, kind, item.chat_id(), || r.filter.eval(&facts, &item)).unwrap_or(false))
-                }
-                // Middleware may wait, so these are left to the update's task, with the rest of the walk.
-                Target::Handle(_) | Target::Router(_) => None,
-            };
-            resume = self.walk(start, &mut matched, test);
+            resume = self.match_item(start, &mut matched, |filter| {
+                guard(events, kind, chat_id, || filter.eval(&facts, item.as_any())).unwrap_or(false)
+            });
         }
         if matched.is_empty() && resume.is_none() {
-            return false;
+            return ControlFlow::Break(false);
         }
         let fallback = if matched.is_empty() { tasks.fallback.take() } else { None };
         let group = matched.last().map(|&i| self.routes[i].group);
         let rest = resume.map(|at| (at, group));
         if !self.wraps().is_empty() {
             let plan = Plan::Chosen(Chosen { matched, rest });
-            tasks.run(kind, item, vec![self.in_task(kind, plan, gated.data, fallback)]);
-            return true;
+            return ControlFlow::Continue(Job::rest(self.rest(kind, plan, gated.data, fallback)));
         }
         // Only plain handlers match before the task starts: the walk stops at any other route.
-        let mut callbacks: Vec<Callback<T>> = matched
-            .iter()
-            .filter_map(|&i| match &self.routes[i].target {
-                Target::Call(callback) => Some(callback.clone()),
-                Target::Handle(_) | Target::Router(_) => None,
-            })
-            .collect();
-        if rest.is_some() {
-            let plan = Plan::Chosen(Chosen { matched: Vec::new(), rest });
-            callbacks.push(self.in_task(kind, plan, gated.data, fallback));
-        }
-        tasks.run(kind, item, callbacks);
-        true
+        let mut callbacks = matched.iter().filter_map(|&i| match &self.routes[i].step {
+            Step::Call(callback) => Some(callback.clone()),
+            Step::Handle(_) | Step::Router(_) => None,
+        });
+        let (first, more) = (callbacks.next(), callbacks.collect());
+        let rest = rest.map(|rest| {
+            let plan = Plan::Chosen(Chosen { matched: Vec::new(), rest: Some(rest) });
+            self.rest(kind, plan, gated.data, fallback)
+        });
+        ControlFlow::Continue(Job { fetch: true, first, more, rest })
     }
 
-    /// `plan` as a handler that carries it out in the update's task. When that ends with nothing having taken the
-    /// update, `fallback` gets it.
-    fn in_task(&self, kind: UpdateKind, plan: Plan, data: Data, fallback: Option<Fallback>) -> Callback<T> {
-        let handlers = self.clone();
-        Arc::new(move |item: T| {
-            let client = Inspect::client(&item).clone();
-            let walk = nested::resume(handlers.clone(), kind, plan.clone(), data.clone(), item);
-            let fallback = fallback.clone();
-            Box::pin(async move {
-                if let (Flow::Unhandled, Some(fallback)) = (walk.await?, fallback) {
-                    fallback.run(client).await;
-                }
-                Ok(())
-            }) as BoxFuture
+    fn rest(&self, kind: UpdateKind, plan: Plan, data: Data, fallback: Option<Fallback>) -> Box<Rest> {
+        Box::new(Rest { list: self.clone(), kind, plan, data, fallback })
+    }
+}
+
+/// The part of an update's walk that its task carries out.
+pub(crate) struct Rest {
+    list: List,
+    kind: UpdateKind,
+    plan: Plan,
+    data: Data,
+    /// Gets the update when the walk ends with nothing having taken it.
+    fallback: Option<Fallback>,
+}
+
+impl Rest {
+    // Boxed, so that a task without one doesn't hold room for it.
+    pub(super) fn run(self, item: Item) -> BoxFuture {
+        Box::pin(async move {
+            let Rest { list, kind, plan, data, fallback } = self;
+            let client = item.origin().clone();
+            let flow = nested::resume(list, kind, plan, data, item).await?;
+            if let (Flow::Unhandled, Some(fallback)) = (flow, fallback) {
+                fallback.run(client).await;
+            }
+            Ok(())
         })
     }
 }
 
 /// What `on_unhandled_update` handlers get when the update's walk ends in its task with nothing having taken it.
-#[derive(Clone)]
 pub(crate) struct Fallback {
-    handlers: Handlers<Update>,
+    unhandled: List,
     update: base::Update,
     entities: Arc<Entities>,
 }
@@ -434,14 +494,12 @@ impl Fallback {
     /// Runs the unhandled-update handlers. Their `Err` goes to `on_error` as theirs, not as the walk's kind.
     async fn run(self, client: Client) {
         let item = Update::parse(&client, self.update, &self.entities);
-        let (chat_id, message_id) = (item.chat_id(), item.message_id());
-        let (user_id, query_id) = (item.user_id(), item.query_id());
+        let about = item.about();
         let kind = UpdateKind::Unhandled;
         let plan = Plan::Chosen(Chosen { matched: Vec::new(), rest: Some((0, None)) });
-        if let Err(error) = nested::resume(self.handlers, kind, plan, Data::default(), item).await {
-            let error = HandlerError { kind, chat_id, message_id, user_id, query_id, error };
+        if let Err(error) = nested::resume(self.unhandled, kind, plan, Data::default(), Box::new(item)).await {
             let on_error = client.0.handlers.current().on_error.clone();
-            report(on_error, client.0.events.clone(), error).await;
+            report(on_error, client.0.events.clone(), about.failed(kind, error)).await;
         }
     }
 }
@@ -522,7 +580,7 @@ fn listened(kind: UpdateKind, tasks: &mut Tasks, offer: Offer<Message>) -> Optio
     match offer {
         Offer::Claimed => None,
         Offer::Call(callback, m) => {
-            tasks.run(kind, m, vec![callback]);
+            tasks.run(kind, m, callback);
             None
         }
         Offer::Unclaimed(m) | Offer::Stranger(m, _) => Some(m),
@@ -750,7 +808,7 @@ macro_rules! update_kinds {
             /// Removes a route here or in an included router.
             pub(crate) fn remove(&mut self, kind: UpdateKind, id: u32) -> bool {
                 match kind {
-                    $(UpdateKind::$kind => self.$field.remove_deep(id, |r| r.remove(kind, id)),)*
+                    $(UpdateKind::$kind => self.$field.remove_deep(id, &|r| r.remove(kind, id)),)*
                     UpdateKind::Unhandled => self.unhandled.remove(id),
                     UpdateKind::Raw => {
                         let before = self.raw.len();
@@ -770,8 +828,8 @@ macro_rules! update_kinds {
                 $(
                     if !child.$field.is_empty() || child.layer.scoped_outer(UpdateKind::$kind) {
                         let deferred = child.layer.outer(UpdateKind::$kind) || child.$field.deferred();
-                        let mount = Mount::<$ty> { node: child.clone(), list: |r| &r.$field, deferred };
-                        self.$field.add(id, crate::filters::all(), Target::Router(mount));
+                        let mount = Mount { node: child.clone(), list: |r| &r.$field.list, deferred };
+                        self.$field.list.add(id, Pred::All, Step::Router(mount));
                     }
                 )*
             }
@@ -794,7 +852,7 @@ macro_rules! update_kinds {
             /// Takes the included router `id` out, here or in an included router.
             pub(crate) fn unmount(&mut self, id: u32) -> bool {
                 let mut removed = false;
-                $(removed |= self.$field.remove_deep(id, |r| r.unmount(id));)*
+                $(removed |= self.$field.remove_deep(id, &|r| r.unmount(id));)*
                 removed
             }
 
@@ -1137,7 +1195,7 @@ impl Router {
         // Kept only for an `on_unhandled_update` handler that may want it. A walk that goes on in an update's task
         // takes it, to decide there; otherwise it is decided here.
         tasks.fallback = self.may_go_unhandled(client, &update, entities).then(|| Fallback {
-            handlers: self.unhandled.clone(),
+            unhandled: self.unhandled.list.clone(),
             update: update.clone(),
             entities: entities.clone(),
         });
@@ -1289,7 +1347,7 @@ impl Router {
         match client.0.handlers.listeners.callbacks.offer(query, &me) {
             Offer::Claimed => true,
             Offer::Call(callback, query) => {
-                tasks.run(kind, query, vec![callback]);
+                tasks.run(kind, query, callback);
                 true
             }
             Offer::Unclaimed(query) if !self.callback_query.is_empty() => {
@@ -1301,7 +1359,7 @@ impl Router {
                     let alert = alert.clone();
                     async move { query.answer().text(&*alert).alert().await }
                 });
-                tasks.run(kind, query, vec![answer]);
+                tasks.run(kind, query, answer);
                 true
             }
         }
@@ -1359,6 +1417,14 @@ impl Routes {
 
     pub(crate) fn current(&self) -> Arc<Router> {
         self.router.read().unwrap().clone()
+    }
+
+    /// Takes every route, hook and callback out, for the caller to drop: dropping one can drop the last `Client`,
+    /// which must not happen under this lock.
+    pub(crate) fn take(&self) -> Arc<Router> {
+        let mut router = self.router.write().unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Ordering::Release);
+        std::mem::take(&mut *router)
     }
 
     /// A route, an included router or a next-step handler. Only a route change makes running dispatchers take a new

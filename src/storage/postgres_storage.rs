@@ -99,9 +99,9 @@ struct Sql {
     create_schema: String,
     create_tables: String,
     delete_all: String,
-    upsert_peer: String,
+    upsert_peers: String,
     forget_usernames: String,
-    add_username: String,
+    add_usernames: String,
     load_session: String,
     clear_sessions: String,
     save_session: String,
@@ -110,7 +110,7 @@ struct Sql {
     save_owner: String,
     clear_update_state: String,
     save_update: String,
-    save_channel: String,
+    save_channels: String,
     newest_version: String,
     record_version: String,
     get_peer: String,
@@ -134,14 +134,17 @@ impl Sql {
                 "DELETE FROM {schema}.usernames; DELETE FROM {schema}.peers; DELETE FROM {schema}.update_state; \
                  DELETE FROM {schema}.sessions; DELETE FROM {schema}.vaegram; DELETE FROM {schema}.version;",
             ),
-            upsert_peer: fill(
+            upsert_peers: fill(
                 "INSERT INTO {schema}.peers (id, access_hash, type, phone_number, last_update_on) \
-                 VALUES ($1, $2, $3, $4, $5) \
+                 SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::text[], $5::bigint[]) \
                  ON CONFLICT (id) DO UPDATE SET access_hash = EXCLUDED.access_hash, type = EXCLUDED.type, \
                  phone_number = EXCLUDED.phone_number, last_update_on = EXCLUDED.last_update_on",
             ),
-            forget_usernames: fill("DELETE FROM {schema}.usernames WHERE id = $1"),
-            add_username: fill("INSERT INTO {schema}.usernames (id, username, position) VALUES ($1, $2, $3)"),
+            forget_usernames: fill("DELETE FROM {schema}.usernames WHERE id = ANY($1)"),
+            add_usernames: fill(
+                "INSERT INTO {schema}.usernames (id, username, position) \
+                 SELECT * FROM UNNEST($1::bigint[], $2::text[], $3::integer[])",
+            ),
             load_session: fill(
                 "SELECT dc_id, server_address, port, api_id, test_mode, auth_key, user_id, is_bot FROM \
                  {schema}.sessions LIMIT 1",
@@ -160,7 +163,9 @@ impl Sql {
             ),
             clear_update_state: fill("DELETE FROM {schema}.update_state"),
             save_update: fill("INSERT INTO {schema}.update_state (id, pts, qts, date, seq) VALUES (0, $1, $2, $3, $4)"),
-            save_channel: fill("INSERT INTO {schema}.update_state (id, pts) VALUES ($1, $2)"),
+            save_channels: fill(
+                "INSERT INTO {schema}.update_state (id, pts) SELECT * FROM UNNEST($1::bigint[], $2::integer[])",
+            ),
             newest_version: fill("SELECT number FROM {schema}.version WHERE number > $1 LIMIT 1"),
             record_version: fill("INSERT INTO {schema}.version (number) VALUES ($1) ON CONFLICT (number) DO NOTHING"),
             get_peer: fill("SELECT id, access_hash, phone_number, last_update_on FROM {schema}.peers WHERE id = $1"),
@@ -190,9 +195,9 @@ impl Sql {
             &self.create_schema,
             &self.create_tables,
             &self.delete_all,
-            &self.upsert_peer,
+            &self.upsert_peers,
             &self.forget_usernames,
-            &self.add_username,
+            &self.add_usernames,
             &self.load_session,
             &self.clear_sessions,
             &self.save_session,
@@ -201,7 +206,7 @@ impl Sql {
             &self.save_owner,
             &self.clear_update_state,
             &self.save_update,
-            &self.save_channel,
+            &self.save_channels,
             &self.newest_version,
             &self.record_version,
             &self.get_peer,
@@ -615,10 +620,9 @@ async fn save_state(client: &mut Client, sql: &Sql, limits: &str, state: &Stored
     tx.execute(sql.clear_update_state.as_str(), &[]).await.map_err(io_error)?;
     if let Some(u) = state.update.as_ref().filter(|u| u.date != 0) {
         tx.execute(sql.save_update.as_str(), &[&u.pts, &u.qts, &u.date, &u.seq]).await.map_err(io_error)?;
-        let channel = tx.prepare(sql.save_channel.as_str()).await.map_err(io_error)?;
-        for (id, pts) in &u.channels {
-            tx.execute(&channel, &[&get_channel_id(*id), pts]).await.map_err(io_error)?;
-        }
+        // One statement for all rows, here and for the peers: a round trip for each would run into `TIMEOUT`.
+        let (ids, pts): (Vec<i64>, Vec<i32>) = u.channels.iter().map(|(&id, &pts)| (get_channel_id(id), pts)).unzip();
+        tx.execute(sql.save_channels.as_str(), &[&ids, &pts]).await.map_err(io_error)?;
     }
     tx.commit().await.map_err(io_error)
 }
@@ -627,23 +631,29 @@ async fn update_peers(client: &mut Client, sql: &Sql, limits: &str, peers: &[Pee
     if peers.is_empty() {
         return Ok(());
     }
-    let tx = client.transaction().await.map_err(io_error)?;
-    tx.batch_execute(limits).await.map_err(io_error)?;
-    let upsert = tx.prepare(sql.upsert_peer.as_str()).await.map_err(io_error)?;
-    let forget = tx.prepare(sql.forget_usernames.as_str()).await.map_err(io_error)?;
-    let add = tx.prepare(sql.add_username.as_str()).await.map_err(io_error)?;
-    for p in peers {
-        let kind = peer_type(p.id);
+    // The last record of each peer is the one kept: one upsert can't touch a row twice.
+    let batch: HashMap<i64, &PeerRecord> = peers.iter().map(|p| (p.id, p)).collect();
+    let (mut ids, mut hashes, mut kinds, mut phones, mut updated) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut holders, mut names, mut positions) = (vec![], vec![], vec![]);
+    for p in batch.values() {
         // A NUL byte can't be in a PostgreSQL text value: such a number is dropped and such a name skipped, as no
         // lookup could ever find them; neither fails the batch.
-        let phone = p.phone_number.as_ref().filter(|number| storable(number));
-        tx.execute(&upsert, &[&p.id, &p.access_hash, &kind, &phone, &p.updated]).await.map_err(io_error)?;
-        tx.execute(&forget, &[&p.id]).await.map_err(io_error)?;
-        for (position, username) in p.usernames.iter().filter(|username| storable(username)).enumerate() {
-            let position = i32::try_from(position).unwrap_or(i32::MAX);
-            tx.execute(&add, &[&p.id, username, &position]).await.map_err(io_error)?;
+        phones.push(p.phone_number.as_deref().filter(|number| storable(number)));
+        ids.push(p.id);
+        hashes.push(p.access_hash);
+        kinds.push(peer_type(p.id));
+        updated.push(p.updated);
+        for (position, username) in (0_i32..).zip(p.usernames.iter().filter(|username| storable(username))) {
+            holders.push(p.id);
+            names.push(username.as_str());
+            positions.push(position);
         }
     }
+    let tx = client.transaction().await.map_err(io_error)?;
+    tx.batch_execute(limits).await.map_err(io_error)?;
+    tx.execute(sql.upsert_peers.as_str(), &[&ids, &hashes, &kinds, &phones, &updated]).await.map_err(io_error)?;
+    tx.execute(sql.forget_usernames.as_str(), &[&ids]).await.map_err(io_error)?;
+    tx.execute(sql.add_usernames.as_str(), &[&holders, &names, &positions]).await.map_err(io_error)?;
     tx.commit().await.map_err(io_error)
 }
 
@@ -852,7 +862,7 @@ mod tests {
     use tokio_postgres::{Config, NoTls};
 
     use super::{PostgresStorage, Sql, valid_name};
-    use crate::storage::{SessionData, Storage, conformance};
+    use crate::storage::{PeerRecord, SessionData, Storage, conformance};
 
     /// The URL of a server the test may wipe, or `None` when it isn't set outside CI.
     fn url() -> Option<String> {
@@ -987,6 +997,28 @@ mod tests {
         // `check` starts on an engine that holds nothing: whatever a previous run left goes first.
         storage.delete().await.unwrap();
         conformance::check(&storage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs VAEGRAM_POSTGRES_URL naming a database ending in _test, which it wipes"]
+    async fn a_batch_keeps_a_peers_last_record_and_drops_only_what_has_a_nul() {
+        let Some(url) = url() else { return };
+        let storage = storage(test_config(&url).unwrap(), "vaegram_batch_test");
+        storage.delete().await.unwrap();
+        let peer = |id, usernames: &[&str], phone: &str, updated| {
+            let mut p = PeerRecord::new(id, 7);
+            p.usernames = usernames.iter().map(|name| name.to_string()).collect();
+            (p.phone_number, p.updated) = (Some(phone.into()), updated);
+            p
+        };
+        let last = peer(1, &["c", "a", "b"], "1", 20);
+        let batch = [peer(1, &["old"], "0", 10), peer(2, &["x\0", "y"], "2\0", 5), last.clone()];
+        storage.update_peers(&batch).await.unwrap();
+        assert_eq!(storage.get_peer_by_username("old").await.unwrap(), None);
+        let mut cleaned = peer(2, &["y"], "", 5);
+        cleaned.phone_number = None;
+        assert_eq!(storage.export_peers(None).await.unwrap(), [last, cleaned]);
+        storage.delete().await.unwrap();
     }
 
     #[tokio::test]

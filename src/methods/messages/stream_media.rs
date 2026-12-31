@@ -28,7 +28,7 @@ mod tests {
     use crate::raw::{Serializable, base, types};
     use crate::types::FileLocation;
 
-    const CHUNK: usize = 512 * 1024;
+    const CHUNK: usize = 1024 * 1024;
 
     fn file(bytes: Vec<u8>) -> crate::Result<Vec<u8>> {
         let file = types::upload::File { r#type: base::storage::FileType::FilePartial, mtime: 0, bytes };

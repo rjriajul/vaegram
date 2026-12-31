@@ -1,20 +1,22 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::router::Fallback;
+use super::nested::hand;
+use super::router::{Fallback, Rest};
 use crate::Client;
 use crate::enums::ClientEvent;
 use crate::errors::{Error, Result};
-use crate::handlers::{BoxFuture, Callback, ErrorCallback, HandlerError, Routed, UpdateKind};
+use crate::handlers::{BoxFuture, Callback, ErrorCallback, HandlerError, Item, Routed, UpdateKind, erased};
 use crate::session::Events;
 
 /// With `max_concurrent_handlers`, how many handler tasks may wait for a slot before the dispatcher stops taking
@@ -149,18 +151,16 @@ impl Tasks {
         });
     }
 
-    pub(crate) fn run<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>) {
-        self.run_as(kind, item, callbacks, true);
+    /// Runs one handler with an update, which a listener or a next-step handler gave with it.
+    pub(crate) fn run<T: Routed>(&mut self, kind: UpdateKind, item: T, callback: Callback<T>) {
+        let job = Job { fetch: true, first: Some(erased(callback)), more: Vec::new(), rest: None };
+        self.start(kind, Box::new(item), job);
     }
 
-    /// [`run`](Self::run) without fetching what the client's fetch options ask for first: `callbacks` has a
-    /// middleware in it that may keep the update, and does it past that.
-    pub(crate) fn run_unprepared<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>) {
-        self.run_as(kind, item, callbacks, false);
-    }
-
-    fn run_as<T: Routed>(&mut self, kind: UpdateKind, item: T, callbacks: Vec<Callback<T>>, prepare: bool) {
-        let turn = match self.lanes.as_mut().zip(item.order_key()) {
+    /// Runs `job`, an update's handlers, in the turn of the update's chat.
+    pub(crate) fn start(&mut self, kind: UpdateKind, item: Item, job: Job) {
+        let about = item.about();
+        let turn = match self.lanes.as_mut().zip(about.order_key) {
             Some((lanes, key)) => {
                 let Some(turn) = lanes.turn(key, self.limit.is_some()) else {
                     // The chat's backlog, or every chat's, is full: the update can't wait in the update queue for its
@@ -173,10 +173,9 @@ impl Tasks {
             None => None,
         };
         let (permits, parked) = (self.permits.clone(), self.parked.clone());
-        let chat_id = item.chat_id();
-        let (message_id, user_id, query_id) = (item.message_id(), item.user_id(), item.query_id());
-        let failed = move |error| HandlerError { kind, chat_id, message_id, user_id, query_id, error };
-        self.spawn(failed(Error::Timeout), async move {
+        // Boxed: each of the two awaits below would hold it by value.
+        let work: Work = Box::pin(handle(item, job));
+        self.spawn(about.failed(kind, Error::Timeout), async move {
             let done = match turn {
                 Some((behind, done)) => {
                     if let Some(mut behind) = behind {
@@ -188,12 +187,12 @@ impl Tasks {
             };
             if permits.is_none() {
                 // Nothing to hand back, so `without_slot` needs to find none.
-                let error = handle(item, callbacks, prepare).await?;
-                return Some((failed(error), (None, done)));
+                let error = work.await?;
+                return Some((about.failed(kind, error), (None, done)));
             }
             let slot = Slot::new(permits.clone(), permit(permits).await, parked);
-            let error = SLOT.scope(slot.clone(), handle(item, callbacks, prepare)).await?;
-            Some((failed(error), (slot.take(), done)))
+            let error = SLOT.scope(slot.clone(), work).await?;
+            Some((about.failed(kind, error), (slot.take(), done)))
         });
     }
 
@@ -218,16 +217,37 @@ async fn permit(permits: Option<Arc<Semaphore>>) -> Option<OwnedSemaphorePermit>
     Some(permits?.acquire_owned().await.expect("the semaphore is never closed"))
 }
 
-/// Runs the matched handlers of one update in order; the first `Err` ends the run.
-async fn handle<T: Routed>(item: T, callbacks: Vec<Callback<T>>, prepare: bool) -> Option<Error> {
-    let (last, rest) = callbacks.split_last()?;
-    let item = if prepare { item.prepare().await } else { item };
-    for callback in rest {
-        if let Err(error) = callback(item.clone()).await {
+/// What an update's task runs: the handlers that matched before it, in order, then the rest of the walk.
+pub(crate) struct Job {
+    /// Whether to fetch first what the client's fetch options ask for. Not when `rest` starts with a middleware that
+    /// may keep the update: the walk does it past that.
+    pub(super) fetch: bool,
+    /// Apart from `more`, since most updates have one handler, which then costs no `Vec`.
+    pub(super) first: Option<Callback<Item>>,
+    pub(super) more: Vec<Callback<Item>>,
+    pub(super) rest: Option<Box<Rest>>,
+}
+
+impl Job {
+    /// The rest of the walk alone.
+    pub(super) fn rest(rest: Box<Rest>) -> Job {
+        Job { fetch: true, first: None, more: Vec::new(), rest: Some(rest) }
+    }
+}
+
+/// Runs the handlers of one update in order; the first `Err` ends the run.
+async fn handle(item: Item, job: Job) -> Option<Error> {
+    let Job { fetch, first, more, rest } = job;
+    let mut item = Some(if fetch && item.wants_fetch() { item.fetch().await } else { item });
+    let (mut next, mut more) = (first, more.into_iter());
+    while let Some(callback) = next {
+        next = more.next();
+        let last = next.is_none() && rest.is_none();
+        if let Err(error) = callback(hand(&mut item, last)?).await {
             return Some(error);
         }
     }
-    last(item).await.err()
+    rest?.run(item?).await.err()
 }
 
 tokio::task_local! {
@@ -306,7 +326,7 @@ pub(crate) async fn run_reported(client: Client, kind: UpdateKind, work: impl Fu
 /// [`run_reported`] for work about an update: `about` names it, and its error is replaced by the one of `work`.
 pub(crate) async fn run_reported_about(client: Client, about: HandlerError, work: impl Future<Output = Result<()>>) {
     let (kind, chat_id) = (about.kind, about.chat_id);
-    // Boxed: `caught` and this future would each hold it by value, and a plugin's work can be large.
+    // Boxed: this future would hold it twice, as its argument and while it runs, and a plugin's work can be large.
     match caught(Box::pin(work)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
@@ -328,15 +348,26 @@ pub(crate) fn guard<R>(events: &Events, kind: UpdateKind, chat_id: Option<i64>, 
 }
 
 /// Awaits `future`, turning a panic in any of its polls into `Err` with the panic's payload. The future is dropped
-/// before this returns, so the lane and permit it holds are given back.
-async fn caught<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
-    let mut future = std::pin::pin!(future);
-    std::future::poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
-        Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-        Ok(Poll::Pending) => Poll::Pending,
-        Err(payload) => Poll::Ready(Err(payload)),
-    })
-    .await
+/// before the await ends, so the lane and permit it holds are given back.
+fn caught<F: Future>(future: F) -> Caught<F> {
+    Caught(future)
+}
+
+/// [`caught`]'s future: a type of its own, since an `async fn` would hold `future` twice (rust-lang/rust#62958).
+struct Caught<F>(F);
+
+impl<F: Future> Future for Caught<F> {
+    type Output = Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: the future is never moved out of a pinned `Caught`, which has no `Drop` and is `Unpin` only if it is.
+        let future = unsafe { self.map_unchecked_mut(|this| &mut this.0) };
+        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    }
 }
 
 pub(crate) fn panicked(kind: UpdateKind, chat_id: Option<i64>, payload: Box<dyn Any + Send>) -> ClientEvent {
@@ -358,6 +389,9 @@ pub(crate) async fn report(on_error: Option<ErrorCallback>, events: Arc<Events>,
 
 /// How long `abandon` gives `on_error` for the reports of the handlers it cancelled, all together.
 const REPORT_GRACE: Duration = Duration::from_secs(5);
+
+/// The handlers of one update, and the error that ended them.
+type Work = Pin<Box<dyn Future<Output = Option<Error>> + Send>>;
 
 /// The error a handler task returned, with its slot and its chat's turn, which it holds until the error is reported.
 type Failed = Option<(HandlerError, (Option<OwnedSemaphorePermit>, Option<oneshot::Sender<()>>))>;
@@ -504,12 +538,12 @@ mod tests {
         let events = tasks.events.record();
         // Chat 7's first handler never ends, so the chat's later updates all wait behind it.
         for _ in 0..=MAX_WAITING_HANDLERS {
-            tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![stuck()]);
+            tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), stuck());
         }
         assert!(!tasks.full(), "one chat's backlog filled the room every chat waits in");
         assert!(events.try_recv().is_err());
         // Past its own bound the chat's next update is dropped and reported, and the room stays open.
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![stuck()]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), stuck());
         let dropped = events.try_recv().expect("the dropped update wasn't reported");
         assert!(matches!(dropped, ClientEvent::UpdatesDropped { count: 1, unrecoverable: 1 }), "{dropped:?}");
         assert!(!tasks.full(), "one chat's backlog filled the room every chat waits in");
@@ -520,7 +554,7 @@ mod tests {
             let _ = ran.send(());
             Box::pin(async { Ok(()) })
         });
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 8, 8, 5), vec![other]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 8, 8, 5), other);
         assert!(got.recv().await.is_some(), "the other chat's handler didn't run");
     }
 
@@ -535,15 +569,15 @@ mod tests {
         let chats = (MAX_WAITING_IN_LANES / MAX_WAITING_HANDLERS) as i64;
         for chat in 1..=chats {
             for _ in 0..=MAX_WAITING_HANDLERS {
-                tasks.run(UpdateKind::CallbackQuery, query(&client, chat, chat, 5), vec![stuck()]);
+                tasks.run(UpdateKind::CallbackQuery, query(&client, chat, chat, 5), stuck());
             }
         }
         assert!(events.try_recv().is_err());
         // Another chat's first update waits for no chat and goes; its next would wait behind it, and is dropped.
         let next = chats + 1;
-        tasks.run(UpdateKind::CallbackQuery, query(&client, next, next, 5), vec![stuck()]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, next, next, 5), stuck());
         assert!(events.try_recv().is_err());
-        tasks.run(UpdateKind::CallbackQuery, query(&client, next, next, 5), vec![stuck()]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, next, next, 5), stuck());
         let dropped = events.try_recv().expect("the dropped update wasn't reported");
         assert!(matches!(dropped, ClientEvent::UpdatesDropped { count: 1, unrecoverable: 1 }), "{dropped:?}");
         assert!(!tasks.full(), "the chats' backlogs filled the room every chat waits in");
@@ -571,12 +605,12 @@ mod tests {
                 Ok(())
             })
         });
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![parked]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), parked);
         let other: Callback<CallbackQuery> = Arc::new(move |_: CallbackQuery| -> BoxFuture {
             let _ = ran.send("other");
             Box::pin(async { Ok(()) })
         });
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 8, 8, 5), vec![other]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 8, 8, 5), other);
         let second = Duration::from_secs(5);
         let first = tokio::time::timeout(second, got.recv()).await;
         assert_eq!(first.expect("the other chat waited for the parked handler's slot"), Some("other"));
@@ -605,7 +639,7 @@ mod tests {
         });
         let count = 1 + MAX_WAITING_HANDLERS;
         for _ in 0..count {
-            tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![waits.clone()]);
+            tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), waits.clone());
         }
         for _ in 0..count {
             let ran = tokio::time::timeout(Duration::from_secs(5), got.recv()).await;
@@ -627,8 +661,8 @@ mod tests {
         };
         tasks.on_error = Some(Arc::new(on_error));
         // Chat 7's handler never ends and the chat's next one waits behind it; a raw handler never ends either.
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![stuck()]);
-        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), vec![stuck()]);
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), stuck());
+        tasks.run(UpdateKind::CallbackQuery, query(&client, 7, 7, 5), stuck());
         tasks.raw(Box::pin(std::future::pending::<crate::Result<()>>()));
         tokio::task::yield_now().await;
         tasks.abandon().await;
@@ -739,7 +773,7 @@ mod tests {
         tasks.on_error = Some(Arc::new(on_error));
         let failing: Callback<CallbackQuery> =
             Arc::new(|_: CallbackQuery| -> BoxFuture { Box::pin(async { Err::<(), _>(Error::Unexpected("boom")) }) });
-        tasks.run(UpdateKind::CallbackQuery, press, vec![failing]);
+        tasks.run(UpdateKind::CallbackQuery, press, failing);
 
         let error = taken.recv().await.expect("no error came");
         assert_eq!((error.query_id, error.user_id, error.message_id), (Some(1), Some(7), Some(5)));
@@ -779,7 +813,7 @@ mod tests {
         let failing: Callback<ChatMemberUpdated> = Arc::new(|_: ChatMemberUpdated| -> BoxFuture {
             Box::pin(async { Err::<(), _>(Error::Unexpected("boom")) })
         });
-        tasks.run(UpdateKind::ChatMemberUpdated, change, vec![failing]);
+        tasks.run(UpdateKind::ChatMemberUpdated, change, failing);
 
         let error = taken.recv().await.expect("no error came");
         assert_eq!((error.user_id, error.chat_id), (Some(1), Some(-42)));

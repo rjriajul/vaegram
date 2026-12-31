@@ -23,13 +23,14 @@ flate2 = "1"
 getrandom = "0.2"
 num-bigint = "0.4"
 rpassword = "7"
-sha1 = "0.10"
-sha2 = "0.10"
-tokio = { version = "1", features = ["fs", "net", "io-util", "rt", "signal", "sync", "time", "macros"] }
+sha1 = "0.11"
+sha2 = "0.11"
+tokio = { version = "1.41", features = ["fs", "net", "io-util", "rt", "signal", "sync", "time", "macros"] }
 warpcrypto = "2.2"
 
 # Optional, each behind the feature of the same purpose below.
-# The Bot API's streamed uploads: already in the dependency graph through reqwest.
+# The Bot API's streamed uploads: both already in the dependency graph through reqwest.
+bytes = { version = "1.10.1", optional = true }
 http-body = { version = "1", optional = true }
 # The webhook server: all three already in the dependency graph through reqwest.
 http-body-util = { version = "0.1.2", optional = true }
@@ -103,7 +104,7 @@ vault = ["dep:reqwest", "dep:serde_json", "dep:rustls", "dep:webpki-roots"]
 dialogue-json = ["dep:serde", "dep:serde_json"]
 # `bot_api::BotApi`: a bot over the Bot API's HTTPS interface instead of MTProto.
 # Experimental: may change in any 0.4.x release.
-bot-api = ["dep:reqwest", "dep:http-body", "dep:serde", "dep:serde_json", "dep:rustls", "dep:webpki-roots"]
+bot-api = ["dep:bytes", "dep:reqwest", "dep:http-body", "dep:serde", "dep:serde_json", "dep:rustls", "dep:webpki-roots"]
 # `bot_api::Webhook::serve`: a built-in HTTP server for the bot's webhook.
 # Experimental: may change in any 0.4.x release.
 webhook-server = ["bot-api", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]

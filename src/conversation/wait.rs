@@ -8,6 +8,7 @@ use super::handle::Conversation;
 use super::inbox::private::Wanted;
 use crate::errors::{Error, Result};
 use crate::filters::Filter;
+use crate::handlers::DropOk;
 use crate::types::{CallbackQuery, Message};
 
 /// The future an `otherwise` callback returns, boxed so a wait can borrow the conversation's locals.
@@ -23,10 +24,7 @@ where
     Fut: Future<Output = Result<R>> + Send + 'a,
 {
     Box::new(move |answer: Answer| match T::from_answer(answer) {
-        Some(item) => {
-            let future = f(item);
-            Box::pin(async move { future.await.map(drop) }) as Step<'a>
-        }
+        Some(item) => Box::pin(DropOk(f(item))) as Step<'a>,
         // A wait for one kind only ever answers that kind.
         None => Box::pin(std::future::ready(Ok(()))) as Step<'a>,
     })
@@ -35,7 +33,7 @@ where
 /// An update a conversation got from [`Conversation::wait_either`]: a new message or a button press.
 ///
 /// The enum may gain variants, so match with a `_` arm.
-// Short-lived: each one is matched and moved out once, so boxing the larger variant would only add an allocation.
+// Matched and moved out once, so boxing the larger variant would gain nothing; the inbox boxes the whole answer.
 #[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -110,7 +108,7 @@ impl<'a, T: ConversationUpdate> Wait<'a, T> {
         let Wait { conversation, filter, pins, otherwise, timeout } = self;
         let wanted = Wanted { pins, ..T::wanted(filter.map(Arc::new)) };
         let answer = conversation.next(wanted, otherwise, timeout).await?;
-        T::from_answer(answer).ok_or(Error::Unexpected("a conversation's wait got an update of another kind"))
+        T::from_answer(*answer).ok_or(Error::Unexpected("a conversation's wait got an update of another kind"))
     }
 }
 
@@ -176,7 +174,7 @@ impl<'a> WaitEither<'a> {
         let WaitEither { conversation, messages, presses, pins, timeout } = self;
         let callbacks = Some(Some(Arc::new(presses)));
         let wanted = Wanted { messages: Some(Some(Arc::new(messages))), callbacks, pins };
-        conversation.next(wanted, None, timeout).await
+        conversation.next(wanted, None, timeout).await.map(|answer| *answer)
     }
 }
 

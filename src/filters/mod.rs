@@ -5,6 +5,8 @@ mod regex;
 mod state;
 mod subjects;
 
+use std::any::Any;
+use std::marker::PhantomData;
 use std::ops::{BitAnd, BitOr, Not};
 use std::sync::Arc;
 
@@ -12,7 +14,8 @@ use std::sync::Arc;
 pub use self::regex::{Searchable, matches, regex};
 pub use self::state::{StateFilter, any_state, no_state, state, state_is};
 pub(crate) use facts::{Facts, PeerKinds};
-use pred::{Pred, Prefixes};
+pub(crate) use pred::Pred;
+use pred::Prefixes;
 pub(crate) use subjects::private::Inspect;
 pub use subjects::{HasChat, HasData, HasMedia, HasSender, HasText, Subject};
 
@@ -22,11 +25,12 @@ use crate::types::{ChatMember, ChatMemberUpdated, Message};
 /// A test a `T` update passes or fails, given to a `Client::on_*` registration. Combine filters with `&`, `|` and
 /// `!`. On messages and callback queries, built-in filters run before the update is parsed, so a miss costs no
 /// parse; a [`create`] closure always needs the parsed update.
-pub struct Filter<T = Message>(Pred<T>);
+// Only the closures in a `Pred` know `T`, so what is behind a filter is compiled once and not for each `T`.
+pub struct Filter<T = Message>(Pred, PhantomData<fn(&T) -> bool>);
 
 impl<T> Clone for Filter<T> {
     fn clone(&self) -> Self {
-        Filter(self.0.clone())
+        Filter::of(self.0.clone())
     }
 }
 
@@ -38,11 +42,22 @@ impl<T: Subject + Inspect> Filter<T> {
     }
 }
 
-impl<T> Filter<T> {
+impl<T: 'static> Filter<T> {
     pub(crate) fn eval(&self, facts: &Facts<'_>, item: &T) -> bool {
         self.0.eval(facts, item)
     }
+}
 
+impl<T> Filter<T> {
+    fn of(pred: Pred) -> Self {
+        Filter(pred, PhantomData)
+    }
+
+    pub(crate) fn into_pred(self) -> Pred {
+        self.0
+    }
+
+    #[cfg(test)]
     pub(crate) fn decide(&self, facts: &Facts<'_>) -> Option<bool> {
         self.0.decide(facts)
     }
@@ -51,14 +66,14 @@ impl<T> Filter<T> {
 impl<T> BitAnd for Filter<T> {
     type Output = Filter<T>;
     fn bitand(self, other: Filter<T>) -> Filter<T> {
-        Filter(self.0.and(other.0))
+        Filter::of(self.0.and(other.0))
     }
 }
 
 impl<T> BitOr for Filter<T> {
     type Output = Filter<T>;
     fn bitor(self, other: Filter<T>) -> Filter<T> {
-        Filter(self.0.or(other.0))
+        Filter::of(self.0.or(other.0))
     }
 }
 
@@ -67,9 +82,9 @@ impl<T> Not for Filter<T> {
     fn not(self) -> Filter<T> {
         let mut p = self.0;
         if let Pred::Not(inner) = &mut p {
-            return Filter(std::mem::replace(&mut **inner, Pred::All));
+            return Filter::of(std::mem::replace(&mut **inner, Pred::All));
         }
-        Filter(Pred::Not(Box::new(p)))
+        Filter::of(Pred::Not(Box::new(p)))
     }
 }
 
@@ -199,21 +214,22 @@ impl CommandNames for Vec<String> {
 
 /// Passes every update; for a handler that wants them all.
 pub fn all<T: Subject>() -> Filter<T> {
-    Filter(Pred::All)
+    Filter::of(Pred::All)
 }
 
 /// A filter from a closure. It needs the parsed update, so put cheap filters before it with `&`: a handler whose
 /// filter starts with a closure parses every update of its kind.
 pub fn create<T: Subject>(f: impl Fn(&T) -> bool + Send + Sync + 'static) -> Filter<T> {
-    Filter(Pred::Custom(Arc::new(f)))
+    // Always a `T`: a filter only goes with the updates of its own type.
+    Filter::of(Pred::Custom(Arc::new(move |item: &dyn Any| item.downcast_ref::<T>().is_some_and(&f))))
 }
 
 fn flags<T>(set: u32) -> Filter<T> {
-    Filter(Pred::Flags { set, clear: 0 })
+    Filter::of(Pred::Flags { set, clear: 0 })
 }
 
 fn chat_kinds<T>(kinds: &[ChatType]) -> Filter<T> {
-    Filter(Pred::ChatKinds(kinds.iter().fold(0, |mask, &k| mask | 1 << k as u8)))
+    Filter::of(Pred::ChatKinds(kinds.iter().fold(0, |mask, &k| mask | 1 << k as u8)))
 }
 
 /// Text without media. Link previews don't count as media.
@@ -254,7 +270,7 @@ pub fn command_with_prefixes<T: HasText>(
     let prefixes: Box<[Box<str>]> = prefixes.into_iter().map(|p| p.as_ref().into()).collect();
     assert!(!prefixes.is_empty(), "command prefixes can't be empty; use [\"/\"] for bot commands");
     assert!(prefixes.iter().all(|p| !p.is_empty()), "a command prefix can't be an empty string");
-    Filter(Pred::Commands { prefixes: Prefixes::Strings(prefixes), names: names.names(), case_sensitive: false })
+    Filter::of(Pred::Commands { prefixes: Prefixes::Strings(prefixes), names: names.names(), case_sensitive: false })
 }
 
 /// Like [`command_with_prefixes`], but the name must have the case it was given: `/Start` isn't `/start`.
@@ -269,7 +285,7 @@ pub fn command_with_prefixes_case_sensitive<T: HasText>(
     let prefixes: Box<[Box<str>]> = prefixes.into_iter().map(|p| p.as_ref().into()).collect();
     assert!(!prefixes.is_empty(), "command prefixes can't be empty; use [\"/\"] for bot commands");
     assert!(prefixes.iter().all(|p| !p.is_empty()), "a command prefix can't be an empty string");
-    Filter(Pred::Commands { prefixes: Prefixes::Strings(prefixes), names: names.names(), case_sensitive: true })
+    Filter::of(Pred::Commands { prefixes: Prefixes::Strings(prefixes), names: names.names(), case_sensitive: true })
 }
 
 /// Like `command_with`, but the name must have the case it was given: `/Start` isn't `/start`.
@@ -283,24 +299,24 @@ pub fn command_case_sensitive<T: HasText>(prefixes: &str, names: impl CommandNam
 
 fn command_filter<T: HasText>(prefixes: &str, names: impl CommandNames, case_sensitive: bool) -> Filter<T> {
     assert!(!prefixes.is_empty(), "command prefixes can't be empty; use \"/\" for bot commands");
-    Filter(Pred::Commands { prefixes: Prefixes::Chars(prefixes.into()), names: names.names(), case_sensitive })
+    Filter::of(Pred::Commands { prefixes: Prefixes::Chars(prefixes.into()), names: names.names(), case_sensitive })
 }
 
 /// Text, caption or inline query that starts with `prefix`, compared case-sensitively.
 pub fn text_starts_with<T: HasText>(prefix: &str) -> Filter<T> {
-    Filter(Pred::TextPrefix(prefix.into()))
+    Filter::of(Pred::TextPrefix(prefix.into()))
 }
 
 /// Any media except a link preview, including media of a kind vaegram doesn't know.
 pub fn media<T: HasMedia>() -> Filter<T> {
-    Filter(Pred::Media(!(1 << MediaKind::WebPage as u8)))
+    Filter::of(Pred::Media(!(1 << MediaKind::WebPage as u8)))
 }
 
 macro_rules! media_filters {
     ($($(#[$doc:meta])* $name:ident => $kind:ident),* $(,)?) => {$(
         $(#[$doc])*
         pub fn $name<T: HasMedia>() -> Filter<T> {
-            Filter(Pred::Media(1 << MediaKind::$kind as u8))
+            Filter::of(Pred::Media(1 << MediaKind::$kind as u8))
         }
     )*};
 }
@@ -420,19 +436,19 @@ flag_filters! {
 
 /// Not sent by this account: the exact opposite of [`outgoing`].
 pub fn incoming<T: HasChat>() -> Filter<T> {
-    Filter(Pred::Flags { set: 0, clear: facts::OUTGOING })
+    Filter::of(Pred::Flags { set: 0, clear: facts::OUTGOING })
 }
 
 /// In the forum topic whose root message is `id`, including the message that created it.
 pub fn topic<T: HasMedia>(id: i32) -> Filter<T> {
-    flags(facts::TOPIC) & Filter(Pred::Thread(id))
+    flags(facts::TOPIC) & Filter::of(Pred::Thread(id))
 }
 
 const _: () = assert!(ServiceKind::Unknown as u32 <= 127);
 
 /// A service message of one of `kinds`.
 pub fn service_kind<T: HasMedia>(kinds: impl IntoIterator<Item = ServiceKind>) -> Filter<T> {
-    Filter(Pred::Service(kinds.into_iter().fold(0u128, |mask, k| mask | 1 << k as u8)))
+    Filter::of(Pred::Service(kinds.into_iter().fold(0u128, |mask, k| mask | 1 << k as u8)))
 }
 
 macro_rules! service_filters {
@@ -490,7 +506,7 @@ service_filters! {
 /// An offer to buy an upgraded gift that nobody has answered yet.
 pub fn gift_offer<T: HasMedia>() -> Filter<T> {
     service_kind([ServiceKind::UpgradedGiftPurchaseOffer])
-        & Filter(Pred::Flags { set: 0, clear: facts::OFFER_ACCEPTED | facts::OFFER_REJECTED })
+        & Filter::of(Pred::Flags { set: 0, clear: facts::OFFER_ACCEPTED | facts::OFFER_REJECTED })
 }
 
 /// An offer to buy an upgraded gift that was accepted.
@@ -532,13 +548,13 @@ pub fn channel<T: HasChat>() -> Filter<T> {
 /// In one of these chats, by Bot-API id: positive for users, negative for basic groups, `-100…` for channels and
 /// supergroups.
 pub fn chat<T: HasChat>(ids: impl Into<Ids>) -> Filter<T> {
-    Filter(Pred::Chats(ids.into().0))
+    Filter::of(Pred::Chats(ids.into().0))
 }
 
 /// Sent or done by one of these users. A chat acting as itself, such as a channel or an anonymous admin, matches
 /// its Bot-API chat id.
 pub fn user<T: HasSender>(ids: impl Into<Ids>) -> Filter<T> {
-    Filter(Pred::Users(ids.into().0))
+    Filter::of(Pred::Users(ids.into().0))
 }
 
 /// A change in another member's standing: the old member matches `old` and the new one `new`.
@@ -585,12 +601,12 @@ pub fn my_member_change(old: impl MemberQueries, new: impl MemberQueries) -> Fil
 
 /// Callback data equal to `value`, byte for byte.
 pub fn data<T: HasData>(value: impl AsRef<[u8]>) -> Filter<T> {
-    Filter(Pred::Data(value.as_ref().into()))
+    Filter::of(Pred::Data(value.as_ref().into()))
 }
 
 /// Callback data that starts with `prefix`.
 pub fn data_prefix<T: HasData>(prefix: impl AsRef<[u8]>) -> Filter<T> {
-    Filter(Pred::DataPrefix(prefix.as_ref().into()))
+    Filter::of(Pred::DataPrefix(prefix.as_ref().into()))
 }
 
 #[cfg(test)]

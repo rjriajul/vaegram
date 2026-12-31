@@ -115,7 +115,7 @@ pub(crate) fn snapshot(tables: &Tables, skipped: &[u8]) -> Vec<u8> {
         state(&mut out, s);
     }
     for p in tables.peers_oldest_first() {
-        peer(&mut out, p);
+        peer(&mut out, &p);
     }
     out.extend_from_slice(skipped);
     out
@@ -178,7 +178,7 @@ pub(crate) fn replay(bytes: &[u8]) -> io::Result<Replayed> {
             },
             PEER => match decode_peer(body) {
                 Some(p) => {
-                    replayed.tables.upsert(p);
+                    replayed.tables.upsert(&p);
                     true
                 }
                 None => false,
@@ -244,7 +244,7 @@ fn decode_peer(mut b: &[u8]) -> Option<PeerRecord> {
     p.updated = i64::from_le_bytes(take(&mut b)?);
     p.phone_number = Some(take_str(&mut b)?).filter(|phone| !phone.is_empty());
     let [count] = take::<1>(&mut b)?;
-    // Sized to the count: `collect` would make room for four, in memory for as long as the session is open.
+    // Sized to the count: pushing onto an empty list would make room for four.
     p.usernames.reserve_exact(count as usize);
     for _ in 0..count {
         p.usernames.push(take_str(&mut b)?);
@@ -268,8 +268,8 @@ mod tests {
         tables.state = Some(StoredState::new(42, Salt { value: -7, time_offset: 3 }, Some(update)));
         let mut alice = PeerRecord::new(100, -5);
         (alice.usernames, alice.phone_number, alice.updated) = (vec!["alice".into()], Some("123".into()), 10);
-        tables.upsert(alice);
-        tables.upsert(PeerRecord::new(-1_000_000_000_009, 77));
+        tables.upsert(&alice);
+        tables.upsert(&PeerRecord::new(-1_000_000_000_009, 77));
         tables
     }
 
@@ -345,7 +345,7 @@ mod tests {
         for order in [[&old, &new], [&new, &old]] {
             let mut tables = Tables::default();
             for p in order {
-                tables.upsert(p.clone());
+                tables.upsert(p);
             }
             let compacted = replay(&snapshot(&tables, &[])).unwrap().tables;
             for t in [&tables, &compacted] {
@@ -354,10 +354,10 @@ mod tests {
             }
         }
         let mut tables = Tables::default();
-        tables.upsert(old.clone());
-        tables.upsert(new.clone());
+        tables.upsert(&old);
+        tables.upsert(&new);
         new.usernames.clear();
-        tables.upsert(new);
+        tables.upsert(&new);
         assert_eq!(tables.by_username("shared").map(|p| p.id), Some(100), "the other claim stays");
     }
 

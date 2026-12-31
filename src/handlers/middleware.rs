@@ -1,8 +1,7 @@
-use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
-use super::{BoxFuture, Data, Routed, UpdateKind};
+use super::{BoxFuture, Data, Item, Routed, UpdateKind, opened};
 use crate::Client;
 use crate::errors::Result;
 use crate::types::{CallbackQuery, Message};
@@ -58,15 +57,21 @@ pub struct UpdateContext {
     kind: UpdateKind,
     chat_id: Option<i64>,
     user_id: Option<i64>,
-    event: Box<dyn Any + Send + Sync>,
+    /// `None` once it was taken out.
+    event: Option<Item>,
     data: Data,
     inner: Vec<Mw>,
 }
 
 impl UpdateContext {
     pub(crate) fn new<T: Routed>(client: Client, kind: UpdateKind, item: T, data: Data) -> Self {
-        let (chat_id, user_id) = (item.chat_id(), item.user_id());
-        UpdateContext { client, kind, chat_id, user_id, event: Box::new(item), data, inner: Vec::new() }
+        UpdateContext::of(client, kind, Box::new(item), data)
+    }
+
+    pub(crate) fn of(client: Client, kind: UpdateKind, item: Item, data: Data) -> Self {
+        let about = item.about();
+        let (chat_id, user_id) = (about.chat_id, about.user_id);
+        UpdateContext { client, kind, chat_id, user_id, event: Some(item), data, inner: Vec::new() }
     }
 
     /// The client that received the update.
@@ -93,13 +98,13 @@ impl UpdateContext {
 
     /// The update's event, when it is a `T`.
     pub fn event<T: 'static>(&self) -> Option<&T> {
-        (*self.event).downcast_ref::<T>()
+        self.event.as_ref()?.as_any().downcast_ref::<T>()
     }
 
     /// The update's event, when it is a `T`, to change before the handlers get it. The change stays inside this
     /// router: when nothing in it matches, the routers after it get the update as it arrived.
     pub fn event_mut<T: 'static>(&mut self) -> Option<&mut T> {
-        (*self.event).downcast_mut::<T>()
+        self.event.as_mut()?.as_any_mut().downcast_mut::<T>()
     }
 
     /// The message, for the new, edited and business message kinds.
@@ -130,9 +135,12 @@ impl UpdateContext {
 
     /// Takes the event out, as the `T` the context was made with.
     pub(crate) fn take<T: 'static>(&mut self) -> T {
-        let event = std::mem::replace(&mut self.event, Box::new(()));
-        // Only `new` sets the event, and the routes of one kind all hold the same type.
-        *event.downcast::<T>().unwrap_or_else(|_| unreachable!("an update context holds the event it was made with"))
+        opened(self.take_item())
+    }
+
+    /// Takes the event out, whatever its type.
+    pub(crate) fn take_item(&mut self) -> Item {
+        self.event.take().unwrap_or_else(|| unreachable!("an update context's event is taken once"))
     }
 
     pub(crate) fn into_data(self) -> Data {

@@ -1,6 +1,10 @@
 name: vaegram
 
-on: [push, pull_request]
+# Branches only: a release tag points at a commit that already ran here.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
 
 permissions:
   contents: read

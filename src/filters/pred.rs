@@ -1,9 +1,13 @@
+use std::any::Any;
 use std::sync::Arc;
 
 use super::facts::Facts;
 use crate::types::Command;
 
-pub(crate) enum Pred<T> {
+/// A closure's test on a parsed update, which it knows the type of.
+type Test = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
+
+pub(crate) enum Pred {
     All,
     Flags {
         set: u32,
@@ -25,20 +29,20 @@ pub(crate) enum Pred<T> {
     Thread(i32),
     #[cfg(feature = "regex")]
     Regex(::regex::Regex),
-    Custom(Arc<dyn Fn(&T) -> bool + Send + Sync>),
-    And(Box<[Pred<T>]>),
-    Or(Box<[Pred<T>]>),
-    Not(Box<Pred<T>>),
+    Custom(Test),
+    And(Box<[Pred]>),
+    Or(Box<[Pred]>),
+    Not(Box<Pred>),
 }
 
 /// Where a clone stands in a group it is copying.
-enum Copying<'a, T> {
+enum Copying<'a> {
     Not,
-    List { and: bool, rest: std::slice::Iter<'a, Pred<T>>, done: Vec<Pred<T>> },
+    List { and: bool, rest: std::slice::Iter<'a, Pred>, done: Vec<Pred> },
 }
 
 /// Opens `list` for copying: the first child to copy next, or the finished copy of an empty list.
-fn open_list<'a, T>(open: &mut Vec<Copying<'a, T>>, and: bool, list: &'a [Pred<T>]) -> Result<&'a Pred<T>, Pred<T>> {
+fn open_list<'a>(open: &mut Vec<Copying<'a>>, and: bool, list: &'a [Pred]) -> Result<&'a Pred, Pred> {
     let mut rest = list.iter();
     match rest.next() {
         Some(first) => {
@@ -52,7 +56,7 @@ fn open_list<'a, T>(open: &mut Vec<Copying<'a, T>>, and: bool, list: &'a [Pred<T
 
 /// Hands a finished copy to the group it belongs to, closing every group that this completes. Returns the next
 /// child to copy, or the copy of the whole filter once nothing is left open.
-fn close_copy<'a, T>(open: &mut Vec<Copying<'a, T>>, mut built: Pred<T>) -> Result<&'a Pred<T>, Pred<T>> {
+fn close_copy<'a>(open: &mut Vec<Copying<'a>>, mut built: Pred) -> Result<&'a Pred, Pred> {
     loop {
         match open.pop() {
             None => return Err(built),
@@ -74,7 +78,7 @@ fn close_copy<'a, T>(open: &mut Vec<Copying<'a, T>>, mut built: Pred<T>) -> Resu
 
 /// Copies with an explicit stack, not recursion: a filter nested thousands of levels deep must not overflow the
 /// call stack.
-impl<T> Clone for Pred<T> {
+impl Clone for Pred {
     fn clone(&self) -> Self {
         let mut open = Vec::new();
         let mut next = self;
@@ -126,7 +130,7 @@ impl<T> Clone for Pred<T> {
 }
 
 /// Drops nested groups with an explicit stack, not recursion, for the same reason as `clone`.
-impl<T> Drop for Pred<T> {
+impl Drop for Pred {
     fn drop(&mut self) {
         let mut groups = Vec::new();
         self.take_groups(&mut groups);
@@ -140,14 +144,14 @@ impl<T> Drop for Pred<T> {
 const WALK_DEPTH: usize = 32;
 
 /// Where a walk stands in a group it is evaluating.
-enum Walking<'a, T> {
+enum Walking<'a> {
     Not,
-    List { stop: bool, rest: std::slice::Iter<'a, Pred<T>>, known: bool },
+    List { stop: bool, rest: std::slice::Iter<'a, Pred>, known: bool },
 }
 
-impl<T> Pred<T> {
+impl Pred {
     /// Whether `item` passes, with every closure run.
-    pub(crate) fn eval(&self, f: &Facts<'_>, item: &T) -> bool {
+    pub(crate) fn eval(&self, f: &Facts<'_>, item: &dyn Any) -> bool {
         self.walk(f, Some(item), 0).unwrap_or(false)
     }
 
@@ -158,7 +162,7 @@ impl<T> Pred<T> {
 
     /// A leaf's verdict, and a closure's when there is an item to run it on. `None` for a group, which `walk` takes
     /// apart before it asks.
-    fn atom(&self, f: &Facts<'_>, item: Option<&T>) -> Option<bool> {
+    fn atom(&self, f: &Facts<'_>, item: Option<&dyn Any>) -> Option<bool> {
         Some(match self {
             Pred::All => true,
             &Pred::Flags { set, clear } => f.flags & set == set && f.flags & clear == 0,
@@ -189,7 +193,7 @@ impl<T> Pred<T> {
 
     /// The verdict, three-valued: a closure with no `item` to run on is unknown, and a group is settled by the first
     /// child that decides it, known or not. Recurses `WALK_DEPTH` levels, then carries on with `walk_deep`.
-    fn walk(&self, f: &Facts<'_>, item: Option<&T>, depth: usize) -> Option<bool> {
+    fn walk(&self, f: &Facts<'_>, item: Option<&dyn Any>, depth: usize) -> Option<bool> {
         if depth >= WALK_DEPTH {
             return self.walk_deep(f, item);
         }
@@ -211,8 +215,8 @@ impl<T> Pred<T> {
     }
 
     /// `walk` with an explicit stack, so a filter nested thousands of levels deep can't overflow the call stack.
-    fn walk_deep(&self, f: &Facts<'_>, item: Option<&T>) -> Option<bool> {
-        let mut open: Vec<Walking<'_, T>> = Vec::new();
+    fn walk_deep(&self, f: &Facts<'_>, item: Option<&dyn Any>) -> Option<bool> {
+        let mut open: Vec<Walking<'_>> = Vec::new();
         let mut next = self;
         loop {
             let group = match next {
@@ -264,7 +268,7 @@ impl<T> Pred<T> {
     }
 
     /// Moves this group's nested groups out into `out`, leaving it empty, so that none is dropped inside another.
-    fn take_groups(&mut self, out: &mut Vec<Pred<T>>) {
+    fn take_groups(&mut self, out: &mut Vec<Pred>) {
         match self {
             Pred::And(p) | Pred::Or(p) => {
                 for child in std::mem::take(p).into_vec() {
@@ -282,8 +286,8 @@ impl<T> Pred<T> {
         }
     }
 
-    pub(crate) fn and(self, other: Pred<T>) -> Pred<T> {
-        let mut out: Vec<Pred<T>> = Vec::new();
+    pub(crate) fn and(self, other: Pred) -> Pred {
+        let mut out: Vec<Pred> = Vec::new();
         for p in self.into_and().into_iter().chain(other.into_and()) {
             match (out.last_mut(), &p) {
                 (_, Pred::All) => {}
@@ -300,8 +304,8 @@ impl<T> Pred<T> {
         }
     }
 
-    pub(crate) fn or(self, other: Pred<T>) -> Pred<T> {
-        let mut out: Vec<Pred<T>> = Vec::new();
+    pub(crate) fn or(self, other: Pred) -> Pred {
+        let mut out: Vec<Pred> = Vec::new();
         for p in self.into_or().into_iter().chain(other.into_or()) {
             match (out.last_mut(), &p) {
                 (Some(Pred::Media(a)), &Pred::Media(b)) => *a |= b,
@@ -316,14 +320,14 @@ impl<T> Pred<T> {
         }
     }
 
-    fn into_and(mut self) -> Vec<Pred<T>> {
+    fn into_and(mut self) -> Vec<Pred> {
         if let Pred::And(p) = &mut self {
             return std::mem::take(p).into_vec();
         }
         vec![self]
     }
 
-    fn into_or(mut self) -> Vec<Pred<T>> {
+    fn into_or(mut self) -> Vec<Pred> {
         if let Pred::Or(p) = &mut self {
             return std::mem::take(p).into_vec();
         }
@@ -371,7 +375,7 @@ mod tests {
     /// `DEPTH` groups around `inner`, cycling through `!`, `& thread 5` and `| flag 2`. The facts make the last two
     /// pass and fail the way that keeps the verdict, so it only flips at each `!`. Returns the filter and its
     /// verdict, given `inner`'s.
-    fn nested(inner: Pred<()>, mut verdict: bool) -> (Pred<()>, bool) {
+    fn nested(inner: Pred, mut verdict: bool) -> (Pred, bool) {
         let mut p = inner;
         for i in 0..DEPTH {
             p = match i % 3 {
@@ -399,20 +403,20 @@ mod tests {
 
     #[test]
     fn a_closure_deep_inside_is_unknown_until_there_is_an_item() {
-        let (p, verdict) = nested(Pred::Custom(Arc::new(|_: &()| true)), true);
+        let (p, verdict) = nested(Pred::Custom(Arc::new(|_: &dyn Any| true)), true);
         assert_eq!(p.decide(&facts()), None);
         assert_eq!(p.eval(&facts(), &()), verdict);
     }
 
     #[test]
     fn a_clone_keeps_every_group() {
-        let p: Pred<()> = Pred::And(Box::new([Pred::Or(Box::default()), Pred::Not(Box::new(Pred::Thread(5)))]));
+        let p: Pred = Pred::And(Box::new([Pred::Or(Box::default()), Pred::Not(Box::new(Pred::Thread(5)))]));
         let copy = p.clone();
         assert!(matches!(&copy, Pred::And(l) if l.len() == 2
             && matches!(&l[0], Pred::Or(e) if e.is_empty())
             && matches!(&l[1], Pred::Not(n) if matches!(**n, Pred::Thread(5)))));
         assert_eq!(copy.decide(&facts()), Some(false));
-        let empty: Pred<()> = Pred::And(Box::default());
+        let empty: Pred = Pred::And(Box::default());
         assert_eq!(empty.clone().decide(&facts()), Some(true));
     }
 }
