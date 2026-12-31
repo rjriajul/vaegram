@@ -121,6 +121,7 @@ impl InputRichMessage {
             }
             ids.sort_unstable();
             ids.dedup();
+            client.meet_users(ids.clone()).await?;
             let mut unknown = Vec::new();
             for id in ids {
                 match client.resolve_mentioned(id).await? {

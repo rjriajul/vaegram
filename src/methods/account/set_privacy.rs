@@ -37,7 +37,7 @@ impl Client {
                 PrivacyRule::AllowBots => I::InputPrivacyValueAllowBots,
                 PrivacyRule::AllowUsers(ids) => {
                     I::InputPrivacyValueAllowUsers(Box::new(types::InputPrivacyValueAllowUsers {
-                        users: self.input_users(ids).await?,
+                        users: self.resolve_users(ids.iter().copied()).await?,
                     }))
                 }
                 PrivacyRule::AllowChatMembers(ids) => {
@@ -50,7 +50,7 @@ impl Client {
                 PrivacyRule::DisallowBots => I::InputPrivacyValueDisallowBots,
                 PrivacyRule::DisallowUsers(ids) => {
                     I::InputPrivacyValueDisallowUsers(Box::new(types::InputPrivacyValueDisallowUsers {
-                        users: self.input_users(ids).await?,
+                        users: self.resolve_users(ids.iter().copied()).await?,
                     }))
                 }
                 PrivacyRule::DisallowChatMembers(ids) => I::InputPrivacyValueDisallowChatParticipants(Box::new(
@@ -59,14 +59,6 @@ impl Client {
             });
         }
         Ok(input)
-    }
-
-    async fn input_users(&self, ids: &[i64]) -> Result<Vec<base::InputUser>> {
-        let mut users = Vec::with_capacity(ids.len());
-        for &id in ids {
-            users.push(self.resolve_user(&id.into()).await?);
-        }
-        Ok(users)
     }
 }
 

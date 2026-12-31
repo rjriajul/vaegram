@@ -18,10 +18,7 @@ impl Client {
         if user_ids.is_empty() {
             return Err(Error::InvalidArgument("delete_contacts needs at least one user"));
         }
-        let mut id = Vec::with_capacity(user_ids.len());
-        for user_id in user_ids {
-            id.push(self.resolve_user(&user_id).await?);
-        }
+        let id = self.resolve_users(user_ids).await?;
         self.invoke(&functions::contacts::DeleteContacts { id }).await?;
         Ok(())
     }

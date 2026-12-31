@@ -61,7 +61,7 @@ use super::{Plugin, Setup};
 use crate::Client;
 use crate::dispatcher::router::run_reported;
 use crate::errors::{Error, Result};
-use crate::handlers::{BoxFuture, Callback, UpdateKind, callback};
+use crate::handlers::{BoxFuture, Callback, DropOk, UpdateKind, callback};
 
 /// How many one-time jobs may wait or run at a time. The next one is refused: dropping an older one would lose it
 /// without a word.
@@ -297,13 +297,7 @@ impl Jobs {
     {
         let slot = self.0.slots.clone().try_acquire_owned();
         let slot = slot.map_err(|_| Error::InvalidArgument("the scheduler already has 10,000 one-time jobs"))?;
-        let job = OneTime {
-            job: Box::new(move |client: Client| {
-                let future = job(client);
-                Box::pin(async move { future.await.map(drop) }) as BoxFuture
-            }),
-            slot,
-        };
+        let job = OneTime { job: Box::new(move |client: Client| Box::pin(DropOk(job(client))) as BoxFuture), slot };
         let mut waiting = self.lock();
         waiting.last_id += 1;
         let id = waiting.last_id;
@@ -453,7 +447,7 @@ fn minute_of_day(time: &str) -> Option<i32> {
     Some(number(hour, 24)? * 60 + number(minute, 60)?)
 }
 
-/// What needs a clock the test sets; the rest is in `tests/plugin_scheduler.rs`.
+/// What needs a clock the test sets; the rest is in `tests/plugins/scheduler.rs`.
 #[cfg(test)]
 mod tests {
     use std::future::{Ready, ready};

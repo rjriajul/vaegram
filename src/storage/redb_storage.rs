@@ -499,7 +499,7 @@ mod tests {
 
     use super::{META, PEERS, RedbStorage, Source};
     use crate::session::Salt;
-    use crate::storage::{PeerRecord, SessionData, Storage, StoredState, UpdateState, conformance};
+    use crate::storage::{PeerRecord, SessionData, Storage, Store, StoredState, UpdateState, conformance};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vaegram-redb-storage-{name}-{}", std::process::id()));
@@ -723,8 +723,8 @@ mod tests {
         assert_eq!(super::session_string::decode_fields(&session).map(|s| s.dc_id).ok(), Some(2), "kept as it was");
     }
 
-    #[tokio::test]
-    async fn a_malformed_peer_is_an_error_not_a_panic() {
+    /// An engine whose peer 1, once "one", and state are malformed.
+    async fn damaged() -> RedbStorage {
         let disk = Disk::default();
         let storage = in_memory(&disk);
         storage.update_peers(&[peer(1, &["one"], 1)]).await.unwrap();
@@ -735,7 +735,23 @@ mod tests {
         txn.open_table(META).unwrap().insert("state", &[0; 7][..]).unwrap();
         txn.commit().unwrap();
         drop(db);
+        storage
+    }
 
+    #[tokio::test]
+    async fn a_hash_alone_repairs_a_malformed_peer_and_holds_no_other_back() {
+        let engine = Arc::new(damaged().await);
+        let store = Store::new(engine.clone(), Arc::default());
+        store.queue_hash(peer(1, &[], 2));
+        store.queue_peers([peer(2, &["two"], 2)]);
+        store.flush().await;
+        assert_eq!(engine.get_peer_by_id(1).await.unwrap(), Some(peer(1, &[], 2)));
+        assert_eq!(engine.get_peer_by_id(2).await.unwrap(), Some(peer(2, &["two"], 2)));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_peer_is_an_error_not_a_panic() {
+        let storage = damaged().await;
         assert_eq!(storage.get_peer_by_id(1).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(storage.load_state().await.unwrap_err().kind(), io::ErrorKind::InvalidData);
         storage.update_peers(&[peer(1, &["fresh"], 2)]).await.unwrap();

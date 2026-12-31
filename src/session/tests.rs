@@ -1113,8 +1113,8 @@ async fn reconnect_is_reported() {
     let (mut r, _frames, mut updates, listener) = listening(Salt::default()).await;
     let events = r.events.record();
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, false, false).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, false, false).await;
     let _server = server.await.unwrap();
     assert!(matches!(events.try_recv(), Ok(ClientEvent::Reconnected { dc: 2, attempt: 1 })));
     assert!(r.events.take_reconnected());
@@ -1126,8 +1126,8 @@ async fn restart_reconnects_and_is_reported() {
     let (mut r, _frames, mut updates, listener) = listening(Salt::default()).await;
     let events = r.events.record();
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, false, true).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, false, true).await;
     let _server = server.await.unwrap();
     assert!(matches!(events.try_recv(), Ok(ClientEvent::Reconnected { dc: 2, attempt: 1 })));
     assert!(matches!(updates.recv().await, Some(Incoming { updates: base::Updates::UpdatesTooLong, .. })));
@@ -1156,13 +1156,13 @@ async fn close_during_backoff_ends_the_reconnect_at_once() {
     tokio::time::pause();
     let start = tokio::time::Instant::now();
     let control = r.control.clone();
-    let (_sender, requests) = mpsc::unbounded_channel();
+    let (_sender, mut requests) = mpsc::unbounded_channel();
     let events = r.events.record();
     let closer = async {
         tokio::task::yield_now().await;
         control.close();
     };
-    let reconnect = r.reconnect(&requests, false, false);
+    let reconnect = r.reconnect(&mut requests, false, false);
     let done = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(reconnect, closer) }).await;
     assert!(done.is_ok(), "the reconnect kept backing off");
     assert_eq!(start.elapsed(), Duration::ZERO, "the backoff sleep wasn't cut short");
@@ -1214,15 +1214,39 @@ async fn a_second_bad_close_in_a_row_waits_at_least_the_first_step_before_dialin
     for _ in 0..2 {
         assert!(matches!(r.handle_packet(vec![0; 64]).await, Err(Error::Disconnected)));
     }
-    let (_sender, requests) = mpsc::unbounded_channel();
+    let (_sender, mut requests) = mpsc::unbounded_channel();
     let start = tokio::time::Instant::now();
     let dialed = async {
         let _ = listener.accept().await.unwrap();
         start.elapsed()
     };
-    let both = async { tokio::join!(r.reconnect(&requests, false, false), dialed) };
+    let both = async { tokio::join!(r.reconnect(&mut requests, false, false), dialed) };
     let ((), waited) = tokio::time::timeout(Duration::from_secs(5), both).await.expect("it never dialed again");
     assert!(waited >= RECONNECT_DELAY, "dialed again after {waited:?}");
+}
+
+// Real time, as above.
+#[tokio::test]
+async fn only_a_link_that_served_a_minute_is_redialed_almost_at_once() {
+    let (mut r, _frames, _updates, listener) = listening(Salt::default()).await;
+    let minute = Duration::from_secs(60);
+    r.last_read = r.up_at + minute - Duration::from_secs(1);
+    assert!(!r.served());
+    r.last_read = r.up_at + minute;
+    r.bad_closes.record(tokio::time::Instant::now());
+    assert!(!r.served(), "closed for a bad packet");
+    r.bad_closes = BadCloses::default();
+
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    let start = tokio::time::Instant::now();
+    let dialed = async {
+        let server = listener.accept().await.unwrap().0;
+        (server, start.elapsed())
+    };
+    let both = async { tokio::join!(r.reconnect(&mut requests, false, false), dialed) };
+    let ((), (_server, waited)) = tokio::time::timeout(Duration::from_secs(5), both).await.expect("it never dialed");
+    assert!(waited < RECONNECT_DELAY / 2, "dialed after {waited:?}");
+    assert!(!r.served(), "the new link counts from its own start");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1251,8 +1275,8 @@ async fn a_404_after_a_reconnect_does_not_answer_requests_sent_before_it() {
     r.flush().await.unwrap();
     let _ = recv(&mut frames, &r).await;
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, false, true).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, false, true).await;
     let mut server = server.await.unwrap();
     let after = request(&mut r, ping(2));
     r.flush().await.unwrap();
@@ -1502,6 +1526,27 @@ async fn abandoned_requests_waiting_for_a_reconnect_never_go_out() {
     assert_eq!(r.queue.iter().map(|p| &p.body).collect::<Vec<_>>(), [&ping(2)]);
     assert!(r.service.is_empty());
     assert_eq!(*seen.lock().unwrap(), [("ping", 0, Err(Error::Timeout.to_string()))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_timed_out_during_an_outage_gives_its_body_back_before_the_link_is_up() {
+    let (mut r, _client, _answer, _) = waiting_runner().await;
+    let (sender, mut requests) = mpsc::unbounded_channel();
+    let send = |ping_id| {
+        let (answer, rx) = oneshot::channel();
+        sender.send(Request { name: "ping", body: ping(ping_id), tag: None, answer }).unwrap();
+        rx
+    };
+    drop(send(1));
+    let _live = send(2);
+    let late = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(send(3));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    };
+    r.while_down(&mut requests, late).await;
+    assert!(requests.is_empty(), "requests wait in the channel, where nobody sees them time out");
+    assert_eq!(r.queue.iter().map(|p| &p.body).collect::<Vec<_>>(), [&ping(2)]);
 }
 
 #[tokio::test]
@@ -1847,8 +1892,8 @@ async fn renewing_the_temp_key_is_not_reported_as_a_reconnect() {
     r.dc = dc.dc(2);
     let (events, links) = (r.events.record(), r.events.record_link());
     let (session_id, salt) = (r.session_id, r.salt());
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, true, false).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, true, false).await;
     assert!(!events.try_iter().any(|e| matches!(e, ClientEvent::Reconnected { .. })));
     assert!(!r.events.take_reconnected());
     assert!(links.try_iter().next().is_none(), "a renewal reported a link change");
@@ -1860,8 +1905,8 @@ async fn renewing_the_temp_key_is_not_reported_as_a_reconnect() {
 async fn restart_links(mut r: Runner, listener: TcpListener) -> Vec<bool> {
     let links = r.events.record_link();
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, false, true).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, false, true).await;
     let _server = server.await.unwrap();
     links.try_iter().collect()
 }
@@ -1913,8 +1958,8 @@ async fn is_connected_follows_the_link_and_ends_with_close() {
         log.lock().unwrap().push((up, control.connected.load(std::sync::atomic::Ordering::Acquire)));
     }));
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
-    r.reconnect(&requests, false, true).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel();
+    r.reconnect(&mut requests, false, true).await;
     let _server = server.await.unwrap();
     assert_eq!(*seen.lock().unwrap(), [(false, false), (true, true)]);
     assert!(session.is_connected());
@@ -1940,7 +1985,7 @@ async fn a_silent_server_does_not_pin_the_pfs_reconnect() {
             held.push(s);
         }
     });
-    let (tx, requests) = mpsc::unbounded_channel::<Request>();
+    let (tx, mut requests) = mpsc::unbounded_channel::<Request>();
     let closer = async {
         while accepted.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1949,7 +1994,7 @@ async fn a_silent_server_does_not_pin_the_pfs_reconnect() {
         tokio::time::pause();
         drop(tx);
     };
-    let reconnect = r.reconnect(&requests, false, false);
+    let reconnect = r.reconnect(&mut requests, false, false);
     let done = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(reconnect, closer) }).await;
     assert!(done.is_ok(), "the runner sits in the key exchange forever");
 }
@@ -2023,6 +2068,23 @@ async fn after_log_out_a_transfer_lease_authorizes_again() {
     assert_eq!(sent, [functions::auth::LogOut {}.to_bytes(), export]);
     assert_eq!(calls(&dc, 1), [vec![LAYER, INIT_CONNECTION, IMPORT_AUTHORIZATION]]);
     assert!(on_imported.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_login_that_expired_during_a_slow_dial_is_exported_once_more() {
+    let options = Options::new().transport(crate::connection::Transport::Intermediate);
+    let export = types::auth::ExportedAuthorization { id: 1, bytes: vec![1] };
+    let export = base::auth::ExportedAuthorization::ExportedAuthorization(Box::new(export));
+    for (stale, exports) in [(0, 1), (1, 2), (2, 2)] {
+        let dc = TestDc::start([5; 256], false).await;
+        dc.expire_exports(stale);
+        let (home, mut sent) = Session::scripted((0..exports).map(|_| Ok(export.to_bytes())).collect());
+        let pool = TransferPool::default();
+        let lease = pool.lease(dc.dc(4), 1, Auth::Home(&home, 1), &options, &Arc::default()).await;
+        // A second refusal is final.
+        assert_eq!(lease.is_ok(), stale < 2, "{stale}");
+        assert_eq!(std::iter::from_fn(|| sent.try_recv().ok()).count(), exports, "{stale}");
+    }
 }
 
 #[tokio::test]
@@ -2337,7 +2399,7 @@ async fn msg_id_too_high_keeps_the_new_ids_above_the_ones_still_waiting() {
 async fn reconnect_closed_while(mut r: Runner, stuck: impl Fn() -> bool) -> Duration {
     let control = r.control.clone();
     let events = r.events.record();
-    let (_sender, requests) = mpsc::unbounded_channel::<Request>();
+    let (_sender, mut requests) = mpsc::unbounded_channel::<Request>();
     let closer = async {
         while !stuck() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2346,7 +2408,7 @@ async fn reconnect_closed_while(mut r: Runner, stuck: impl Fn() -> bool) -> Dura
         control.close();
         tokio::time::Instant::now()
     };
-    let reconnect = r.reconnect(&requests, false, false);
+    let reconnect = r.reconnect(&mut requests, false, false);
     let done = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(reconnect, closer) }).await;
     let ((), closed_at) = done.expect("the reconnect never ended");
     assert!(events.try_recv().is_err(), "it reconnected after the close");
@@ -2431,10 +2493,10 @@ async fn a_bind_sent_again_does_not_keep_a_silent_transfer_connection() {
 async fn a_reconnect_notes_when_the_connection_came_up() {
     let (mut r, _frames, _updates, listener) = listening(Salt::default()).await;
     let server = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let (_sender, requests) = mpsc::unbounded_channel();
+    let (_sender, mut requests) = mpsc::unbounded_channel();
     assert!(r.control.up_since().is_none(), "the first connection");
     let before = tokio::time::Instant::now();
-    r.reconnect(&requests, false, false).await;
+    r.reconnect(&mut requests, false, false).await;
     let _server = server.await.unwrap();
     assert!(r.control.up_since().is_some_and(|(drops, at)| drops == 1 && at >= before));
     r.control.dropped();
@@ -2484,8 +2546,8 @@ async fn close_while_resending_is_not_reported_as_back() {
         while theirs.read(&mut [0; 1024]).await.is_ok_and(|n| n > 0) {}
     });
     let (events, links) = (r.events.record(), r.events.record_link());
-    let (_sender, requests) = mpsc::unbounded_channel::<Request>();
-    r.reconnect(&requests, false, false).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel::<Request>();
+    r.reconnect(&mut requests, false, false).await;
     assert!(r.control.closed());
     assert!(events.try_recv().is_err(), "a reconnect closed while it resent was reported");
     assert!(!r.events.take_reconnected());
@@ -2517,8 +2579,8 @@ async fn a_close_during_the_report_of_a_reconnect_waits_for_it() {
         control.close();
         reported.load(Ordering::SeqCst)
     });
-    let (_sender, requests) = mpsc::unbounded_channel::<Request>();
-    r.reconnect(&requests, false, false).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel::<Request>();
+    r.reconnect(&mut requests, false, false).await;
     let _server = server.await.unwrap();
     assert!(closer.join().unwrap(), "the close returned while the reconnect was being reported");
 }
@@ -2536,8 +2598,8 @@ async fn a_listener_closing_on_reconnected_does_not_wait_for_itself() {
         }
     }));
     let task = tokio::spawn(async move {
-        let (_sender, requests) = mpsc::unbounded_channel::<Request>();
-        r.reconnect(&requests, false, false).await;
+        let (_sender, mut requests) = mpsc::unbounded_channel::<Request>();
+        r.reconnect(&mut requests, false, false).await;
         r
     });
     let r = tokio::time::timeout(Duration::from_secs(10), task).await.expect("the close waited for itself").unwrap();
@@ -2567,8 +2629,8 @@ async fn a_close_waits_for_a_stuck_report_only_so_long() {
             let _ = tx.send(closed.recv_timeout(Duration::from_secs(10)));
         }
     }));
-    let (_sender, requests) = mpsc::unbounded_channel::<Request>();
-    r.reconnect(&requests, false, false).await;
+    let (_sender, mut requests) = mpsc::unbounded_channel::<Request>();
+    r.reconnect(&mut requests, false, false).await;
     let _server = server.await.unwrap();
     let took = took.try_recv().expect("never reported").expect("the close waited for the listener waiting for it");
     assert!(took >= super::REPORT_WAIT && took < super::REPORT_WAIT + Duration::from_secs(2), "{took:?}");

@@ -3,6 +3,41 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Large transfers by a bot are faster and get fewer FLOOD_WAITs: by default they follow Telegram's own quota, 100 MiB in
+  every 5 seconds each way, rather than an even 20 MiB/s. A user account without Premium goes by its own quota, where
+  it had no pace before. `max_download_bytes_per_sec` and `max_upload_bytes_per_sec` still set an even rate, or none.
+- File transfers need less memory: a part is read from the file straight into its request, only once it is its turn, and
+  a downloaded one is copied twice less. A connection no longer keeps the last part it sent in memory.
+- Over MTProto, a file of unknown size, such as one downloaded by its file id, comes in parts of 1 MiB, not 512 KiB,
+  wherever that takes fewer of them: 1.5 to 1.75 times as fast in our tests. `MediaStream::next` then gives pieces of
+  that size too.
+- Over MTProto, a short byte range (`offset` and `limit`) fetches little more than itself, unless it crosses a multiple
+  of 1 MiB, not every 512 KiB part it touches.
+- The first file from another data center starts about 0.1 s sooner.
+- Less CPU for each update a bot handles, and less code to compile, so a bot builds faster.
+- Less memory for each known chat, for conversations, `ask` and handlers that wait, and for a file sent through the Bot
+  API from memory, which is no longer copied.
+- After a connection that worked for a minute or longer drops, the first redial comes within 50 ms.
+- `Message::copy` sends the message as it is held, without fetching it first, so it also copies one that was edited or
+  deleted since. `Client::copy_message` still copies the message as it is on Telegram now.
+- PostgreSQL and MongoDB storage saves many chats in a few large writes instead of one write per chat.
+- A bot that was offline fetches the missed messages of a channel 1,000 updates at a time, so it needs less memory.
+- Users a call or a message mentions and the client hasn't met yet are looked up in one request.
+- `run` takes updates in a task of its own on a multi-thread runtime, so filters and stop hooks don't see a
+  `task_local!` value or a tracing span put around it.
+- After `disconnect` or `close`, the client lets go of its handlers, and warnings from then on go to stderr.
+- `stop` during `recover_gaps` ends it with `Error::Disconnected`, and a `stop` before `run` skips the first catch-up.
+
+### Fixed
+
+- A business request sent again under a new key and then moved to another data center gets a new key there too.
+- A chat's stored username and phone number stay when Telegram later sends only its access hash. With `HybridStorage`,
+  this holds for the chats its local side has.
+
 ## [0.5.0] - 2026-12-30
 
 Each breaking change below is marked **Breaking:** and says how to update code written for 0.4.0.

@@ -15,6 +15,10 @@ use vaegram::{Error, RpcError};
 /// `PART_SIZE` in save_file.rs: every part of a small or a big file is 512 KiB, the size the page above recommends.
 #[cfg(feature = "unstable-raw")]
 const PART: usize = 512 * 1024;
+
+/// `MAX_CHUNK` in download_media.rs: a file of unknown size comes in parts of 1 MiB.
+#[cfg(feature = "unstable-raw")]
+const CHUNK: usize = 1024 * 1024;
 const SECOND: Duration = Duration::from_secs(1);
 
 /// The `file_id`, `file_part` and bytes of a part sent as `upload.saveFilePart`, whose fields are the request's
@@ -144,9 +148,9 @@ async fn a_part_that_times_out_goes_twice_more_and_then_fails_the_transfer() {
     assert_eq!(seen.load(Ordering::SeqCst), 3);
 }
 
-/// A file of unknown size is asked for in 512 KiB chunks, offsets that are multiples of it, and the first short
-/// chunk ends it: no request comes after the short chunk. `CHUNK` in download_media.rs keeps the chunk a divisor of
-/// 1 MB.
+/// A file of unknown size is asked for in 1 MiB chunks, offsets that are multiples of it, and the first short
+/// chunk ends it: no request comes after the short chunk. `upload.getFile` takes no more than 1 MiB,
+/// from one block of 1 MiB.
 #[cfg(feature = "unstable-raw")]
 #[tokio::test]
 async fn a_download_asks_for_aligned_chunks_and_a_short_one_ends_it() {
@@ -156,7 +160,7 @@ async fn a_download_asks_for_aligned_chunks_and_a_short_one_ends_it() {
 
     let (client, script) = TestBuilder::new().scripted();
     script.auto_reply(true);
-    let data: Vec<u8> = (0..PART + 100).map(|i| i as u8).collect();
+    let data: Vec<u8> = (0..CHUNK + 100).map(|i| i as u8).collect();
     // A file id carries no size, so the download runs until a chunk comes back short.
     let sent = client.send_document(42, Upload::bytes("a.bin", &data)).await.unwrap();
     let file_id = sent.document().expect("a document").file_id.clone();
@@ -179,7 +183,7 @@ async fn a_download_asks_for_aligned_chunks_and_a_short_one_ends_it() {
 
     let got = client.download_media(&file_id).await.unwrap();
     assert_eq!(got, data);
-    assert_eq!(*asked.lock().unwrap(), [(0, PART), (PART as i64, PART)]);
+    assert_eq!(*asked.lock().unwrap(), [(0, CHUNK), (CHUNK as i64, CHUNK)]);
 }
 
 /// `from_cdn` in download_media.rs: when the CDN a chunk is redirected to can't be reached, the file's own DC serves
@@ -193,7 +197,7 @@ async fn a_download_redirected_to_an_unreachable_cdn_goes_on_from_the_master_dc(
 
     let (client, script) = TestBuilder::new().scripted();
     script.auto_reply(true);
-    let data: Vec<u8> = (0..PART + 100).map(|i| i as u8).collect();
+    let data: Vec<u8> = (0..CHUNK + 100).map(|i| i as u8).collect();
     let sent = client.send_document(42, Upload::bytes("a.bin", &data)).await.unwrap();
     let file_id = sent.document().expect("a document").file_id.clone();
 
@@ -227,5 +231,5 @@ async fn a_download_redirected_to_an_unreachable_cdn_goes_on_from_the_master_dc(
 
     let got = client.download_media(&file_id).await.unwrap();
     assert_eq!(got, data);
-    assert_eq!(*asked.lock().unwrap(), [0, 0, PART as i64]);
+    assert_eq!(*asked.lock().unwrap(), [0, 0, CHUNK as i64]);
 }

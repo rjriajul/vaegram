@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,8 @@ const DROP_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const WARM_PEERS: usize = 4096;
 /// The most peers that wait while the engine fails: when one more joins, the eighth changed longest ago goes.
 const MAX_QUEUED: usize = 100_000;
+/// Peers one flush tries in vain to read before it takes the engine for down and leaves the rest for the next flush.
+const MAX_UNREAD: usize = 4;
 
 type Job = Box<dyn FnOnce(Arc<dyn Storage>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
@@ -32,6 +35,8 @@ enum Message {
 #[derive(Default)]
 struct Queued {
     peers: HashMap<i64, PeerRecord>,
+    // The ones among `peers` of which only the access hash is known: the flush gives them the names the engine has.
+    bare: HashSet<i64>,
     state: Option<StoredState>,
     salt: Option<(i64, Salt)>,
     // Set by log_out: nothing queued or still to come may write the old account back.
@@ -61,6 +66,7 @@ impl Queued {
         ages.truncate(excess);
         for (_, id) in &ages {
             self.peers.remove(id);
+            self.bare.remove(id);
         }
         self.dropped += excess;
         ages.into_iter().map(|(_, id)| id).collect()
@@ -227,7 +233,12 @@ impl Store {
         self.call(move |e| async move {
             let stored = ask(e).await?;
             let queued = pending.lock();
-            Ok(queued.newest(holds).or(stored.filter(|p| !queued.peers.contains_key(&p.id))))
+            let stored = stored.and_then(|p| match queued.peers.get(&p.id) {
+                None => Some(p),
+                Some(newer) if queued.bare.contains(&p.id) => Some(PeerRecord { access_hash: newer.access_hash, ..p }),
+                Some(_) => None,
+            });
+            Ok(queued.newest(holds).or(stored))
         })
         .await
     }
@@ -247,12 +258,35 @@ impl Store {
     /// Queues peers for the next flush; a peer queued twice is written once, as last queued. Returns the ids of the
     /// peers dropped to make room, which nothing will write unless they are queued again.
     pub(crate) fn queue_peers(&self, peers: impl IntoIterator<Item = PeerRecord>) -> Vec<i64> {
+        self.queue(|queued| {
+            for p in peers {
+                if !queued.bare.is_empty() {
+                    queued.bare.remove(&p.id);
+                }
+                queued.peers.insert(p.id, p);
+            }
+        })
+    }
+
+    /// [`queue_peers`](Self::queue_peers) for a peer of which only the access hash is known: the names queued for it
+    /// or saved by the engine stay.
+    pub(crate) fn queue_hash(&self, record: PeerRecord) -> Vec<i64> {
+        self.queue(|queued| match queued.peers.entry(record.id) {
+            Entry::Occupied(mut known) => known.get_mut().access_hash = record.access_hash,
+            Entry::Vacant(free) => {
+                queued.bare.insert(record.id);
+                free.insert(record);
+            }
+        })
+    }
+
+    fn queue(&self, add: impl FnOnce(&mut Queued)) -> Vec<i64> {
         let (full, dropped) = {
             let mut queued = self.pending.lock();
             if queued.dead {
                 return Vec::new();
             }
-            queued.peers.extend(peers.into_iter().map(|p| (p.id, p)));
+            add(&mut queued);
             let dropped = queued.trim(MAX_QUEUED);
             (queued.peers.len() >= FLUSH_AT && !queued.failing, dropped)
         };
@@ -326,6 +360,7 @@ impl Store {
             let mut queued = self.pending.lock();
             queued.dead = true;
             queued.peers.clear();
+            queued.bare.clear();
             queued.state = None;
             queued.salt = None;
         }
@@ -477,20 +512,43 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
             }
         }
     }
-    let peers: Vec<PeerRecord> = std::mem::take(&mut pending.lock().peers).into_values().collect();
+    let (mut peers, bare) = {
+        let mut queued = pending.lock();
+        (std::mem::take(&mut queued.peers), std::mem::take(&mut queued.bare))
+    };
     if !peers.is_empty() && !pending.lock().dead {
-        let written = engine.update_peers(&peers).await;
+        let (unread, why) = keep_names(&*engine, &mut peers, &bare).await;
+        if let Some(e) = why {
+            let kept = unread.len();
+            events.storage_failed(e.kind(), format_args!("failed to read {kept} known chats, saving them later: {e}"));
+        }
+        let peers: Vec<PeerRecord> = peers.into_values().collect();
+        let written = if peers.is_empty() { Ok(()) } else { engine.update_peers(&peers).await };
         if let Err(e) = &written {
             events.storage_failed(e.kind(), format_args!("failed to save {} known chats: {e}", peers.len()));
         }
         let dropped = {
             let mut queued = pending.lock();
-            queued.failing = written.is_err();
-            if queued.failing {
-                // Back in the queue, unless a newer record of the same peer arrived meanwhile. The next peer queued
-                // trims it, so that whoever queues hears which ones went.
-                for p in peers {
-                    queued.peers.entry(p.id).or_insert(p);
+            let queued = &mut *queued;
+            queued.failing = written.is_err() || !unread.is_empty();
+            // Back in the queue, unless a newer record of the same peer arrived meanwhile; a newer hash alone joins
+            // the names. The next peer queued trims it, so that whoever queues hears which ones went.
+            let unwritten = if written.is_err() { peers } else { Vec::new() };
+            for p in unwritten.into_iter().chain(unread) {
+                let (id, unnamed) = (p.id, bare.contains(&p.id));
+                match queued.peers.entry(id) {
+                    Entry::Vacant(free) => {
+                        free.insert(p);
+                        if unnamed {
+                            queued.bare.insert(id);
+                        }
+                    }
+                    Entry::Occupied(mut newer) => {
+                        if !unnamed && queued.bare.remove(&id) {
+                            let access_hash = newer.get().access_hash;
+                            newer.insert(PeerRecord { access_hash, ..p });
+                        }
+                    }
                 }
             }
             std::mem::take(&mut queued.dropped)
@@ -502,6 +560,37 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
             );
         }
     }
+}
+
+/// Gives the `bare` ones among `peers` the names, and their time, the engine has for them, and leaves out those whose
+/// hash it has already. A damaged record has no names to keep, so it is written over. Those the engine can't read for
+/// another reason are taken out and returned with the last error, so they hold no other peer back.
+async fn keep_names(
+    engine: &dyn Storage,
+    peers: &mut HashMap<i64, PeerRecord>,
+    bare: &HashSet<i64>,
+) -> (Vec<PeerRecord>, Option<io::Error>) {
+    let (mut unread, mut why) = (Vec::new(), None);
+    for &id in bare {
+        if unread.len() < MAX_UNREAD {
+            match engine.get_peer_by_id(id).await {
+                Ok(Some(stored)) => {
+                    let Some(peer) = peers.get_mut(&id) else { continue };
+                    if peer.access_hash == stored.access_hash {
+                        peers.remove(&id);
+                    } else {
+                        *peer = PeerRecord { access_hash: peer.access_hash, ..stored };
+                    }
+                    continue;
+                }
+                Ok(None) => continue,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(e) => why = Some(e),
+            }
+        }
+        unread.extend(peers.remove(&id));
+    }
+    (unread, why)
 }
 
 async fn save_salt(engine: &dyn Storage, owner: i64, salt: Salt) -> io::Result<()> {
@@ -516,6 +605,8 @@ pub(crate) struct Recording {
     calls: Mutex<Vec<&'static str>>,
     inner: super::MemoryStorage,
     fail: bool,
+    // The one peer that can't be read.
+    unreadable: Option<i64>,
     // Reports "the engine warns" when it opens, as an engine that finds something wrong with its data would.
     warns: bool,
     reports: super::Reports,
@@ -619,6 +710,9 @@ impl Storage for Recording {
     fn get_peer_by_id(&self, id: i64) -> super::StorageFuture<'_, Option<PeerRecord>> {
         Box::pin(async move {
             self.call("get_peer_by_id")?;
+            if self.unreadable == Some(id) {
+                return Err(io::Error::other("can't read it"));
+            }
             self.inner.get_peer_by_id(id).await
         })
     }
@@ -757,6 +851,19 @@ mod tests {
             (queued.peers.len(), queued.state.as_ref().and_then(|s| s.update.as_ref()).map(|u| u.pts)),
             (1, Some(3))
         );
+    }
+
+    #[tokio::test]
+    async fn a_peer_the_engine_cannot_read_waits_alone() {
+        let engine = Arc::new(Recording { unreadable: Some(1), ..Recording::default() });
+        let store = Store::new(engine.clone(), Arc::default());
+        store.queue_hash(PeerRecord::new(1, 5));
+        store.queue_peers([PeerRecord::new(2, 6)]);
+        store.flush().await;
+        assert_eq!(engine.export_peers(None).await.unwrap(), [PeerRecord::new(2, 6)]);
+        let queued = store.pending.lock();
+        assert_eq!(queued.peers.keys().collect::<Vec<_>>(), [&1]);
+        assert!(queued.bare.contains(&1), "its next flush would write over the names");
     }
 
     /// Counted on the store thread, between two saves: a full queue asks for another one, which has the peers out

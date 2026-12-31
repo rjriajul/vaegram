@@ -27,10 +27,7 @@ impl Client {
         if user_ids.is_empty() {
             return Err(Error::InvalidArgument("add_chat_members needs at least one user"));
         }
-        let mut users = Vec::with_capacity(user_ids.len());
-        for id in user_ids {
-            users.push(self.resolve_user(&id).await?);
-        }
+        let users = self.resolve_users(user_ids).await?;
         match self.resolve_chat(&chat_id.into()).await? {
             ChatPeer::Channel(channel) => {
                 let base::messages::InvitedUsers::InvitedUsers(invited) =

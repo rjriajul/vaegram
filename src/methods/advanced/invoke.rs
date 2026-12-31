@@ -7,11 +7,12 @@ use crate::Client;
 use crate::client::{Borrowed, quiet};
 use crate::dispatcher::cache::BusinessHome;
 use crate::errors::{Error, Result, RpcError};
-use crate::raw::{RemoteCall, base, functions};
+use crate::raw::core::request_bytes;
+use crate::raw::{Deserializable, RemoteCall, Serializable, base, functions};
 use crate::session::no_updates::needs_updates;
 use crate::session::pacer::Pace;
 use crate::session::transfer::invoke_paced_part;
-use crate::session::{RateCategory, RateLimiter, Session, Tally};
+use crate::session::{RateCategory, RateLimiter, Session, Tally, init_connection};
 
 const MAX_MIGRATIONS: usize = 3;
 
@@ -21,6 +22,86 @@ const MAX_MIGRATIONS: usize = 3;
 struct Route {
     chat: Option<i64>,
     paid_broadcast: bool,
+}
+
+/// A request on its way out, as bytes. Everything that sends one takes this and not the request's own type, so it is
+/// compiled once and not again for each of the hundreds of requests. The price is one copy of the body for each try;
+/// file parts, the only big ones, go out another way.
+pub(crate) struct Outgoing<'a> {
+    /// The request the retry policy and the rate limiter count it as; the connection reports it under this name too
+    /// when no wrapper goes around it.
+    name: &'static str,
+    body: Vec<u8>,
+    /// How long one try waits; `None` is the client's `request_timeout`.
+    timeout: Option<Duration>,
+    route: Route,
+    /// The data center that serves it, when that isn't always the home one.
+    dc: Option<i32>,
+    /// The business connection it goes through.
+    business: Option<&'a str>,
+    /// Whether a migrate answer moved the business connection already.
+    moved: bool,
+    /// Whether it went out again under a new key already, as its data center had lost the old one.
+    pub(crate) rekeyed: bool,
+    /// Whether the rate limiter let it go already: it asks once a call, not once a try.
+    admitted: bool,
+    tally: Tally,
+}
+
+impl Outgoing<'_> {
+    fn new<R: RemoteCall>(request: &R) -> Result<Self> {
+        Ok(Outgoing {
+            name: R::NAME,
+            body: request_bytes(request)?,
+            timeout: None,
+            route: Route::default(),
+            dc: None,
+            business: None,
+            moved: false,
+            rekeyed: false,
+            admitted: false,
+            tally: Tally::default(),
+        })
+    }
+
+    /// For the call sent once more to another data center or under a new key: the retry policy gets its next failure
+    /// as the first.
+    pub(crate) fn start_over(&mut self) {
+        self.tally = Tally::default();
+    }
+
+    pub(crate) fn set_default_timeout(&mut self, timeout: Duration) {
+        self.timeout.get_or_insert(timeout);
+    }
+}
+
+/// The wrappers around a request: the bytes that go in front of it, and the TL name of the outermost.
+#[derive(Default)]
+pub(crate) struct Wrappers {
+    head: Vec<u8>,
+    outermost: Option<&'static str>,
+}
+
+impl Wrappers {
+    /// Adds `wrapper` inside the ones already there. A wrapper's query is its last field, so what it writes around
+    /// [`Inside`] is what goes in front of the query.
+    fn add<W: RemoteCall>(&mut self, wrapper: W) -> Result<()> {
+        self.head.append(&mut request_bytes(&wrapper)?);
+        self.outermost.get_or_insert(W::NAME);
+        Ok(())
+    }
+}
+
+/// The query of a wrapper in [`Wrappers`]: it writes nothing.
+struct Inside;
+
+impl Serializable for Inside {
+    fn serialize(&self, _: &mut Vec<u8>) {}
+}
+
+impl RemoteCall for Inside {
+    const NAME: &'static str = "";
+    type Return = bool;
 }
 
 impl Client {
@@ -37,7 +118,7 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub async fn invoke<R: RemoteCall>(&self, request: &R) -> Result<R::Return> {
-        self.invoke_with_timeout(request, self.session().options().request_timeout).await
+        self.answer(Outgoing::new(request)?).await
     }
 
     /// Sends a raw request and gives up on it after `timeout`.
@@ -59,19 +140,7 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub async fn invoke_with_timeout<R: RemoteCall>(&self, request: &R, timeout: Duration) -> Result<R::Return> {
-        self.invoke_as(R::NAME, request, timeout).await
-    }
-
-    /// `invoke_with_timeout` for a request that goes out inside a wrapper: `name` is the request the rate limiter
-    /// counts it as, and the one that decides whether updates are off for it.
-    pub(crate) async fn invoke_as<R: RemoteCall>(
-        &self,
-        name: &'static str,
-        request: &R,
-        timeout: Duration,
-    ) -> Result<R::Return> {
-        self.limit(name, Route::default()).await;
-        self.invoke_wrapped(name, request, timeout, self.quiet_for(name), Route::default()).await
+        self.answer(Outgoing { timeout: Some(timeout), ..Outgoing::new(request)? }).await
     }
 
     /// [`invoke`](Client::invoke) for a request that goes to one chat, `chat_id` (users positive, groups and
@@ -98,14 +167,29 @@ impl Client {
         paid_broadcast: bool,
         request: &R,
     ) -> Result<R::Return> {
-        self.invoke_routed(Route { chat: Some(chat_id), paid_broadcast }, request).await
+        let route = Route { chat: Some(chat_id), paid_broadcast };
+        self.answer(Outgoing { route, ..Outgoing::new(request)? }).await
     }
 
-    /// `invoke` on `route`.
-    async fn invoke_routed<R: RemoteCall>(&self, route: Route, request: &R) -> Result<R::Return> {
-        let timeout = self.session().options().request_timeout;
-        self.limit(R::NAME, route).await;
-        self.invoke_wrapped(R::NAME, request, timeout, self.quiet_for(R::NAME), route).await
+    /// Sends `call` and reads its answer. Of all the sending, only this and the few lines that call it are compiled
+    /// for each type of request or answer.
+    async fn answer<T: Deserializable>(&self, mut call: Outgoing<'_>) -> Result<T> {
+        loop {
+            let answer = self.send_call(&mut call).await?;
+            match T::from_bytes(&answer) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => self.retry_unread(&mut call, error.into()).await?,
+            }
+        }
+    }
+
+    /// What follows an answer that didn't decode: the same as after any other failure.
+    fn retry_unread<'a>(
+        &'a self,
+        call: &'a mut Outgoing<'_>,
+        error: Error,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move { sleep_or_fail(&self.session(), call, self.limiter(), error).await })
     }
 
     /// Whether updates are off for the request called `name`: always with `no_updates`, and for the ones that only
@@ -114,48 +198,71 @@ impl Client {
         self.0.options.no_updates || (self.0.auto_no_updates && !needs_updates(name))
     }
 
-    /// Sends `request` as `name`, inside `invokeWithoutUpdates` if `off`. Takeout goes outside, updates off inside.
-    /// The caller has had the rate limiter's go-ahead for `route` already.
-    async fn invoke_wrapped<R: RemoteCall>(
-        &self,
-        name: &'static str,
-        request: &R,
-        timeout: Duration,
-        off: bool,
-        route: Route,
-    ) -> Result<R::Return> {
-        let session = self.session();
-        let chat = self.chat_held(route);
-        let call = Borrowed(request);
-        match (self.1, off) {
-            (Some(takeout_id), true) => {
-                let request = functions::InvokeWithTakeout { takeout_id, query: quiet(call) };
-                invoke_sleeping_floods(&session, name, &request, timeout, chat).await
-            }
-            (Some(takeout_id), false) => {
-                let request = functions::InvokeWithTakeout { takeout_id, query: call };
-                invoke_sleeping_floods(&session, name, &request, timeout, chat).await
-            }
-            (None, true) => invoke_sleeping_floods(&session, name, &quiet(call), timeout, chat).await,
-            (None, false) => invoke_sleeping_floods(&session, name, request, timeout, chat).await,
-        }
-    }
-
-    /// Waits for the rate limiter's go-ahead, if there is one. It comes before the request's own timeout starts.
-    // Boxed: callers' `Send` proofs stop here, not in the limiter (nightly `recursion_depth_exceeding_limit`).
-    fn limit(&self, name: &'static str, route: Route) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        // Only a bot can pay to go over the broadcast limit.
-        let global = !route.paid_broadcast || !self.0.me.lock().unwrap().is_bot;
+    /// Sends `call`, again as long as the retry policy says so, and returns the TL bytes of its answer. A `*_MIGRATE_*`
+    /// answer to a call through a business connection moves the connection and sends the call once more there. The
+    /// first time, it waits for the rate limiter, before the request's own timeout starts.
+    // Boxed: callers' `Send` proofs stop here (nightly `recursion_depth_exceeding_limit`), and as a plain function it
+    // isn't compiled again in every crate that sends a request.
+    fn send_call<'a>(
+        &'a self,
+        call: &'a mut Outgoing<'_>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>> {
         Box::pin(async move {
-            if let Some(limiter) = &self.0.limiter {
-                limiter.acquire_routed(RateCategory::of(name), route.chat, global).await;
+            if !std::mem::replace(&mut call.admitted, true) {
+                self.limit(call.name, call.route).await;
+            }
+            loop {
+                let result = self.send_wrapped(call).await;
+                let Some(connection_id) = call.business else { return result };
+                match result.as_ref().err().and_then(Error::rpc).and_then(RpcError::migrate_dc) {
+                    Some(to) if !call.moved && Some(to) != call.dc => {
+                        self.0.caches.move_business(connection_id, to);
+                        // The other data center may have lost its key too.
+                        (call.dc, call.moved, call.rekeyed) = (Some(to), true, false);
+                        call.start_over();
+                    }
+                    _ => return result,
+                }
             }
         })
     }
 
-    /// The limiter and the chat that a FLOOD_WAIT or SLOWMODE_WAIT answer to a call on `route` holds back.
-    fn chat_held(&self, route: Route) -> Option<(&RateLimiter, i64)> {
-        Some((self.0.limiter.as_ref()?, route.chat?))
+    /// Sends `call` to its data center inside the wrappers it needs: takeout outside, then the business connection,
+    /// then updates off, right around the request. Away from home, `initConnection` goes around them all.
+    async fn send_wrapped(&self, call: &mut Outgoing<'_>) -> Result<Vec<u8>> {
+        let session = self.session();
+        let away = call.dc.filter(|&dc_id| dc_id != session.dc_id()).map(|dc_id| self.dc(dc_id)).transpose()?;
+        let mut wrappers = Wrappers::default();
+        if away.is_some() {
+            // A reopened file connection hasn't sent its layer, and the answer can carry users.
+            wrappers.add(init_connection(self.0.api_id, &self.0.options, Inside))?;
+        }
+        if let Some(takeout_id) = self.1 {
+            wrappers.add(functions::InvokeWithTakeout { takeout_id, query: Inside })?;
+        }
+        if let Some(connection_id) = call.business {
+            let connection_id = connection_id.into();
+            wrappers.add(functions::InvokeWithBusinessConnection { connection_id, query: Inside })?;
+        }
+        if self.quiet_for(call.name) {
+            wrappers.add(quiet(Inside))?;
+        }
+        match away {
+            Some(dc) => self.send_on_file_connection(dc, call, &wrappers).await,
+            None => send_sleeping_floods(&session, call, &wrappers, self.limiter()).await,
+        }
+    }
+
+    /// Waits for the rate limiter's go-ahead, if there is one.
+    async fn limit(&self, name: &'static str, route: Route) {
+        let Some(limiter) = &self.0.limiter else { return };
+        // Only a bot can pay to go over the broadcast limit.
+        let global = !route.paid_broadcast || !self.0.me.lock().unwrap().is_bot;
+        limiter.acquire_routed(RateCategory::of(name), route.chat, global).await;
+    }
+
+    pub(crate) fn limiter(&self) -> Option<&RateLimiter> {
+        self.0.limiter.as_ref()
     }
 
     /// Sends `request` to data center `dc_id` under this login, which is exported there the first time. The home
@@ -169,49 +276,18 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub async fn invoke_in_dc<R: RemoteCall>(&self, dc_id: i32, request: &R) -> Result<R::Return> {
-        if dc_id == self.session().dc_id() {
-            return self.invoke(request).await;
-        }
-        self.limit(R::NAME, Route::default()).await;
-        self.invoke_away(dc_id, R::NAME, request, self.quiet_for(R::NAME), Route::default()).await
-    }
-
-    /// `invoke_in_dc` for a DC that isn't home, counted as `name`, inside `invokeWithoutUpdates` if `off`. The caller
-    /// has had the rate limiter's go-ahead for `route` already.
-    async fn invoke_away<R: RemoteCall>(
-        &self,
-        dc_id: i32,
-        name: &'static str,
-        request: &R,
-        off: bool,
-        route: Route,
-    ) -> Result<R::Return> {
-        let dc = self.dc(dc_id)?;
-        let chat = self.chat_held(route);
-        let call = Borrowed(request);
-        match (self.1, off) {
-            (Some(takeout_id), true) => {
-                let request = functions::InvokeWithTakeout { takeout_id, query: quiet(call) };
-                self.invoke_on_file_connection(dc, name, &request, chat).await
-            }
-            (Some(takeout_id), false) => {
-                let request = functions::InvokeWithTakeout { takeout_id, query: call };
-                self.invoke_on_file_connection(dc, name, &request, chat).await
-            }
-            (None, true) => self.invoke_on_file_connection(dc, name, &quiet(call), chat).await,
-            (None, false) => self.invoke_on_file_connection(dc, name, request, chat).await,
-        }
+        self.answer(Outgoing { dc: Some(dc_id), ..Outgoing::new(request)? }).await
     }
 
     /// A file part on a transfer connection, inside this client's takeout session if it has one; see
-    /// `part_timeout` for `timeout`, and `invoke_paced_part` for `pace`.
+    /// `part_timeout` for `timeout`, and `invoke_paced_part` for `pace` and the unread answer.
     pub(crate) async fn invoke_file_part<R: RemoteCall>(
         &self,
         session: &Session,
         request: &R,
         timeout: Duration,
         pace: Pace<'_>,
-    ) -> Result<R::Return> {
+    ) -> Result<Vec<u8>> {
         match self.1 {
             Some(takeout_id) => {
                 let request = functions::InvokeWithTakeout { takeout_id, query: Borrowed(request) };
@@ -285,56 +361,14 @@ impl Client {
     where
         R::Return: 'static,
     {
-        let Some(connection_id) = connection_id else {
-            return Ok((self.invoke_routed(route, &request).await?, request));
-        };
-        let mut dc_id = self.business_home(connection_id).await?.dc_id;
-        // Counted as the request inside, not as the wrapper, and updates go off inside it. A resend to the DC a
-        // migrate answer names is the same call, so it waits on the limiter once.
-        self.limit(R::NAME, route).await;
-        let off = self.quiet_for(R::NAME);
-        let mut moved = false;
-        loop {
-            let result = if off {
-                let call = functions::InvokeWithBusinessConnection {
-                    connection_id: connection_id.into(),
-                    query: quiet(Borrowed(&request)),
-                };
-                self.invoke_business_in(dc_id, R::NAME, &call, route).await
-            } else {
-                let call = functions::InvokeWithBusinessConnection {
-                    connection_id: connection_id.into(),
-                    query: Borrowed(&request),
-                };
-                self.invoke_business_in(dc_id, R::NAME, &call, route).await
-            };
-            let migrate = result.as_ref().err().and_then(Error::rpc).and_then(RpcError::migrate_dc);
-            match migrate {
-                Some(to) if !moved && to != dc_id => {
-                    self.0.caches.move_business(connection_id, to);
-                    (dc_id, moved) = (to, true);
-                }
-                _ => {
-                    let mut answer = result?;
-                    name_connection(&mut answer, connection_id);
-                    return Ok((answer, request));
-                }
-            }
-        }
-    }
-
-    async fn invoke_business_in<R: RemoteCall>(
-        &self,
-        dc_id: i32,
-        name: &'static str,
-        call: &R,
-        route: Route,
-    ) -> Result<R::Return> {
-        if dc_id == self.session().dc_id() {
-            self.invoke_wrapped(name, call, self.session().options().request_timeout, false, route).await
-        } else {
-            self.invoke_away(dc_id, name, call, false, route).await
-        }
+        let mut call = Outgoing { route, business: connection_id, ..Outgoing::new(&request)? };
+        let Some(connection_id) = connection_id else { return Ok((self.answer(call).await?, request)) };
+        call.dc = Some(self.business_home(connection_id).await?.dc_id);
+        // Counted as the request inside, not as the wrapper. A resend to the DC a migrate answer names is the same
+        // call, so it waits on the limiter once.
+        let mut answer: R::Return = self.answer(call).await?;
+        name_connection(&mut answer, connection_id);
+        Ok((answer, request))
     }
 
     /// The account and data center of the business connection `connection_id`, fetched once if not seen yet.
@@ -428,41 +462,52 @@ pub(crate) async fn without_retries<F: Future>(future: F) -> F::Output {
     NO_RETRIES.scope((), future).await
 }
 
-/// Sends `request`, asking the session's retry policy after every failure whether to send it again. `name` is
-/// what the policy is told the request is. When the request goes to one chat, `chat` names it and the limiter that
-/// keeps its bucket: a FLOOD_WAIT or SLOWMODE_WAIT answer that is slept off holds that chat back as long, so the
-/// calls queued for it don't meet the same wait. One handed to the caller holds nothing: the caller decides.
-pub(crate) async fn invoke_sleeping_floods<R: RemoteCall>(
+/// Sends `call` on `session`, asking the session's retry policy after every failure whether to send it again.
+pub(crate) async fn send_sleeping_floods(
     session: &Session,
-    name: &'static str,
-    request: &R,
-    timeout: Duration,
-    chat: Option<(&RateLimiter, i64)>,
-) -> Result<R::Return> {
-    let mut tally = Tally::default();
+    call: &mut Outgoing<'_>,
+    wrappers: &Wrappers,
+    limiter: Option<&RateLimiter>,
+) -> Result<Vec<u8>> {
+    let name = wrappers.outermost.unwrap_or(call.name);
+    let timeout = call.timeout.unwrap_or(session.options().request_timeout);
     loop {
-        let result = session.invoke_with_timeout(request, timeout).await;
-        let Err(error) = &result else { return result };
-        if NO_RETRIES.try_with(|_| ()).is_ok() {
-            return result;
-        }
-        // The Bot API answered, so the request may be done: sent again, it could post a message twice.
-        #[cfg(feature = "bot-api")]
-        if crate::bot_api::media::unreadable(error) {
-            return result;
-        }
-        tally.failed(error);
-        match session.should_retry(name, error, tally, None, false) {
-            ControlFlow::Continue(wait) => {
-                if let Some((limiter, chat_id)) = chat.filter(|_| is_chat_wait(error)) {
-                    limiter.penalize_chat(chat_id, wait);
-                }
-                tally.slept += wait;
-                tokio::time::sleep(wait).await;
-            }
-            ControlFlow::Break(()) => return result,
+        let body = [&wrappers.head[..], &call.body].concat();
+        match session.send_bytes(name, body, timeout).await {
+            Ok(answer) => return Ok(answer),
+            Err(error) => sleep_or_fail(session, call, limiter, error).await?,
         }
     }
+}
+
+/// Sleeps as long as the retry policy of `session` says before `call` goes out again after `error`, or hands `error`
+/// back when it doesn't. When the call goes to one chat, a FLOOD_WAIT or SLOWMODE_WAIT answer that is slept off holds
+/// that chat back in `limiter` as long, so the calls queued for it don't meet the same wait. One handed to the caller
+/// holds nothing: the caller decides.
+async fn sleep_or_fail(
+    session: &Session,
+    call: &mut Outgoing<'_>,
+    limiter: Option<&RateLimiter>,
+    error: Error,
+) -> Result<()> {
+    if NO_RETRIES.try_with(|_| ()).is_ok() {
+        return Err(error);
+    }
+    // The Bot API answered, so the request may be done: sent again, it could post a message twice.
+    #[cfg(feature = "bot-api")]
+    if crate::bot_api::media::unreadable(&error) {
+        return Err(error);
+    }
+    call.tally.failed(&error);
+    let ControlFlow::Continue(wait) = session.should_retry(call.name, &error, call.tally, None, false) else {
+        return Err(error);
+    };
+    if let (Some(limiter), Some(chat_id), true) = (limiter, call.route.chat, is_chat_wait(&error)) {
+        limiter.penalize_chat(chat_id, wait);
+    }
+    call.tally.slept += wait;
+    tokio::time::sleep(wait).await;
+    Ok(())
 }
 
 /// Whether an answer is a FLOOD_WAIT or SLOWMODE_WAIT, a wait asked of the chat a call went to. Other waits, such
@@ -709,6 +754,24 @@ mod tests {
         let (result, sends) = ping_with(none, vec![rpc_420("FLOOD_WAIT_1")]).await;
         assert!(matches!(result, Err(Error::Rpc(e)) if e.is("FLOOD_WAIT")));
         assert_eq!(sends, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_answer_goes_to_the_policy_and_keeps_the_count() {
+        struct Again(Arc<std::sync::Mutex<Vec<u32>>>);
+        impl RetryPolicy for Again {
+            fn should_retry(&self, ctx: &RetryContext<'_>) -> ControlFlow<(), Duration> {
+                self.0.lock().unwrap().push(ctx.fail_count);
+                if ctx.fail_count < 3 { ControlFlow::Continue(Duration::ZERO) } else { ControlFlow::Break(()) }
+            }
+        }
+        let garbage = || Ok(vec![0xff; 4]);
+        for (replies, ok) in [(vec![garbage(), garbage()], true), (vec![garbage(), garbage(), garbage()], false)] {
+            let (asked, sends) = (Arc::default(), replies.len() + usize::from(ok));
+            let (result, sent) = ping_with(with_policy(Again(Arc::clone(&asked))), replies).await;
+            assert_eq!((result.is_ok(), sent), (ok, sends));
+            assert_eq!(*asked.lock().unwrap(), if ok { vec![1, 2] } else { vec![1, 2, 3] });
+        }
     }
 
     fn with_policy(policy: impl RetryPolicy) -> Options {

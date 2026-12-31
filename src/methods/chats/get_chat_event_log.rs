@@ -116,10 +116,7 @@ impl GetChatEventLog<'_> {
     async fn build(&mut self) -> Result<functions::channels::GetAdminLog> {
         self.chat_id = PeerRef::Id(self.client.resolve(&self.chat_id).await?.0);
         let channel = self.client.resolve_channel(&self.chat_id).await?;
-        let mut admins = Vec::with_capacity(self.user_ids.len());
-        for user in &self.user_ids {
-            admins.push(self.client.resolve_user(user).await?);
-        }
+        let admins = self.client.resolve_users(self.user_ids.iter().cloned()).await?;
         Ok(functions::channels::GetAdminLog {
             channel,
             q: self.query.clone(),

@@ -54,7 +54,7 @@ pub(super) fn seen<'a>(facts: &Facts<'a>) -> Option<Cow<'a, str>> {
 /// Updates whose text, caption, callback data or payload contains a match of `re`. An empty text never matches.
 /// Read the groups of the match with [`matches`](fn@matches).
 pub fn regex<T: Searchable>(re: Regex) -> Filter<T> {
-    Filter(Pred::Regex(re))
+    Filter::of(Pred::Regex(re))
 }
 
 /// Every match of `re` in the text `regex(re)` looks at, with its capture groups; none when there's no text.

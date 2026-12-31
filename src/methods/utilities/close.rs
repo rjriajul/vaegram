@@ -27,10 +27,11 @@ impl Client {
         self.session().close();
         self.0.transfers.shut();
         // SeqCst on both sides, as in `disconnect`: `run` ending clears `running`, then checks this, so one of the
-        // two closes the storage.
+        // two closes the storage and lets go of the callbacks.
         self.0.disconnected.store(true, Ordering::SeqCst);
         if !self.0.running.load(Ordering::SeqCst) {
             self.0.close_store().await;
+            self.let_go();
         }
     }
 }

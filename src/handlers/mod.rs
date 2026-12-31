@@ -1,5 +1,6 @@
 mod builtins;
 mod di;
+mod event;
 // The dispatcher asks gates either way, but only plugins add any.
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 mod gate;
@@ -9,10 +10,12 @@ mod router;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use crate::Client;
 use crate::dispatcher::Router as Table;
 use crate::errors::{Error, Result};
+use crate::filters::{Inspect, Subject};
 use crate::types::{
     BotSubscriptionUpdated, BusinessConnection, CallbackQuery, ChatActionUpdated, ChatBoostRemoved, ChatBoostUpdated,
     ChatJoinRequest, ChatMemberUpdated, ChosenInlineResult, DeletedBusinessMessages, DeletedEphemeralMessages,
@@ -28,6 +31,7 @@ pub use self::builtins::{CallbackAnswer, answer_callback_queries, chat_action};
 #[cfg(feature = "plugins")]
 pub(crate) use self::di::Make;
 pub use self::di::{Data, Dep, FromContext, Handler, MissingDependency};
+pub(crate) use self::event::{Event, Item, erased, opened};
 #[cfg(feature = "plugins")]
 pub use self::gate::Gate;
 pub use self::gate::Glance;
@@ -52,10 +56,21 @@ where
     F: Fn(T) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<R>> + Send + 'static,
 {
-    Arc::new(move |value| {
-        let future = f(value);
-        Box::pin(async move { future.await.map(drop) }) as BoxFuture
-    })
+    Arc::new(move |value| Box::pin(DropOk(f(value))) as BoxFuture)
+}
+
+/// A future with what it returns in `Ok` dropped. A type of its own, since an `async` block would hold the future, and
+/// the update inside it, twice (rust-lang/rust#62958).
+pub(crate) struct DropOk<F>(pub(crate) F);
+
+impl<F: Future<Output = Result<R>>, R> Future for DropOk<F> {
+    type Output = Result<()>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        // SAFETY: the future is never moved out of a pinned `DropOk`, which has no `Drop` and is `Unpin` only if it is.
+        let future = unsafe { self.map_unchecked_mut(|this| &mut this.0) };
+        future.poll(cx).map_ok(drop)
+    }
 }
 
 /// Turns an `on_error` closure into the callback the router keeps.
@@ -103,8 +118,7 @@ impl HandlerError {
     /// A failure of a handler of `kind` on `item`.
     #[cfg(feature = "plugins")]
     pub(crate) fn about(kind: UpdateKind, item: &impl Routed, error: Error) -> Self {
-        let (chat_id, message_id) = (item.chat_id(), item.message_id());
-        HandlerError { kind, chat_id, message_id, user_id: item.user_id(), query_id: item.query_id(), error }
+        item.about().failed(kind, error)
     }
 
     /// A failure of a handler of `kind` with `error`, for tests and mocks: the ids start as `None` and can be set
@@ -203,7 +217,7 @@ impl Client {
 
 /// An update type handlers take. `Sync`, so a middleware can hold a reference into its [`UpdateContext`] across an
 /// `.await`.
-pub(crate) trait Routed: Clone + Send + Sync + 'static {
+pub(crate) trait Routed: Subject + Inspect + Clone + Send + Sync + 'static {
     fn chat_id(&self) -> Option<i64>;
 
     /// Id of the message the update is about, for [`HandlerError::message_id`].
@@ -225,6 +239,11 @@ pub(crate) trait Routed: Clone + Send + Sync + 'static {
         self.chat_id()
     }
 
+    /// Whether [`prepare`](Self::prepare) has anything to do for this item.
+    fn wants_prepare(&self) -> bool {
+        false
+    }
+
     /// Runs once before the handlers get the item: fills what the client's fetch options ask for.
     fn prepare(self) -> impl Future<Output = Self> + Send {
         std::future::ready(self)
@@ -244,6 +263,10 @@ impl Routed for Message {
         self.from_user.as_ref().map(|user| user.id)
     }
 
+    fn wants_prepare(&self) -> bool {
+        self.client().0.fetch.any()
+    }
+
     // Boxed on purpose: with the `async` future itself as the hidden type, the compiler's `Send` proof for it runs
     // through `prefetch` -> `fill` -> the fetch helpers and back to this method's opaque type, past the recursion
     // limit (a nightly warning that will become an error). A boxed `dyn Future + Send` ends that cycle.
@@ -254,7 +277,7 @@ impl Routed for Message {
 }
 
 async fn prefetched(mut message: Message) -> Message {
-    if !message.client().0.fetch.any() {
+    if !message.wants_prepare() {
         return message;
     }
     let client = message.client().clone();

@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::middleware::{Mw, Next, UpdateContext, middleware};
-use super::{Data, Routed, UpdateKind};
+use super::{Data, Event, UpdateKind};
 use crate::Client;
 use crate::dispatcher::Entities;
 use crate::enums::ChatType;
@@ -132,20 +132,20 @@ impl<'a> Glance<'a> {
     }
 
     /// An update that is parsed already.
-    pub(crate) fn parsed<T: Routed>(client: &'a Client, kind: UpdateKind, facts: &'a Facts<'a>, item: &'a T) -> Self {
-        let event: &(dyn Any + Send + Sync) = item;
+    pub(crate) fn parsed(kind: UpdateKind, facts: &'a Facts<'a>, item: &'a dyn Event) -> Self {
+        let (event, about) = (item.as_any(), item.about());
         let message = event.downcast_ref::<Message>();
         // `event` is empty for these two however they came, so a gate never works by luck of the order.
         let hidden = message.is_some() || kind == UpdateKind::CallbackQuery;
         let ephemeral = || event.downcast_ref::<EphemeralMessage>().is_some_and(|m| m.outgoing);
         let press = event.downcast_ref::<CallbackQuery>();
         Glance {
-            client,
+            client: item.origin(),
             kind,
             facts,
-            chat_id: item.chat_id(),
-            user_id: item.user_id(),
-            message_id: item.message_id(),
+            chat_id: about.chat_id,
+            user_id: about.user_id,
+            message_id: about.message_id,
             outgoing: message.map_or_else(ephemeral, |m| m.outgoing),
             message: message.filter(|m| m.service.is_none()).map(|m| &*m.raw),
             event: (!hidden).then_some(event),

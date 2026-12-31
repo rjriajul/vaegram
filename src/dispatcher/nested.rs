@@ -6,13 +6,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::router::{Handlers, Mount, Target};
+use super::router::{List, Mount, Step};
 use super::tasks::guard;
 use crate::Client;
 use crate::errors::Result;
-use crate::filters::{Filter, Inspect, Subject};
+use crate::filters::Pred;
 use crate::handlers::{
-    BoxFuture, Callback, Data, Endpoint, HandlerError, Mw, Routed, Terminal, UpdateContext, UpdateKind, chain,
+    BoxFuture, Callback, Data, Endpoint, Event, Item, Mw, Terminal, UpdateContext, UpdateKind, chain,
 };
 use crate::session::Events;
 
@@ -28,7 +28,7 @@ pub(crate) enum Flow {
     Stop,
 }
 
-type Walk = Pin<Box<dyn Future<Output = Result<Flow>> + Send>>;
+pub(crate) type Walk = Pin<Box<dyn Future<Output = Result<Flow>> + Send>>;
 
 /// A router's middleware and provided values; the client's router keeps only values. A middleware without a kind
 /// runs for every kind the router is included for.
@@ -72,35 +72,51 @@ struct Scope {
 }
 
 impl Scope {
-    /// Tests `filter` on the parsed update; a panic in it counts as no match, as before the task.
-    fn test<T: Routed + Subject + Inspect>(&self, filter: &Filter<T>, item: &T) -> bool {
-        let me = self.client.0.me.lock().unwrap().clone();
-        let facts = item.facts(&me);
-        guard(&self.events, self.kind, item.chat_id(), || filter.eval(&facts, item)).unwrap_or(false)
+    /// Where the walk of an update starts; `data` is what the plugins' gates provided.
+    fn start(client: Client, kind: UpdateKind, data: &Data) -> Scope {
+        // The client's values, as they are now: `provide` doesn't wait for a new router to be taken.
+        let mut provided = client.0.handlers.current().layer.data.clone();
+        provided.extend(data);
+        let events = client.0.events.clone();
+        Scope { client, kind, data: provided, inner: Vec::new(), events }
     }
 
-    fn context<T: Routed>(&self, item: T) -> UpdateContext {
-        let mut ctx = UpdateContext::new(self.client.clone(), self.kind, item, self.data.clone());
+    /// The scope inside a router with `layer`.
+    fn inside(&self, layer: &Layer) -> Scope {
+        let mut scope = self.clone();
+        scope.data.extend(&layer.data);
+        scope.inner.extend(for_kind(&layer.inner, self.kind));
+        scope
+    }
+
+    /// Tests `filter` on the parsed update; a panic in it counts as no match, as before the task.
+    fn test(&self, filter: &Pred, item: &dyn Event) -> bool {
+        let me = self.client.0.me.lock().unwrap().clone();
+        let facts = item.view(&me);
+        let test = || filter.eval(&facts, item.as_any());
+        guard(&self.events, self.kind, item.about().chat_id, test).unwrap_or(false)
+    }
+
+    fn context(&self, item: Item) -> UpdateContext {
+        let mut ctx = UpdateContext::of(self.client.clone(), self.kind, item, self.data.clone());
         ctx.set_inner(self.inner.clone());
         ctx
     }
 
     /// Runs a matched handler inside the inner middleware.
-    fn run<T: Routed>(&self, item: T, terminal: Terminal) -> BoxFuture {
+    fn run(&self, item: Item, terminal: Terminal) -> BoxFuture {
         chain(&self.inner, self.context(item), terminal)
     }
 }
 
 /// The routes chosen for an update before its task: the plain handlers that matched, then the route the walk goes on
 /// from, with the group a handler already took.
-#[derive(Clone, Default)]
 pub(crate) struct Chosen {
     pub(crate) matched: Vec<usize>,
     pub(crate) rest: Option<(usize, Option<i32>)>,
 }
 
-/// What `Handlers::finish` left for the update's task.
-#[derive(Clone)]
+/// What `List::choose` left for the update's task.
 pub(crate) enum Plan {
     /// Everything, choosing the routes included: the plugins' middleware goes around it, after these checks of their
     /// gates.
@@ -109,57 +125,41 @@ pub(crate) enum Plan {
 }
 
 /// Carries out `plan` in the update's task. `data` is what the plugins' gates provided.
-pub(crate) async fn resume<T: Routed + Subject + Inspect>(
-    handlers: Handlers<T>,
-    kind: UpdateKind,
-    plan: Plan,
-    data: Data,
-    item: T,
-) -> Result<Flow> {
-    let client = Inspect::client(&item).clone();
-    // The client's values, as they are now: `provide` doesn't wait for a new router to be taken.
-    let mut provided = client.0.handlers.current().layer.data.clone();
-    provided.extend(&data);
-    let events = client.0.events.clone();
-    let scope = Scope { client, kind, data: provided, inner: Vec::new(), events };
+pub(crate) fn resume(list: List, kind: UpdateKind, plan: Plan, data: Data, item: Item) -> Walk {
+    let scope = Scope::start(item.origin().clone(), kind, &data);
     match plan {
         Plan::Whole(mut outer) => {
-            outer.extend(handlers.outer().iter().map(|(_, mw)| mw.clone()));
-            around(&outer, item, scope, |item, scope| whole(handlers, item, scope)).await
+            outer.extend(list.outer().iter().map(|(_, mw)| mw.clone()));
+            around(outer, item, scope, |item, scope| whole(list, item, scope))
         }
-        Plan::Chosen(chosen) => run_chosen(handlers, chosen, item, scope).await,
+        Plan::Chosen(chosen) => run_chosen(list, chosen, item, scope),
     }
 }
 
 /// Runs the chosen routes, inside the plugins' middleware that goes around handlers alone.
-async fn run_chosen<T: Routed + Subject + Inspect>(
-    handlers: Handlers<T>,
-    chosen: Chosen,
-    item: T,
-    scope: Scope,
-) -> Result<Flow> {
-    if handlers.wraps().is_empty() {
-        return in_order(handlers, chosen, item, scope).await;
+fn run_chosen(list: List, chosen: Chosen, item: Item, scope: Scope) -> Walk {
+    if list.wraps().is_empty() {
+        return in_order(list, chosen, item, scope);
     }
-    let wraps = handlers.wraps().to_vec();
-    around(&wraps, item, scope, |item, scope| in_order(handlers, chosen, item, scope)).await
+    let wraps = list.wraps().to_vec();
+    around(wraps, item, scope, |item, scope| in_order(list, chosen, item, scope))
 }
 
 /// The matched handlers, then the rest of the walk.
-fn in_order<T: Routed + Subject + Inspect>(handlers: Handlers<T>, chosen: Chosen, item: T, scope: Scope) -> Walk {
+fn in_order(list: List, chosen: Chosen, item: Item, scope: Scope) -> Walk {
     Box::pin(async move {
         let Chosen { matched, rest } = chosen;
         let mut flow = Flow::Unhandled;
         let mut item = Some(item);
         for (n, &at) in matched.iter().enumerate() {
             let last = n + 1 == matched.len() && rest.is_none();
-            if let (Target::Call(callback), Some(item)) = (&handlers.routes[at].target, hand(&mut item, last)) {
+            if let (Step::Call(callback), Some(item)) = (&list.routes[at].step, hand(&mut item, last)) {
                 callback(item).await?;
                 flow = Flow::Handled;
             }
         }
         let (Some((at, group)), Some(item)) = (rest, item) else { return Ok(flow) };
-        Ok(match walk(handlers, at, group, item, scope).await? {
+        Ok(match walk(list, at, group, item, scope).await? {
             Flow::Unhandled => flow,
             rest => rest,
         })
@@ -167,47 +167,41 @@ fn in_order<T: Routed + Subject + Inspect>(handlers: Handlers<T>, chosen: Chosen
 }
 
 /// The update for the next handler: the last one gets it itself, the ones before it a clone.
-fn hand<T: Clone>(item: &mut Option<T>, last: bool) -> Option<T> {
-    if last { item.take() } else { item.clone() }
+pub(super) fn hand(item: &mut Option<Item>, last: bool) -> Option<Item> {
+    if last { item.take() } else { item.as_ref().map(|item| item.copy()) }
 }
 
 /// The same walk as before the task: groups in order, the first match of each, `stop` ending it; an `Err` ends it
 /// too and goes up.
-fn walk<T: Routed + Subject + Inspect>(
-    handlers: Handlers<T>,
-    start: usize,
-    mut group: Option<i32>,
-    item: T,
-    scope: Scope,
-) -> Walk {
+fn walk(list: List, start: usize, mut group: Option<i32>, item: Item, scope: Scope) -> Walk {
     Box::pin(async move {
         let mut flow = Flow::Unhandled;
         let mut item = Some(item);
-        for (at, route) in handlers.routes.iter().enumerate().skip(start) {
+        for (at, route) in list.routes.iter().enumerate().skip(start) {
             if group == Some(route.group) {
                 continue;
             }
             // Past the last route the update was handed to for good, there is none.
             let Some(held) = &item else { break };
-            let last = at + 1 == handlers.routes.len();
-            let step = match &route.target {
-                Target::Router(mount) => match hand(&mut item, last) {
+            let last = at + 1 == list.routes.len();
+            let did = match &route.step {
+                Step::Router(mount) => match hand(&mut item, last) {
                     Some(item) => enter(mount, item, &scope).await?,
                     None => break,
                 },
-                Target::Call(_) | Target::Handle(_) if !scope.test(&route.filter, held) => continue,
-                target => {
+                Step::Call(_) | Step::Handle(_) if !scope.test(&route.filter, &**held) => continue,
+                step => {
                     let Some(item) = hand(&mut item, last || route.stop) else { break };
-                    match target {
-                        Target::Call(callback) if scope.inner.is_empty() => callback(item).await?,
-                        Target::Call(callback) => scope.run(item, plain(callback.clone())).await?,
-                        Target::Handle(endpoint) => scope.run(item, taking(endpoint.clone())).await?,
-                        Target::Router(_) => {}
+                    match step {
+                        Step::Call(callback) if scope.inner.is_empty() => callback(item).await?,
+                        Step::Call(callback) => scope.run(item, plain(callback.clone())).await?,
+                        Step::Handle(endpoint) => scope.run(item, taking(endpoint.clone())).await?,
+                        Step::Router(_) => {}
                     }
                     Flow::Handled
                 }
             };
-            match step {
+            match did {
                 Flow::Unhandled => continue,
                 Flow::Stop => return Ok(Flow::Stop),
                 Flow::Handled => flow = Flow::Handled,
@@ -223,31 +217,28 @@ fn walk<T: Routed + Subject + Inspect>(
 
 /// Hands the update to an included router: its filter, then its outer middleware around its routes. An `Err` from
 /// inside goes to the router's `on_error` when it has one, and ends the walk; otherwise it goes up.
-fn enter<T: Routed + Subject + Inspect>(mount: &Mount<T>, item: T, parent: &Scope) -> Walk {
-    let (node, handlers) = (&mount.node, mount.handlers().clone());
+fn enter(mount: &Mount, item: Item, parent: &Scope) -> Walk {
+    let (node, list) = (&mount.node, mount.list().clone());
+    if list.filter.as_ref().is_some_and(|filter| !parent.test(filter, &*item)) {
+        return Box::pin(std::future::ready(Ok(Flow::Unhandled)));
+    }
     let kind = parent.kind;
-    let mut scope = parent.clone();
-    scope.data.extend(&node.layer.data);
-    scope.inner.extend(for_kind(&node.layer.inner, kind));
+    let scope = parent.inside(&node.layer);
     let outer: Vec<Mw> = for_kind(&node.layer.outer, kind).collect();
-    let on_error = node.on_error.clone();
+    let about = item.about();
+    let flow = if outer.is_empty() {
+        walk(list, 0, None, item, scope)
+    } else {
+        around(outer, item, scope, |item, scope| walk(list, 0, None, item, scope))
+    };
+    let Some(on_error) = node.on_error.clone() else { return flow };
     Box::pin(async move {
-        if handlers.filter.as_ref().is_some_and(|filter| !scope.test(filter, &item)) {
-            return Ok(Flow::Unhandled);
-        }
-        let (chat_id, message_id) = (item.chat_id(), item.message_id());
-        let (user_id, query_id) = (item.user_id(), item.query_id());
-        let flow = if outer.is_empty() {
-            walk(handlers, 0, None, item, scope).await
-        } else {
-            around(&outer, item, scope, |item, scope| walk(handlers, 0, None, item, scope)).await
-        };
-        match (flow, on_error) {
-            (Err(error), Some(on_error)) => {
-                on_error(HandlerError { kind, chat_id, message_id, user_id, query_id, error }).await;
+        match flow.await {
+            Err(error) => {
+                on_error(about.failed(kind, error)).await;
                 Ok(Flow::Stop)
             }
-            (flow, _) => flow,
+            flow => flow,
         }
     })
 }
@@ -258,52 +249,52 @@ const PASSED: u8 = 1;
 const HANDLED: u8 = 2;
 const STOPPED: u8 = 3;
 
-/// The client's whole list inside the plugins' middleware: what `Handlers::scan`, `Handlers::finish` and the update's
-/// task do without one, in the same order. The plain handlers before the first route that needs the walk are all
+/// The client's whole list inside the plugins' middleware: what `List::scan`, `List::choose` and the update's task
+/// do without one, in the same order. The plain handlers before the first route that needs the walk are all
 /// chosen before any of them runs. The fetch options are served after that, so an update that the middleware kept, or
 /// that no handler wants, costs no request.
-fn whole<T: Routed + Subject + Inspect>(handlers: Handlers<T>, item: T, scope: Scope) -> Walk {
+fn whole(list: List, item: Item, scope: Scope) -> Walk {
     Box::pin(async move {
         let mut matched = Vec::new();
         let rest = {
             let me = scope.client.0.me.lock().unwrap().clone();
-            let facts = item.facts(&me);
-            let rest = handlers.walk(0, &mut matched, |route| route.decide(&facts));
-            rest.and_then(|start| {
-                handlers.walk(start, &mut matched, |route| match &route.target {
-                    Target::Call(_) => Some(scope.test(&route.filter, &item)),
-                    Target::Handle(_) | Target::Router(_) => None,
-                })
-            })
+            let rest = list.match_facts(&item.view(&me), &mut matched);
+            rest.and_then(|start| list.match_item(start, &mut matched, |filter| scope.test(filter, &*item)))
         };
         if matched.is_empty() && rest.is_none() {
             return Ok(Flow::Unhandled);
         }
-        let item = item.prepare().await;
-        let rest = rest.map(|at| (at, matched.last().map(|&at| handlers.routes[at].group)));
-        run_chosen(handlers, Chosen { matched, rest }, item, scope).await
+        let item = if item.wants_fetch() { item.fetch().await } else { item };
+        let rest = rest.map(|at| (at, matched.last().map(|&at| list.routes[at].group)));
+        run_chosen(list, Chosen { matched, rest }, item, scope).await
     })
 }
 
 /// Runs outer middleware around `inside`, which walks the routes. A middleware that returns without running `next`
 /// keeps the update; one that runs it when nothing inside matched lets it through.
-async fn around<T: Routed + Subject + Inspect>(
-    outer: &[Mw],
-    item: T,
-    scope: Scope,
-    inside: impl FnOnce(T, Scope) -> Walk + Send + 'static,
+fn around(outer: Vec<Mw>, item: Item, scope: Scope, inside: impl FnOnce(Item, Scope) -> Walk + Send + 'static) -> Walk {
+    let context = scope.context(item);
+    let inside = Box::new(move |mut ctx: UpdateContext| {
+        let item = ctx.take_item();
+        // What the middleware provided reaches the routes inside.
+        inside(item, Scope { data: ctx.into_data(), ..scope })
+    });
+    Box::pin(through(outer, context, inside))
+}
+
+/// [`around`] once the update is in its context.
+async fn through(
+    outer: Vec<Mw>,
+    context: UpdateContext,
+    inside: Box<dyn FnOnce(UpdateContext) -> Walk + Send>,
 ) -> Result<Flow> {
     let state = Arc::new(AtomicU8::new(KEPT));
     let seen = state.clone();
-    let context = scope.context(item);
-    let terminal: Terminal = Box::new(move |mut ctx: UpdateContext| -> BoxFuture {
-        let item = ctx.take::<T>();
-        // What the middleware provided reaches the routes inside.
-        let scope = Scope { data: ctx.into_data(), ..scope };
+    let terminal: Terminal = Box::new(move |ctx: UpdateContext| -> BoxFuture {
         // Until the walk ends: a middleware that drops `next` halfway may have cut a handler short.
         seen.store(HANDLED, Ordering::Relaxed);
         Box::pin(async move {
-            let flow = inside(item, scope).await;
+            let flow = inside(ctx).await;
             let state = match &flow {
                 Ok(Flow::Unhandled) => PASSED,
                 Ok(Flow::Stop) => STOPPED,
@@ -314,7 +305,7 @@ async fn around<T: Routed + Subject + Inspect>(
             flow.map(drop)
         })
     });
-    chain(outer, context, terminal).await?;
+    chain(&outer, context, terminal).await?;
     Ok(match state.load(Ordering::Relaxed) {
         PASSED => Flow::Unhandled,
         STOPPED => Flow::Stop,
@@ -323,8 +314,8 @@ async fn around<T: Routed + Subject + Inspect>(
 }
 
 /// The end of a middleware chain for a `Router::on_*` handler.
-fn plain<T: Send + 'static>(callback: Callback<T>) -> Terminal {
-    Box::new(move |mut ctx: UpdateContext| -> BoxFuture { callback(ctx.take::<T>()) })
+fn plain(callback: Callback<Item>) -> Terminal {
+    Box::new(move |mut ctx: UpdateContext| -> BoxFuture { callback(ctx.take_item()) })
 }
 
 /// The end of a middleware chain for a handler that takes values from the context: it takes them, then the update.

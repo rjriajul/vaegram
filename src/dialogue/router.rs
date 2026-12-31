@@ -8,7 +8,7 @@ use super::locks::KeyLocks;
 use super::{Dialogue, DialogueKey, DialogueStorage, Scope};
 use crate::errors::Result;
 use crate::filters::{Filter, StateFilter};
-use crate::handlers::{BoxFuture, Next, Routed, Router, Terminal, UpdateContext, chain};
+use crate::handlers::{BoxFuture, DropOk, Next, Routed, Router, Terminal, UpdateContext, chain};
 use crate::types::{CallbackOrigin, CallbackQuery, Message};
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -31,10 +31,7 @@ where
     F: Fn(T, Dialogue<S>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<R>> + Send + 'static,
 {
-    Arc::new(move |item, dialogue| {
-        let future = f(item, dialogue);
-        Box::pin(async move { future.await.map(drop) }) as StepFuture
-    })
+    Arc::new(move |item, dialogue| Box::pin(DropOk(f(item, dialogue))) as StepFuture)
 }
 
 /// A multi-step conversation: its steps, the [`DialogueStorage`] that keeps each conversation's state of type `S`,

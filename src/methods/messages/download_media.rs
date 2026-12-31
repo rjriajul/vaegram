@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use crate::Client;
 use crate::crypto::random;
 use crate::errors::{Error, Result};
-use crate::raw::{base, functions, types};
+use crate::raw::{Deserializable, Identifiable, base, functions, types};
 use crate::session::cdn::Cdn;
 use crate::session::internals::data_center::Dc;
 use crate::session::pacer::{Direction, LARGE, Pace, Pacer, Plan, Shape};
@@ -21,6 +21,8 @@ use crate::types::FileLocation;
 // https://core.telegram.org/api/files#downloading-files: a limit that divides 1 MB, at offsets that are
 // multiples of it, never crosses a 1 MB boundary.
 const CHUNK: i32 = 512 * 1024;
+/// The most one `upload.getFile` brings, and the size of the blocks of the file it may not cross.
+const MAX_CHUNK: i32 = 1024 * 1024;
 const MAX_MIGRATIONS: usize = 3;
 // Telegram's largest file, 8000 parts of 512 KiB. Reserving the declared size up to this once avoids the copies and
 // the 2x capacity of growing by doubling; a size the server overstates costs at most this, and fails as an Err.
@@ -186,6 +188,7 @@ impl<'a> DownloadMedia<'a> {
         let Some(window) = Window::new(self.offset, self.limit, size.and_then(|s| u64::try_from(s).ok())) else {
             return Ok(());
         };
+        let window = window.fitted(size);
         // Held until the download ends; a stream keeps it until it's dropped or finishes.
         let _slot = client.download_slot().await;
         let progress = Progress::new(self.progress, window.len());
@@ -206,7 +209,8 @@ impl<'a> DownloadMedia<'a> {
             sent.send_replace(window.first_offset() as u64);
         }
         let dc_id = location.dc_id.unwrap_or_else(|| client.session().dc_id());
-        let master = Master { client, source: self.source, size, plan, workers, connections };
+        let chunk = window.chunk;
+        let master = Master { client, source: self.source, size, chunk, plan, workers, connections };
         let route = master.route_to(dc_id, location.location).await?;
         let run = Run {
             master,
@@ -266,6 +270,7 @@ struct Master<'a> {
     client: &'a Client,
     source: Option<DownloadSource>,
     size: Option<i64>,
+    chunk: i32,
     plan: Plan,
     workers: usize,
     connections: usize,
@@ -298,7 +303,7 @@ impl Master<'_> {
     async fn route_to(&self, dc_id: i32, location: base::InputFileLocation) -> Result<Route> {
         let lease = self.client.transfer_sessions(self.client.media_dc(dc_id)?, self.connections).await?;
         // A connection carries its share of the workers' chunks at once, more of them when it opened fewer.
-        let timeout = part_timeout(self.workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64);
+        let timeout = part_timeout(self.workers.div_ceil(lease.sessions.len()) as u64 * self.chunk as u64);
         let pacer = self.client.pacer(dc_id, Direction::Download, self.plan);
         Ok(Route { dc_id, location, lease: Arc::new(lease), pacer, timeout, changes: 0 })
     }
@@ -345,13 +350,13 @@ impl<'r> Run<'r, '_> {
         if alone {
             total = self.work(0, 1).await?;
         }
-        if !alone || total == CHUNK as u64 {
+        if !alone || total == self.window.chunk as u64 {
             let workers = (0..self.master.workers).map(|worker| self.work(worker, usize::MAX));
             total += try_join_all(workers).await?.into_iter().sum::<u64>();
         }
         if let Some(size) = self.master.size {
             let first = self.window.first_offset() as u64;
-            let end = chunk(self.window.bound).0 as u64;
+            let end = self.window.at(self.window.bound) as u64;
             if u64::try_from(size).ok().map(|size| end.min(size).saturating_sub(first)) != Some(total) {
                 return Err(Error::Unexpected("upload.getFile returned fewer bytes than the file size"));
             }
@@ -368,13 +373,13 @@ impl<'r> Run<'r, '_> {
                 break;
             }
             let Some(n) = take(&self.next, self.window.bound) else { break };
-            let (offset, _) = chunk(n);
+            let offset = self.window.at(n);
             let bytes = self.part(worker, n).await?;
-            fits(offset, &bytes, self.master.size)?;
+            fits(offset, &bytes, self.master.size, self.window.chunk)?;
             let len = bytes.len();
             self.progress.add(self.sink.write_at(&self.window, offset as u64, bytes).await?);
             total += len as u64;
-            if len < CHUNK as usize {
+            if len < self.window.chunk as usize {
                 break;
             }
         }
@@ -384,10 +389,11 @@ impl<'r> Run<'r, '_> {
     /// Chunk `n`. Only the first one tells the file's DC that a CDN will do; when that names one, the rest come from
     /// there from when it serves that chunk on, and from the DC itself until then.
     async fn part(&self, worker: usize, n: i32) -> Result<Vec<u8>> {
-        let (client, (offset, _)) = (self.master.client, chunk(n));
+        let (client, offset) = (self.master.client, self.window.at(n));
         if n == self.window.first {
-            // A CDN connection can't carry the takeout wrapper, and CDNs have no WebSocket endpoint.
-            let cdn_supported = client.1.is_none() && !client.0.options.uses_websocket();
+            // A CDN connection can't carry the takeout wrapper, and CDNs have no WebSocket endpoint. A CDN serves blocks of
+            // 4 KiB, which a precise range needn't keep to.
+            let cdn_supported = client.1.is_none() && !client.0.options.uses_websocket() && !self.window.precise;
             let redirect = match self.ask(worker, offset, cdn_supported).await? {
                 base::upload::File::File(f) => return Ok(f.bytes),
                 base::upload::File::FileCdnRedirect(redirect) => *redirect,
@@ -418,12 +424,13 @@ impl<'r> Run<'r, '_> {
         let (mut migrations, mut renewed, mut rekeyed) = (0, false, false);
         loop {
             let Route { dc_id, location, lease, pacer, timeout, changes } = self.route.lock().unwrap().clone();
-            let request = functions::upload::GetFile { precise: false, cdn_supported, location, offset, limit: CHUNK };
-            let bytes = chunk_cost(offset, self.master.size);
+            let Window { precise, chunk: limit, .. } = self.window;
+            let request = functions::upload::GetFile { precise, cdn_supported, location, offset, limit };
+            let bytes = chunk_cost(offset, self.master.size, self.window.chunk);
             let pace = Pace { pacer: pacer.as_ref(), bytes, gated: self.master.plan.gated };
             let session = &lease.sessions[worker % lease.sessions.len()];
             let e = match client.invoke_file_part(session, &request, timeout, pace).await {
-                Ok(file) => return Ok(file),
+                Ok(answer) => return read_file(answer),
                 Err(e) => e,
             };
             let stale = match &e {
@@ -465,8 +472,10 @@ impl<'r> Run<'r, '_> {
         // chunks to the master DC.
         let lease = client.cdn_sessions(dc, workers.min(self.cdn_shape.connections)).await?;
         // A CDN part also waits on the master DC's connection for hashes, behind its chunks.
-        let timeout = part_timeout(workers.div_ceil(lease.sessions.len()) as u64 * CHUNK as u64).max(route.timeout);
-        Ok(FromCdn { client, cdn, dc, lease, timeout, workers, size, failed: AtomicBool::new(false) })
+        let timeout =
+            part_timeout(workers.div_ceil(lease.sessions.len()) as u64 * self.window.chunk as u64).max(route.timeout);
+        let chunk = self.window.chunk;
+        Ok(FromCdn { client, cdn, dc, lease, timeout, workers, size, chunk, failed: AtomicBool::new(false) })
     }
 }
 
@@ -481,6 +490,7 @@ struct FromCdn<'a> {
     timeout: Duration,
     workers: usize,
     size: Option<i64>,
+    chunk: i32,
     failed: AtomicBool,
 }
 
@@ -491,8 +501,8 @@ impl FromCdn<'_> {
             return None;
         }
         let session = &self.lease.sessions[worker % self.lease.sessions.len()];
-        match self.cdn.part(session, offset, CHUNK, self.timeout).await {
-            Ok(bytes) if fits(offset, &bytes, self.size).is_ok() => return Some(bytes),
+        match self.cdn.part(session, offset, self.chunk, self.timeout).await {
+            Ok(bytes) if fits(offset, &bytes, self.size, self.chunk).is_ok() => return Some(bytes),
             Err(Error::Transport(404)) => self.client.forget_cdn(self.dc),
             _ => {}
         }
@@ -531,13 +541,13 @@ fn workers_in(shape: Shape, window: &Window, size: Option<i64>) -> usize {
     chunk_count(size).map_or(1, |_| workers(parts, CHUNK as u64, shape.in_flight(CHUNK as u64)))
 }
 
-/// The bytes a chunk at `offset` brings, which is what it waits on a pacer for: CHUNK, less for the file's last one.
-fn chunk_cost(offset: i64, size: Option<i64>) -> u64 {
-    let left = size.map_or(i64::from(CHUNK), |size| size.saturating_sub(offset));
-    left.clamp(0, i64::from(CHUNK)) as u64
+/// The bytes a chunk at `offset` brings, which is what it waits on a pacer for: `chunk`, less for the file's last one.
+fn chunk_cost(offset: i64, size: Option<i64>, chunk: i32) -> u64 {
+    let left = size.map_or(i64::from(chunk), |size| size.saturating_sub(offset));
+    left.clamp(0, i64::from(chunk)) as u64
 }
 
-// Telegram serves aligned chunks only, so a byte range is fetched as the chunks covering it and cut when written.
+// A byte range is fetched as the chunks covering it and cut when written.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Window {
     start: u64,
@@ -545,19 +555,50 @@ struct Window {
     end: u64,
     first: i32,
     bound: i32,
+    /// Where chunk 0 starts, and how long each is.
+    base: i64,
+    chunk: i32,
+    /// Whether it is one chunk that starts and ends at any 1 KiB, not at a multiple of its length.
+    precise: bool,
 }
 
 impl Window {
     #[cfg(test)]
-    const ALL: Window = Window { start: 0, end: END, first: 0, bound: i32::MAX };
+    const ALL: Window = Window { start: 0, end: END, first: 0, bound: i32::MAX, base: 0, chunk: CHUNK, precise: false };
 
     /// None when the range holds no byte, or starts past any file Telegram stores.
     fn new(offset: u64, limit: Option<u64>, size: Option<u64>) -> Option<Window> {
         let end = limit.map_or(END, |l| offset.saturating_add(l));
         let end = size.map_or(end, |s| end.min(s));
-        let first = i32::try_from(offset / CHUNK as u64).ok().filter(|_| offset < end)?;
-        let bound = i32::try_from(end.div_ceil(CHUNK as u64)).unwrap_or(i32::MAX);
-        Some(Window { start: offset, end, first, bound })
+        Window::of(offset, end, CHUNK)
+    }
+
+    fn of(start: u64, end: u64, chunk: i32) -> Option<Window> {
+        let first = i32::try_from(start / chunk as u64).ok().filter(|_| start < end)?;
+        let bound = i32::try_from(end.div_ceil(chunk as u64)).unwrap_or(i32::MAX);
+        Some(Window { start, end, first, bound, base: 0, chunk, precise: false })
+    }
+
+    /// The same bytes in the chunks that bring them soonest: a range no longer than a chunk alone, when that fetches
+    /// less, and a file of unknown size, whose chunks go one at a time, in the longest there are when those are fewer.
+    fn fitted(self, size: Option<i64>) -> Window {
+        const BLOCK: u64 = MAX_CHUNK as u64;
+        let base = self.start / 1024 * 1024;
+        let len = self.end.saturating_sub(base).div_ceil(1024).saturating_mul(1024);
+        let known_end = size.and_then(|s| u64::try_from(s).ok()).unwrap_or(END);
+        let covered = (self.at(self.bound) as u64).min(known_end) - self.first_offset() as u64;
+        if len <= CHUNK as u64 && len < covered && base / BLOCK == (base + len - 1) / BLOCK {
+            return Window { first: 0, bound: 1, base: base as i64, chunk: len as i32, precise: true, ..self };
+        }
+        match Window::of(self.start, self.end, MAX_CHUNK) {
+            Some(w) if size.is_none() && (self.bound == i32::MAX || w.bound - w.first < self.bound - self.first) => w,
+            _ => self,
+        }
+    }
+
+    /// Where chunk `n` starts.
+    fn at(&self, n: i32) -> i64 {
+        self.base + i64::from(n) * i64::from(self.chunk)
     }
 
     /// 0 when unbounded.
@@ -566,22 +607,18 @@ impl Window {
     }
 
     fn first_offset(&self) -> i64 {
-        chunk(self.first).0
+        self.at(self.first)
     }
 }
 
 // With a known size every chunk but the last is full and the last ends at the size, so a short chunk is lost
 // bytes, not the end of the file.
-fn fits(offset: i64, bytes: &[u8], size: Option<i64>) -> Result<()> {
-    let expected = size.map(|s| s.saturating_sub(offset).clamp(0, i64::from(CHUNK)));
-    if bytes.len() > CHUNK as usize || expected.is_some_and(|e| bytes.len() as i64 != e) {
+fn fits(offset: i64, bytes: &[u8], size: Option<i64>, chunk: i32) -> Result<()> {
+    let expected = size.map(|s| s.saturating_sub(offset).clamp(0, i64::from(chunk)));
+    if bytes.len() > chunk as usize || expected.is_some_and(|e| bytes.len() as i64 != e) {
         return Err(Error::Unexpected("upload.getFile returned a chunk that doesn't match the file size"));
     }
     Ok(())
-}
-
-fn chunk(n: i32) -> (i64, i32) {
-    (i64::from(n) * i64::from(CHUNK), CHUNK)
 }
 
 impl<'a> IntoFuture for DownloadMedia<'a> {
@@ -649,6 +686,27 @@ fn fresh_reference(media: base::MessageMedia, file_id: i64) -> Option<Vec<u8>> {
     }
 }
 
+/// Reads an `upload.getFile` answer. A chunk's bytes stay in the buffer they came in.
+fn read_file(mut answer: Vec<u8>) -> Result<base::upload::File> {
+    let mut rest = &answer[..];
+    if u32::deserialize(&mut rest).is_ok_and(|id| id == types::upload::File::CONSTRUCTOR_ID) {
+        let (r#type, mtime) = (Deserializable::deserialize(&mut rest)?, i32::deserialize(&mut rest)?);
+        let (header, len) = match *rest {
+            [254, a, b, c, ..] => (4, u32::from_le_bytes([a, b, c, 0]) as usize),
+            [n, ..] if n < 254 => (1, n as usize),
+            _ => return Err(crate::raw::Error::UnexpectedEof.into()),
+        };
+        let start = answer.len() - rest.len() + header;
+        if answer.len() < (start + len).next_multiple_of(4) {
+            return Err(crate::raw::Error::UnexpectedEof.into());
+        }
+        answer.truncate(start + len);
+        answer.drain(..start);
+        return Ok(base::upload::File::File(Box::new(types::upload::File { r#type, mtime, bytes: answer })));
+    }
+    Ok(base::upload::File::from_bytes(&answer)?)
+}
+
 enum Sink {
     Memory(Mutex<Vec<u8>>),
     // Shared with the blocking threads that write it: each chunk goes to its own offset, so the workers' chunks
@@ -704,7 +762,7 @@ impl Sink {
                     let _ = chunks.send(bytes).await;
                 }
                 let next = offset.saturating_add(raw);
-                sent.send_replace(if raw < CHUNK as u64 || next >= window.end { END } else { next });
+                sent.send_replace(if raw < window.chunk as u64 || next >= window.end { END } else { next });
             }
         }
         Ok(written)
@@ -758,13 +816,15 @@ mod tests {
     use tokio::sync::{mpsc, watch};
     use tokio::time::Instant;
 
-    use super::{CHUNK, DownloadMedia, DownloadSource, MediaStream, Sink, Window, chunk, chunk_count, fits};
+    use super::{
+        CHUNK, DownloadMedia, DownloadSource, MAX_CHUNK, MediaStream, Sink, Window, chunk_count, fits, read_file,
+    };
     use crate::Client;
     use crate::client::Transmissions;
     use crate::crypto::{aes, sha256};
     use crate::dispatcher::Entities;
     use crate::errors::{Error, Result, RpcError};
-    use crate::raw::{Identifiable, Serializable, base, functions, types};
+    use crate::raw::{Deserializable, Identifiable, Serializable, base, functions, types};
     use crate::session::Session;
     use crate::session::pacer::Lane;
     use crate::session::test_dc::{IMPORT_AUTHORIZATION, TestDc};
@@ -772,6 +832,25 @@ mod tests {
     use crate::types::messages_and_media::media::tests::document_media;
     use crate::types::{FileLocation, Message, Story};
     use crate::utils::get_peer;
+
+    #[test]
+    fn a_chunk_is_read_like_any_other_answer() {
+        for len in [0, 1, 3, 253, 254, 255, 1025] {
+            let bytes: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let r#type = base::storage::FileType::FileMp4;
+            let answer = base::upload::File::File(Box::new(types::upload::File { r#type, mtime: 9, bytes })).to_bytes();
+            // Cut short anywhere, too.
+            for end in 0..=answer.len() {
+                let read = read_file(answer[..end].to_vec()).map(|f| f.to_bytes()).ok();
+                assert_eq!(
+                    read,
+                    base::upload::File::from_bytes(&answer[..end]).map(|f| f.to_bytes()).ok(),
+                    "{len} {end}"
+                );
+            }
+        }
+        assert!(read_file(true.to_bytes()).is_err());
+    }
 
     #[test]
     fn asks_for_aligned_chunks_that_cover_the_file() {
@@ -783,7 +862,8 @@ mod tests {
 
         let size = 5 * MB / 2 + 1;
         let (count, next) = (chunk_count(Some(size)).unwrap(), AtomicI32::new(0));
-        let mut requests: Vec<_> = std::iter::from_fn(|| take(&next, count)).map(chunk).collect();
+        let mut requests: Vec<_> =
+            std::iter::from_fn(|| take(&next, count)).map(|n| (Window::ALL.at(n), CHUNK)).collect();
         requests.sort();
         assert_eq!(requests.iter().map(|r| r.0).collect::<Vec<_>>(), (0..6).map(|n| n * MB / 2).collect::<Vec<_>>());
         for (offset, limit) in requests.iter().copied() {
@@ -799,12 +879,12 @@ mod tests {
         assert_eq!(chunk_count(Some(i64::MAX)), None);
         assert_eq!(chunk_count(Some(-1)), None);
         let chunk = vec![0; CHUNK as usize];
-        assert!(fits(0, &chunk, Some(i64::from(CHUNK))).is_ok());
-        assert!(fits(0, &chunk, None).is_ok());
-        assert!(fits(1, &chunk, Some(i64::from(CHUNK))).is_err());
-        assert!(fits(0, &vec![0; CHUNK as usize + 1], None).is_err());
-        assert!(fits(i64::from(CHUNK), b"hi", Some(3 * i64::from(CHUNK))).is_err());
-        assert!(fits(i64::from(CHUNK), b"hi", Some(i64::from(CHUNK) + 2)).is_ok());
+        assert!(fits(0, &chunk, Some(i64::from(CHUNK)), CHUNK).is_ok());
+        assert!(fits(0, &chunk, None, CHUNK).is_ok());
+        assert!(fits(1, &chunk, Some(i64::from(CHUNK)), CHUNK).is_err());
+        assert!(fits(0, &vec![0; CHUNK as usize + 1], None, CHUNK).is_err());
+        assert!(fits(i64::from(CHUNK), b"hi", Some(3 * i64::from(CHUNK)), CHUNK).is_err());
+        assert!(fits(i64::from(CHUNK), b"hi", Some(i64::from(CHUNK) + 2), CHUNK).is_ok());
     }
 
     #[tokio::test]
@@ -898,6 +978,11 @@ mod tests {
     fn file(bytes: Vec<u8>) -> Result<Vec<u8>> {
         let file = types::upload::File { r#type: base::storage::FileType::FilePartial, mtime: 0, bytes };
         Ok(base::upload::File::File(Box::new(file)).to_bytes())
+    }
+
+    /// [`get_file`] for a file of unknown size.
+    fn get_unsized(reference: &[u8], offset: i64, cdn_supported: bool) -> functions::upload::GetFile {
+        functions::upload::GetFile { limit: MAX_CHUNK, ..get_file(reference, offset, cdn_supported) }
     }
 
     fn error(name: &str) -> Result<Vec<u8>> {
@@ -1132,14 +1217,15 @@ mod tests {
 
     #[tokio::test]
     async fn renews_a_reference_that_expires_mid_file() {
-        let c = CHUNK as usize;
+        let c = MAX_CHUNK as usize;
         let replies = vec![file(vec![1; c]), error("FILE_REFERENCE_EXPIRED"), messages(), file(b"hi".into())];
         let (client, mut rx) = Client::scripted_raw(replies);
         let (result, done) = download(&client, None, Some(DownloadSource::Message(-5, 5))).await;
         let sent = drain(&mut rx);
         let expected = [vec![1; c], b"hi".to_vec()].concat();
         assert_eq!((result, done), (Ok(expected), vec![c as u64, c as u64 + 2]));
-        let (old, fresh) = (get_file(b"old", i64::from(CHUNK), false), get_file(&[3], i64::from(CHUNK), false));
+        let (old, fresh) =
+            (get_unsized(b"old", i64::from(MAX_CHUNK), false), get_unsized(&[3], i64::from(MAX_CHUNK), false));
         assert_eq!((sent.len(), &sent[1], &sent[3]), (4, &old.to_bytes(), &fresh.to_bytes()));
     }
 
@@ -1193,13 +1279,13 @@ mod tests {
         master: Vec<u8>,
         size: Option<i64>,
     ) -> (Vec<Vec<u8>>, usize) {
-        let c = CHUNK as usize;
+        let limit = if size.is_some() { CHUNK } else { MAX_CHUNK };
         let (key, iv) = ([1u8; 32], [2u8; 16]);
-        let plain: Vec<u8> = (0..c).map(|i| (i * 7) as u8).collect();
+        let plain: Vec<u8> = (0..limit).map(|i| (i * 7) as u8).collect();
         let (mut cipher, mut counter) = (plain.clone(), iv);
         counter[12..].fill(0);
         aes::ctr256(&mut cipher, &key, &mut counter, &mut 0);
-        let hash = types::FileHash { offset: 0, limit: CHUNK, hash: sha256(&[&plain]).to_vec() };
+        let hash = types::FileHash { offset: 0, limit, hash: sha256(&[&plain]).to_vec() };
         let redirect = types::upload::FileCdnRedirect {
             dc_id: 203,
             file_token: b"token".to_vec(),
@@ -1253,7 +1339,8 @@ mod tests {
     #[tokio::test]
     async fn the_master_dc_serves_the_rest_once_the_cdn_fails() {
         let (sent, cdn_sent) = via_cdn(error("FILE_TOKEN_INVALID"), None, b"hi".to_vec(), None).await;
-        let master = [get_file(b"old", 0, true).to_bytes(), get_file(b"old", i64::from(CHUNK), false).to_bytes()];
+        let master =
+            [get_unsized(b"old", 0, true).to_bytes(), get_unsized(b"old", i64::from(MAX_CHUNK), false).to_bytes()];
         assert_eq!((sent, cdn_sent), (master.to_vec(), 2));
     }
 
@@ -1261,11 +1348,13 @@ mod tests {
     async fn the_master_dc_serves_a_chunk_the_cdn_cut_short() {
         let c = CHUNK as usize;
         let empty = base::upload::CdnFile::CdnFile(Box::new(types::upload::CdnFile { bytes: Vec::new() })).to_bytes();
-        let more = types::FileHash { offset: i64::from(CHUNK), limit: 2, hash: vec![0; 32] };
-        let more = || Some(vec![base::FileHash::FileHash(Box::new(more.clone()))]);
+        let more = |offset: i32| {
+            let hash = types::FileHash { offset: offset.into(), limit: 2, hash: vec![0; 32] };
+            Some(vec![base::FileHash::FileHash(Box::new(hash))])
+        };
         // Without a size only the master's hash after the cut shows the file goes on.
-        for (master, size) in [(vec![9; c], Some(2 * c as i64)), (b"hi".to_vec(), None)] {
-            let (sent, cdn_sent) = via_cdn(Ok(empty.clone()), more(), master, size).await;
+        for (master, size, cut) in [(vec![9; c], Some(2 * c as i64), CHUNK), (b"hi".to_vec(), None, MAX_CHUNK)] {
+            let (sent, cdn_sent) = via_cdn(Ok(empty.clone()), more(cut), master, size).await;
             assert_eq!((sent.len(), cdn_sent), (3, 2));
         }
     }
@@ -1282,13 +1371,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_takeout_download_wraps_every_chunk_and_skips_the_cdn() {
-        let c = CHUNK as usize;
+        let c = MAX_CHUNK as usize;
         let (client, mut rx) = Client::scripted_raw(vec![file(vec![1; c]), file(b"hi".into())]);
         let takeout = Client(client.0.clone(), Some(7));
         let (result, _) = download(&takeout, None, None).await;
         assert_eq!(result, Ok([vec![1; c], b"hi".to_vec()].concat()));
-        let wrapped = |offset| functions::InvokeWithTakeout { takeout_id: 7, query: get_file(b"old", offset, false) };
-        assert_eq!(drain(&mut rx), [wrapped(0).to_bytes(), wrapped(i64::from(CHUNK)).to_bytes()]);
+        let wrapped =
+            |offset| functions::InvokeWithTakeout { takeout_id: 7, query: get_unsized(b"old", offset, false) };
+        assert_eq!(drain(&mut rx), [wrapped(0).to_bytes(), wrapped(i64::from(MAX_CHUNK)).to_bytes()]);
     }
 
     /// `n` chunks whose bytes differ from one offset to the next.
@@ -1366,9 +1456,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_short_range_asks_for_little_more_than_itself() {
+        let (whole, size) = (numbered(4), 4 * i64::from(CHUNK));
+        // Where the range starts and its length, then the one request's offset and limit.
+        for (size, start, len, offset, limit) in [
+            (Some(size), 5, 10, 0, 1024),
+            (Some(size), 3000, 65_536, 2048, 66_560),
+            // Over the edge between two chunks of 512 KiB, in one block of 1 MiB.
+            (Some(size), 524_000, 1000, 523_264, 2048),
+            (Some(size), 2_097_000, 152, 2_096_128, 1024),
+            (None, 1_048_576, 1024, 1_048_576, 1024),
+        ] {
+            let (from, to) = (offset as usize, offset as usize + limit as usize);
+            let (client, mut rx) = Client::scripted_raw(vec![file(whole[from..to].to_vec())]);
+            let (result, _) = ranged(&client, size, start, Some(len), None).await;
+            assert_eq!(result, Ok(whole[start as usize..(start + len) as usize].to_vec()), "{start} {len}");
+            let request = functions::upload::GetFile { precise: true, limit, ..get_file(b"old", offset, false) };
+            assert_eq!(drain(&mut rx), [request.to_bytes()], "{start} {len}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_precise_only_when_that_fetches_less_within_one_block() {
+        let window = |start, len, size: Option<i64>| {
+            let window = Window::new(start, len, size.map(|s| s as u64)).unwrap().fitted(size);
+            (window.precise, window.first_offset(), window.bound - window.first, window.chunk)
+        };
+        let c = i64::from(CHUNK);
+        // A whole small file, the end of a file, a range over a 1 MiB edge, one of a chunk or more.
+        assert_eq!(window(0, None, Some(10)), (false, 0, 1, CHUNK));
+        assert_eq!(window(3 * c as u64, None, Some(3 * c + 10)), (false, 3 * c, 1, CHUNK));
+        assert_eq!(window(2 * c as u64 - 1, Some(2), Some(9 * c)), (false, c, 2, CHUNK));
+        assert_eq!(window(10, Some(c as u64), Some(9 * c)), (false, 0, 2, CHUNK));
+        assert_eq!(window(1024, Some(c as u64), Some(9 * c)), (true, 1024, 1, CHUNK));
+        // Without a size, parts of 1 MiB only where fewer of them do: not for one of 512 KiB, nor two halves.
+        assert_eq!(window(c as u64, Some(c as u64), None), (false, c, 1, CHUNK));
+        assert_eq!(window(2 * c as u64 - 32_768, Some(65_536), None), (false, c, 2, CHUNK));
+        assert_eq!(window(c as u64, Some(2 * c as u64), None), (false, c, 2, CHUNK));
+        assert_eq!(window(0, Some(2 * c as u64), None), (false, 0, 1, MAX_CHUNK));
+        assert_eq!(window(0, None, None).3, MAX_CHUNK);
+        assert_eq!(window(0, Some(i64::MAX as u64), None).3, MAX_CHUNK);
+        assert_eq!(window(u64::from(u32::MAX), Some(u64::MAX), None).3, MAX_CHUNK);
+    }
+
+    #[tokio::test]
+    async fn a_range_stream_shorter_than_a_chunk_ends_with_it() {
+        let whole = numbered(1);
+        let (client, _rx) = Client::scripted_raw(vec![file(whole[1024..3072].to_vec())]);
+        let mut stream =
+            client.download_media(located(&client, Some(3 * i64::from(CHUNK)))).offset(1500).limit(1000).stream();
+        assert_eq!(stream.next().await.unwrap(), Some(whole[1500..2500].to_vec()));
+        assert_eq!(stream.next().await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn a_range_to_a_file_starts_at_the_files_start() {
         let whole = numbered(1);
-        let (client, _rx) = Client::scripted_raw(vec![file(whole.clone())]);
+        let (client, _rx) = Client::scripted_raw(vec![file(whole[..1024].to_vec())]);
         let location = located(&client, Some(2 * i64::from(CHUNK)));
         let path = std::env::temp_dir().join(format!("vaegram-range-{}.bin", std::process::id()));
         client.download_media(location).offset(5).limit(10).save(&path).await.unwrap();
@@ -1397,34 +1541,38 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_range_without_a_size_ends_at_the_short_chunk() {
-        let (c, at) = (CHUNK as usize, i64::from(CHUNK));
+        let (c, at) = (MAX_CHUNK as usize, i64::from(MAX_CHUNK));
         let (client, mut rx) = Client::scripted_raw(vec![file(vec![1; c]), file(b"hi".into())]);
         let (result, _) = ranged(&client, None, c as u64 + 3, None, None).await;
         assert_eq!(result, Ok([vec![1; c - 3], b"hi".to_vec()].concat()));
-        assert_eq!(drain(&mut rx), [get_file(b"old", at, true).to_bytes(), get_file(b"old", 2 * at, false).to_bytes()]);
+        assert_eq!(
+            drain(&mut rx),
+            [get_unsized(b"old", at, true).to_bytes(), get_unsized(b"old", 2 * at, false).to_bytes()]
+        );
     }
 
     #[tokio::test]
     async fn a_ranged_takeout_download_wraps_every_chunk_and_skips_the_cdn() {
-        let c = CHUNK as usize;
+        let c = MAX_CHUNK as usize;
         let (client, mut rx) = Client::scripted_raw(vec![file(vec![1; c]), file(b"hi".into())]);
         let takeout = Client(client.0.clone(), Some(7));
         let (result, _) = ranged(&takeout, None, c as u64 + 1, None, None).await;
         assert_eq!(result, Ok([vec![1; c - 1], b"hi".to_vec()].concat()));
-        let wrapped = |offset| functions::InvokeWithTakeout { takeout_id: 7, query: get_file(b"old", offset, false) };
-        let at = i64::from(CHUNK);
+        let wrapped =
+            |offset| functions::InvokeWithTakeout { takeout_id: 7, query: get_unsized(b"old", offset, false) };
+        let at = i64::from(MAX_CHUNK);
         assert_eq!(drain(&mut rx), [wrapped(at).to_bytes(), wrapped(2 * at).to_bytes()]);
     }
 
     #[tokio::test]
     async fn a_ranged_download_renews_an_expired_reference() {
-        let at = i64::from(CHUNK);
+        let at = i64::from(MAX_CHUNK);
         let replies = vec![error("FILE_REFERENCE_EXPIRED"), messages(), file(b"hello".into())];
         let (client, mut rx) = Client::scripted_raw(replies);
         let (result, _) = ranged(&client, None, at as u64 + 1, None, Some(DownloadSource::Message(-5, 5))).await;
         assert_eq!(result, Ok(b"ello".to_vec()));
         let sent = drain(&mut rx);
-        let (old, fresh) = (get_file(b"old", at, true).to_bytes(), get_file(&[3], at, true).to_bytes());
+        let (old, fresh) = (get_unsized(b"old", at, true).to_bytes(), get_unsized(&[3], at, true).to_bytes());
         assert_eq!((sent.len(), &sent[0], &sent[2]), (3, &old, &fresh));
     }
 
@@ -1514,9 +1662,9 @@ mod tests {
         assert_eq!(slots.available_permits(), 1);
     }
 
-    /// A chunk's time at a bot's download pace of 20 MiB/s: 25 ms.
+    /// A chunk's time at a bot's download pace of 28 MiB/s within a quota window: 18 ms.
     fn chunk_time() -> Duration {
-        Duration::from_nanos(CHUNK as u64 * 1_000_000_000 / (20 << 20))
+        Duration::from_nanos(CHUNK as u64 * 1_000_000_000 / (28 << 20))
     }
 
     /// Document 1, `size` bytes on DC `dc_id`.
@@ -1623,6 +1771,20 @@ mod tests {
         assert!(stream.next().await.unwrap().is_some());
     }
 
+    // A user account's parts wait for the quota with no gate, and nobody polls the download while the reader is away.
+    #[tokio::test(start_paused = true)]
+    async fn a_user_accounts_paused_stream_holds_no_other_large_download_back() {
+        let (client, c) = (Client::offline(), CHUNK as usize);
+        as_user(&client);
+        let _dc = slow_dc(&client, 4);
+        let mut stream = client.download_media(document(2, 32 * c)).stream();
+        assert!(stream.next().await.unwrap().is_some());
+        let other = async { client.download_media(document(2, 16 * c)).await };
+        let other = tokio::time::timeout(Duration::from_secs(60), other).await.expect("waits for the stream's reader");
+        assert_eq!(other.unwrap().len(), 16 * c);
+        assert!(stream.next().await.unwrap().is_some());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_streams_first_chunk_goes_alone() {
         let (client, c) = (Client::offline(), CHUNK as usize);
@@ -1637,7 +1799,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_of_a_few_chunks_or_of_unknown_size_goes_without_looking_premium_up() {
-        for size in [Some(2), None] {
+        for (size, request) in [(Some(2), get_file(b"old", 0, true)), (None, get_unsized(b"old", 0, true))] {
             let (client, mut rx) = Client::scripted_raw(vec![file(b"hi".into())]);
             let location = located(&client, size);
             {
@@ -1645,7 +1807,7 @@ mod tests {
                 (me.is_bot, me.premium) = (false, None);
             }
             assert_eq!(client.download_media(location).await.unwrap(), b"hi");
-            assert_eq!(drain(&mut rx), [get_file(b"old", 0, true).to_bytes()]);
+            assert_eq!(drain(&mut rx), [request.to_bytes()]);
         }
     }
 
@@ -1655,11 +1817,12 @@ mod tests {
         as_user(&client);
         let mut dc = slow_dc(&client, 8);
         let start = Instant::now();
-        assert_eq!(client.download_media(document(2, 16 * c)).await.unwrap().len(), 16 * c);
+        // Under 8 MiB, so unpaced.
+        assert_eq!(client.download_media(document(2, 15 * c)).await.unwrap().len(), 15 * c);
         let requests = requests(&mut dc, start);
-        // 8 at once from the start, and 8 more when those are in, a second later.
+        // 8 at once from the start, and 7 more when those are in, a second later.
         let at: Vec<_> = requests.iter().map(|r| r.1).collect();
-        assert_eq!(at, [[Duration::ZERO; 8], [Duration::from_secs(1); 8]].concat());
+        assert_eq!(at, [[Duration::ZERO; 8].as_slice(), &[Duration::from_secs(1); 7]].concat());
         // No connection ever has a third chunk asked for, so 8 on 4 connections are 2 on each.
         assert_eq!(requests.iter().map(|r| r.2).max(), Some(2), "{requests:?}");
         assert_eq!(requests.iter().map(|r| r.0).collect::<HashSet<_>>().len(), 4);

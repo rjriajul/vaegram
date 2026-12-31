@@ -6,6 +6,7 @@ pub(crate) mod no_updates;
 mod outbox;
 pub(crate) mod pacer;
 mod pfs;
+mod quota;
 mod rate_limiter;
 mod replay;
 mod retry;
@@ -45,7 +46,7 @@ use crate::crypto::rsa::PublicKey;
 use crate::crypto::{mtproto, random};
 use crate::enums::ClientEvent;
 use crate::errors::{Error, Result, RpcError};
-use crate::raw::core::{gzip_packed, msg_container};
+use crate::raw::core::{gzip_packed, msg_container, request_bytes};
 use crate::raw::{Deserializable, Identifiable, LAYER, RemoteCall, Serializable, base, functions, types};
 use crate::storage::session_string::NO_AUTH_KEY;
 use crate::types::Json;
@@ -83,6 +84,9 @@ const PROBE_DEAD_AFTER: Duration = Duration::from_secs(20);
 const ACKS_THRESHOLD: usize = 64;
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+// A connection that served this long is redialed almost at once when it is lost. One that drops sooner isn't, so a
+// server that keeps dropping connections sees no more than one quick dial a minute.
+const GOOD_LINK: Duration = Duration::from_secs(60);
 // A close on a packet that failed its checks this soon after the one before counts as the same trouble, so the
 // reconnect after it backs off longer. More than the longest backoff, so a link that spoils every new connection
 // stays at it.
@@ -681,6 +685,11 @@ impl Session {
         }
     }
 
+    /// Returns once the connection's task is over, its last link report made.
+    pub(crate) async fn gone(&self) {
+        self.requests.closed().await;
+    }
+
     /// Drops the connection and reconnects at once, the way a lost one comes back.
     pub(crate) fn restart(&self) -> Result<()> {
         if self.requests.is_closed() || self.control.closed() {
@@ -817,17 +826,20 @@ impl Session {
     /// carries on. A request with a string or bytes field of 16 MiB or more, or a body over 16 MiB, fails with
     /// `Error::InvalidArgument` before it is sent.
     pub async fn invoke_with_timeout<R: RemoteCall>(&self, request: &R, timeout: Duration) -> Result<R::Return> {
-        let body = crate::raw::core::checked_bytes(request)
-            .ok_or(Error::InvalidArgument("a string or bytes field of the request is 16 MiB or longer"))?;
+        let answer = self.send_bytes(R::NAME, request_bytes(request)?, timeout).await?;
+        Ok(R::Return::from_bytes(&answer)?)
+    }
+
+    /// `invoke_with_timeout` for a request that is TL bytes already; it returns the answer's.
+    pub(crate) async fn send_bytes(&self, name: &'static str, body: Vec<u8>, timeout: Duration) -> Answer {
         if body.len() > MAX_PACKET {
             return Err(Error::InvalidArgument("a request can't be over 16 MiB"));
         }
         let (answer, rx) = oneshot::channel();
-        let request = Request { name: R::NAME, body, tag: crate::observe::current_tag(), answer };
+        let request = Request { name, body, tag: crate::observe::current_tag(), answer };
         self.requests.send(request).map_err(|_| self.ended())?;
         let answer = tokio::time::timeout(timeout, rx).await.map_err(|_| Error::Timeout)?;
-        let body = answer.map_err(|_| self.ended())??;
-        Ok(R::Return::from_bytes(&body)?)
+        answer.map_err(|_| self.ended())?
     }
 }
 
@@ -1005,6 +1017,8 @@ struct Runner {
     // What `on_link` last reported for the main connection.
     link_up: bool,
     last_read: tokio::time::Instant,
+    // When this connection came up.
+    up_at: tokio::time::Instant,
     // When the first request since `last_read` went out: before it, the server had nothing to answer.
     asked: Option<tokio::time::Instant>,
     probed: bool,
@@ -1059,6 +1073,7 @@ impl Runner {
             control: Arc::new(Control { connected: AtomicBool::new(true), ..Control::default() }),
             link_up: true,
             last_read: tokio::time::Instant::now(),
+            up_at: tokio::time::Instant::now(),
             asked: None,
             probed: false,
             proven: false,
@@ -1133,7 +1148,7 @@ impl Runner {
                     if !(renewing || restarting || self.proven || self.bad_closes.closed) {
                         self.bad_closes.record(tokio::time::Instant::now());
                     }
-                    self.reconnect(&requests, renewing, restarting).await;
+                    self.reconnect(&mut requests, renewing, restarting).await;
                     ping.reset();
                     // Reconnecting may have used up the close signal.
                     if self.control.closed() {
@@ -1163,7 +1178,9 @@ impl Runner {
         }
     }
 
-    async fn reconnect(&mut self, requests: &mpsc::UnboundedReceiver<Request>, renewing: bool, restarting: bool) {
+    async fn reconnect(&mut self, requests: &mut mpsc::UnboundedReceiver<Request>, renewing: bool, restarting: bool) {
+        let (control, options) = (Arc::clone(&self.control), Arc::clone(&self.options));
+        let served = self.served();
         let mut delay = self.bad_closes.take_first_delay();
         let mut attempt = 0;
         self.control.dropped();
@@ -1177,10 +1194,15 @@ impl Runner {
             // A restart asked for during an outage is this attempt.
             self.control.take_restart();
             if !skips_backoff(renewing, restarting, attempt) {
-                tokio::select! {
-                    () = tokio::time::sleep(jitter(delay)) => {}
-                    () = self.control.wake.notified() => {}
-                }
+                // Not at zero: a server that restarts drops every client at once.
+                let wait = if served && attempt == 1 { delay / 10 } else { delay };
+                let woken = async {
+                    tokio::select! {
+                        () = tokio::time::sleep(jitter(wait)) => {}
+                        () = control.wake.notified() => {}
+                    }
+                };
+                self.while_down(requests, woken).await;
                 delay = (delay * 2).min(MAX_RECONNECT_DELAY);
                 if self.control.closed() {
                     return;
@@ -1188,25 +1210,24 @@ impl Runner {
             }
             self.drop_abandoned();
             // Connecting and making a key take up to half a minute: a close ends them rather than waits them out.
-            let Some(Ok(mut conn)) = self.control.unless_closed(Connection::connect(&self.dc, &self.options)).await
-            else {
-                continue;
-            };
+            let dc = self.dc;
+            let connecting = control.unless_closed(Connection::connect(&dc, &options));
+            let Some(Ok(mut conn)) = self.while_down(requests, connecting).await else { continue };
             if self.temp_key_stale() {
                 let server = server_key(self.dc);
-                let making = create_key(&mut conn, self.dc, &server, Some(pfs::TEMP_KEY_LIFETIME));
-                let Some(Ok(key)) = self.control.unless_closed(making).await else { continue };
+                let making = control.unless_closed(create_key(&mut conn, dc, &server, Some(pfs::TEMP_KEY_LIFETIME)));
+                let Some(Ok(key)) = self.while_down(requests, making).await else { continue };
                 self.use_temp_key(key);
             }
             (self.reader, self.writer) = conn.into_split();
             self.earlier = self.msg_ids.last();
             self.writer.ids_above(self.earlier);
             self.heard();
+            self.up_at = self.last_read;
             self.proven = false;
             if self.resend_pending().await.is_ok() {
                 // Closed meanwhile: `run` ends the session, so it isn't reported as back. A close from here on waits
                 // until the report is done. The hooks go first, so a listener closing on the event comes after them.
-                let control = Arc::clone(&self.control);
                 let Some(_reporting) = control.reporting() else { return };
                 self.control.came_up();
                 if !(renewing && attempt == 1) {
@@ -1220,6 +1241,29 @@ impl Runner {
         }
     }
 
+    /// Awaits `step` with no connection up. Requests go on coming meanwhile, and one that timed out gives its body
+    /// back within a [`TICK`]: an outage may take hours, and the bodies would pile up in the channel until its end.
+    async fn while_down<T>(
+        &mut self,
+        requests: &mut mpsc::UnboundedReceiver<Request>,
+        step: impl Future<Output = T>,
+    ) -> T {
+        let mut step = std::pin::pin!(step);
+        let mut sweep = tokio::time::interval(TICK);
+        sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                out = &mut step => return out,
+                _ = sweep.tick() => {
+                    while let Ok(request) = requests.try_recv() {
+                        self.enqueue(request);
+                    }
+                    self.drop_abandoned();
+                }
+            }
+        }
+    }
+
     /// Only a main connection whose updates someone takes reports its link: not a file connection, and not a main
     /// one a DC switch replaced.
     fn link(&mut self, up: bool) {
@@ -1228,6 +1272,12 @@ impl Runner {
             self.link_up = up;
             self.events.link(up);
         }
+    }
+
+    /// Whether packets that open came for at least [`GOOD_LINK`] on this connection, and it wasn't closed for a bad
+    /// one. Counted up to the last of them, so silence before a dead link is noticed doesn't count.
+    fn served(&self) -> bool {
+        !self.bad_closes.closed && self.last_read.saturating_duration_since(self.up_at) >= GOOD_LINK
     }
 
     fn heard(&mut self) {
@@ -1509,7 +1559,7 @@ impl Runner {
                 return Err(Error::Disconnected);
             }
         };
-        let body = &packet[at];
+        let body = &packet[at.clone()];
         // Every msg_id the packet carries, its own and those of a container's messages, is checked against the ids
         // taken in before the packet, and all are recorded once it is handled: taking one in sooner could lift a full
         // id set's floor over another and drop that one as a replay. Each drop is reported, and still made.
@@ -1546,6 +1596,12 @@ impl Runner {
                 }
                 Err(_) => self.events.emit(ClientEvent::PacketDropped { reason: "bad msg_container" }),
             }
+        } else if let (Some(RPC_RESULT), Some(req_msg_id)) = (constructor_id(body), answered_id(body)) {
+            self.take_in(msg_id, seq_no, body);
+            // The answer moves down in the packet's own buffer: a file part isn't copied into a second one.
+            packet.truncate(at.end);
+            packet.drain(..at.start + RESULT_AT);
+            self.handle_answer(req_msg_id, packet);
         } else {
             self.handle_message(msg_id, seq_no, body);
         }
@@ -1622,13 +1678,18 @@ impl Runner {
         self.clock = (now, Instant::now());
     }
 
-    fn handle_message(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
+    /// Records a message and notes the ack it asks for.
+    fn take_in(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
         if let Some(Err(error)) = self.options.record.as_ref().map(|r| r.record(false, msg_id, body)) {
             self.events.emit(ClientEvent::RecordingFailed { error: Arc::new(error) });
         }
         if seq_no % 2 == 1 {
             self.acks.push(msg_id);
         }
+    }
+
+    fn handle_message(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
+        self.take_in(msg_id, seq_no, body);
         let unpacked;
         let body = if constructor_id(body) == Some(gzip_packed::ID) {
             let Ok(b) = gzip_packed::unpack(body) else {
@@ -1661,12 +1722,14 @@ impl Runner {
     }
 
     fn handle_rpc_result(&mut self, body: &[u8]) {
-        let Some(req_msg_id) = body.get(4..12).map(|b| i64::from_le_bytes(b.try_into().unwrap())) else {
-            return;
-        };
+        if let Some(req_msg_id) = answered_id(body) {
+            self.handle_answer(req_msg_id, body[RESULT_AT..].to_vec());
+        }
+    }
+
+    fn handle_answer(&mut self, req_msg_id: i64, mut result: Vec<u8>) {
         // Answered, so the server got the request: and, as this stream is in order, all written before it.
         self.writer.arrived(req_msg_id);
-        let mut result = body[12..].to_vec();
         if constructor_id(&result) == Some(gzip_packed::ID) {
             match gzip_packed::unpack(&result) {
                 Ok(r) => result = r,
@@ -1693,6 +1756,14 @@ impl Runner {
             self.answer(req_msg_id, answer);
         }
     }
+}
+
+/// Where the result starts in an rpc_result, after the constructor and the msg_id it answers.
+const RESULT_AT: usize = 12;
+
+/// The msg_id of the request an rpc_result answers.
+fn answered_id(rpc_result: &[u8]) -> Option<i64> {
+    rpc_result.get(4..RESULT_AT).map(|b| i64::from_le_bytes(b.try_into().unwrap()))
 }
 
 /// A key renewal or a restart reconnects at once; every other attempt waits out its backoff first.

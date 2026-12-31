@@ -48,6 +48,26 @@ phone number, the login code and the 2FA password.
 
 A bot that already ran on `api.telegram.org` must call `logOut` there once, or its updates keep going there.
 
+For a debug build folder less than half the size, add this to your bot's `Cargo.toml`. Panics in your dependencies
+still show their line numbers:
+
+```toml
+[profile.dev.package."*"]
+debug = "line-tables-only"
+```
+
+Debug builds also encrypt slowly, which shows in big transfers. These lines optimize only the encryption:
+
+```toml
+[profile.dev.package]
+warpcrypto.opt-level = 3
+sha2.opt-level = 3
+```
+
+A busy bot that mostly answers messages can run on one thread, with `#[tokio::main(flavor = "current_thread")]`. In our
+benchmark that took about a quarter of the CPU per update, but the fastest downloads were almost half as fast. A
+handler that blocks the thread then holds up the whole bot.
+
 ## What's in it
 
 - Handlers, filters, routers, conversations and dialogues.

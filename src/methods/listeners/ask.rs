@@ -92,10 +92,14 @@ impl<'a> Ask<'a> {
         // Keeps what arrives while the question is on its way. Dropping it (a failed send, or this future) removes
         // the listener and gives back what it kept.
         let hold = listeners.messages.hold(id, criteria)?;
-        let sent = prompt.await?;
+        // Only the ids outlive this: the wait may take minutes, and the question isn't needed for it.
+        let after = {
+            let sent = prompt.await?;
+            (sent.chat.id, sent.id)
+        };
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let me = client.0.me.lock().unwrap().clone();
-        let answer = listeners.messages.release(id, (sent.chat.id, sent.id), deadline, &me).await;
+        let answer = listeners.messages.release(id, after, deadline, &me).await;
         drop(hold);
         Ok(answer?.prepare().await)
     }

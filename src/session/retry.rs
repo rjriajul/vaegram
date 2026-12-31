@@ -6,7 +6,9 @@ use crate::errors::Error;
 
 /// Decides whether a request that failed is sent again, and after how long. It's asked after every failure of
 /// `Client::invoke` and of file parts; what it answers with `ControlFlow::Continue(wait)` is slept, and the request
-/// goes out again. Lost connections need no policy: they are reconnected and the waiting requests sent again on
+/// goes out again. Only a part of a large file that Telegram refuses for its quota goes again as soon as there may
+/// be room, so it may be refused several times within `wait`: that counts as one failure, and as `wait` slept. Lost
+/// connections need no policy: they are reconnected and the waiting requests sent again on
 /// their own. When it hands an error over, a file part still goes again on its own unless
 /// [`retries_file_parts`](Self::retries_file_parts) says no: twice more after a timeout, each time on a fresh
 /// connection, and, for a part not from a CDN, up to six times after a server error (a 500 or a negative code), after
@@ -20,8 +22,9 @@ use crate::errors::Error;
 /// limiter, which counted the request once.
 ///
 /// `Error::Timeout`, `Error::Disconnected` and a 500 such as `INTERDC_1_CALL_ERROR` don't say whether Telegram ran
-/// the request: it may have, and only the answer was lost. A retry sends the same bytes, so a request with a
-/// `random_id` (sending a message) is recognised and not run twice; one without may be. When the first send did go
+/// the request: it may have, and only the answer was lost. A retry sends the same bytes, a file
+/// part's read from the file again, so a request with a `random_id` (sending a message) is recognised and not run twice;
+/// one without may be. When the first send did go
 /// through, the retry can fail with `RANDOM_ID_DUPLICATE`: the message is in the chat, and only the answer that
 /// describes it is lost. The Bot API has no `random_id`: a client in Bot API mode may post a message twice on any
 /// retry after such an error.

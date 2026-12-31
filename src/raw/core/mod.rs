@@ -25,7 +25,18 @@ thread_local! {
 
 /// `value`'s TL bytes, or `None` when one of its strings or bytes fields is [`MAX_BYTES`] or longer. Where
 /// `to_bytes` panics on such a field, this lets a caller's argument come back as an error.
-pub(crate) fn checked_bytes<T: Serializable + ?Sized>(value: &T) -> Option<Vec<u8>> {
+fn checked_bytes<T: Serializable + ?Sized>(value: &T) -> Option<Vec<u8>> {
+    checked(&|| value.to_bytes())
+}
+
+/// The TL bytes of a request, or the error its caller gets for a field too long for TL.
+pub(crate) fn request_bytes<R: RemoteCall>(request: &R) -> crate::errors::Result<Vec<u8>> {
+    let too_long = "a string or bytes field of the request is 16 MiB or longer";
+    checked_bytes(request).ok_or(crate::errors::Error::InvalidArgument(too_long))
+}
+
+/// What `write` writes, for [`checked_bytes`]: compiled once, not for each type.
+fn checked(write: &dyn Fn() -> Vec<u8>) -> Option<Vec<u8>> {
     // Restored on unwind too, so a panic elsewhere in `serialize` can't leave the thread checking.
     struct Restore(Option<bool>);
     impl Drop for Restore {
@@ -34,7 +45,7 @@ pub(crate) fn checked_bytes<T: Serializable + ?Sized>(value: &T) -> Option<Vec<u
         }
     }
     let restore = Restore(OVERSIZED.replace(Some(false)));
-    let bytes = value.to_bytes();
+    let bytes = write();
     let oversized = OVERSIZED.get() == Some(true);
     drop(restore);
     (!oversized).then_some(bytes)

@@ -146,10 +146,14 @@ impl<T: Deserializable> Deserializable for Vec<T> {
     }
 }
 
+/// The most bytes a vector takes before its values are read; a longer one grows as they come.
+const MAX_RESERVED: usize = 64 << 10;
+
 // `len` comes from the network: cap it by what the input can hold (4+ bytes per value), and the allocation by the
-// input's size, since a value can take more room in memory than on the wire.
+// input's size, since a value can take more room in memory than on the wire. Vectors nest, and each level would
+// reserve the input's size again, hence the fixed cap.
 fn capacity<T>(len: u32, input: usize) -> usize {
-    (len as usize).min(input / size_of::<T>().max(4))
+    (len as usize).min(input.min(MAX_RESERVED) / size_of::<T>().max(4))
 }
 
 #[cfg(test)]
@@ -162,6 +166,12 @@ mod tests {
         assert!(capacity::<String>(u32::MAX, input) * size_of::<String>() <= input);
         assert!(capacity::<Vec<u8>>(u32::MAX, input) * size_of::<Vec<u8>>() <= input);
         assert_eq!((capacity::<i32>(u32::MAX, input), capacity::<i32>(3, input)), (1024, 3));
+    }
+
+    #[test]
+    fn a_claimed_length_reserves_little_however_long_the_input() {
+        // Nested vectors each reserve, so what one takes must not follow a 32 MiB message.
+        assert!(capacity::<Vec<u8>>(u32::MAX, 32 << 20) * size_of::<Vec<u8>>() <= super::MAX_RESERVED);
     }
 
     #[test]

@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use super::internals::data_center::Dc;
-use super::pacer::{Direction, Pace, Pacer};
+use super::pacer::{Direction, Pace, Pacer, Rate};
+use super::quota::Sent;
 use super::{Events, Known, Request, Salt, Session, Tally, WeakSession, init_connection};
 use crate::client::quiet;
 use crate::connection::{MIN_RATE, Options};
@@ -137,10 +138,10 @@ impl TransferPool {
         self.close_all();
     }
 
-    /// The pacer of this client's parts to DC `dc_id` in `direction` at `rate` bytes a second, which every transfer
+    /// The pacer of this client's parts to DC `dc_id` in `direction` at `rate`, which every transfer
     /// there shares, so two at once get the rate between them. Made once: a rate comes from the builder or, without
-    /// one, is the bot default, so it's the same for a DC and direction for as long as the client lives.
-    pub(crate) fn pacer(&self, dc_id: i32, direction: Direction, rate: u64) -> Arc<Pacer> {
+    /// one, is the default without Premium, so it's the same for a DC and direction for as long as the client lives.
+    pub(crate) fn pacer(&self, dc_id: i32, direction: Direction, rate: Rate) -> Arc<Pacer> {
         let mut pacers = self.pacers.lock().unwrap();
         pacers.entry((dc_id, direction)).or_insert_with(|| Arc::new(Pacer::new(rate))).clone()
     }
@@ -262,31 +263,50 @@ impl TransferPool {
                 };
                 let n = number();
                 let dial = || Session::connect_transfer(main, None, cdn_key, options, events.clone(), rebind(), n);
-                let mut round = 1;
-                let session = loop {
-                    let start = tokio::time::Instant::now();
-                    let opened = self.open(epoch, options, &dial).await;
-                    opens_in = start.elapsed();
-                    match opened {
-                        Err(e) if redial && round < MAX_DIALS && is_refusal(&e) => {}
-                        opened => break opened?,
+                let open = async {
+                    let mut round = 1;
+                    loop {
+                        let start = tokio::time::Instant::now();
+                        let opened = self.open(epoch, options, &dial).await;
+                        opens_in = start.elapsed();
+                        match opened {
+                            Err(e) if redial && round < MAX_DIALS && is_refusal(&e) => {}
+                            opened => return opened,
+                        }
+                        self.pause(epoch, DIAL_PAUSE * round).await?;
+                        round += 1;
                     }
-                    self.pause(epoch, DIAL_PAUSE * round).await?;
-                    round += 1;
                 };
-                if let Auth::Home(home, api_id) = auth {
-                    let export = functions::auth::ExportAuthorization { dc_id: dc.id };
-                    // Same as everything else this client sends, when it wants no updates.
-                    let base::auth::ExportedAuthorization::ExportedAuthorization(e) = match options.no_updates {
-                        true => home.invoke(&quiet(export)).await?,
-                        false => home.invoke(&export).await?,
-                    };
-                    let import = functions::auth::ImportAuthorization { id: e.id, bytes: e.bytes };
-                    match options.no_updates {
-                        true => session.invoke(&init_connection(api_id, options, quiet(import))).await?,
-                        false => session.invoke(&init_connection(api_id, options, import)).await?,
-                    };
-                }
+                let session = match auth {
+                    Auth::Cdn(_) => open.await?,
+                    Auth::Home(home, api_id) => {
+                        // Asked for while the key is being made: the home DC doesn't need to know it. A failed dial
+                        // ends both, a failed export waits for the dial, whose error counts more.
+                        let export = || async {
+                            let export = functions::auth::ExportAuthorization { dc_id: dc.id };
+                            // Same as everything else this client sends, when it wants no updates.
+                            match options.no_updates {
+                                true => home.invoke(&quiet(export)).await,
+                                false => home.invoke(&export).await,
+                            }
+                        };
+                        let (session, exported) = tokio::try_join!(open, async { Ok(export().await) })?;
+                        let import = async |exported| {
+                            let base::auth::ExportedAuthorization::ExportedAuthorization(e) = exported;
+                            let import = functions::auth::ImportAuthorization { id: e.id, bytes: e.bytes };
+                            match options.no_updates {
+                                true => session.invoke(&init_connection(api_id, options, quiet(import))).await,
+                                false => session.invoke(&init_connection(api_id, options, import)).await,
+                            }
+                        };
+                        match import(exported?).await {
+                            // A dial tried again takes a while, and Telegram takes an export only for a short time.
+                            Err(Error::Rpc(e)) if e.is("AUTH_BYTES_INVALID") => import(export().await?).await?,
+                            imported => imported?,
+                        };
+                        session
+                    }
+                };
                 let key = session.known_key();
                 let mut state = slot.state.lock().unwrap();
                 (state.auth_key, state.key_made) = (Some(key.key), key.made);
@@ -495,33 +515,51 @@ pub(crate) fn part_timeout(in_flight: u64) -> Duration {
     MIN_PART_TIMEOUT.max(Duration::from_secs(in_flight / MIN_RATE))
 }
 
+/// A file part's request, made for each send of it: one read from a file holds no bytes here while it
+/// waits for its turn or its answer.
+pub(crate) trait PartBody: Sync {
+    fn body(&self) -> impl Future<Output = Result<Vec<u8>>> + Send;
+}
+
+/// A request small enough to keep.
+impl PartBody for Vec<u8> {
+    async fn body(&self) -> Result<Vec<u8>> {
+        Ok(self.clone())
+    }
+}
+
 pub(crate) async fn invoke_part<R: RemoteCall>(session: &Session, request: &R, timeout: Duration) -> Result<R::Return> {
-    invoke_part_on(session, request, timeout, false, Pace::default(), |_| false).await
+    let answer = invoke_paced_part(session, request, timeout, Pace::default()).await?;
+    Ok(R::Return::from_bytes(&answer)?)
 }
 
 /// [`invoke_paced_part`] for `upload.saveFilePart` and `upload.saveBigFilePart`: a `false` answer is sent again like a
 /// server error, and still `false` after the bound fails, naming the part.
 pub(crate) async fn invoke_saved_part<R: RemoteCall<Return = bool>>(
     session: &Session,
-    request: &R,
+    part: &impl PartBody,
     timeout: Duration,
     pace: Pace<'_>,
     file_part: i32,
 ) -> Result<()> {
-    if invoke_part_on(session, request, timeout, false, pace, |saved| !*saved).await? {
+    let refused = |answer: &[u8]| matches!(bool::from_bytes(answer), Ok(false));
+    let answer = invoke_part_on(session, R::NAME, part, timeout, false, pace, refused).await?;
+    if bool::from_bytes(&answer)? {
         return Ok(());
     }
     Err(Error::other(format!("{} refused part {file_part} of the file: it answered false", R::NAME)))
 }
 
-/// [`invoke_part`], each send of it, a resend too, waiting its turn as `pace` says first.
+/// [`invoke_part`], each send of it, a resend too, waiting its turn as `pace` says first. Returns the answer unread, so
+/// a file's bytes can stay where they are.
 pub(crate) async fn invoke_paced_part<R: RemoteCall>(
     session: &Session,
     request: &R,
     timeout: Duration,
     pace: Pace<'_>,
-) -> Result<R::Return> {
-    invoke_part_on(session, request, timeout, false, pace, |_| false).await
+) -> Result<Vec<u8>> {
+    let request = request.try_to_bytes()?;
+    invoke_part_on(session, R::NAME, &request, timeout, false, pace, |_| false).await
 }
 
 pub(crate) async fn invoke_cdn_part<R: RemoteCall>(
@@ -529,21 +567,24 @@ pub(crate) async fn invoke_cdn_part<R: RemoteCall>(
     request: &R,
     timeout: Duration,
 ) -> Result<R::Return> {
-    invoke_part_on(session, request, timeout, true, Pace::default(), |_| false).await
+    let request = request.try_to_bytes()?;
+    let answer = invoke_part_on(session, R::NAME, &request, timeout, true, Pace::default(), |_| false).await?;
+    Ok(R::Return::from_bytes(&answer)?)
 }
 
 // One part that gives up fails a transfer of thousands, so besides what the retry policy asks for, timeouts and
 // server errors get bounded retries of their own, unless the policy turns them off (`NoRetries` does). A CDN part
 // that gives up only hands its download to the master DC, so it gets no server error retries.
-async fn invoke_part_on<R: RemoteCall>(
+async fn invoke_part_on(
     session: &Session,
-    request: &R,
+    name: &'static str,
+    part: &impl PartBody,
     timeout: Duration,
     cdn: bool,
     pace: Pace<'_>,
     // An answer that counts as a failed send, retried like a server error.
-    refused: fn(&R::Return) -> bool,
-) -> Result<R::Return> {
+    refused: fn(&[u8]) -> bool,
+) -> Result<Vec<u8>> {
     // Parts go straight to their session, so the user's request_timeout still has to count.
     let timeout = timeout.max(session.options().request_timeout);
     let cap = cdn.then_some(MAX_CDN_FLOOD_WAIT);
@@ -552,17 +593,27 @@ async fn invoke_part_on<R: RemoteCall>(
     // How long this send waits: `timeout`, or what is left of it on a connection that came up while the part waited.
     // And whether the part went on to such a connection before.
     let (mut left, mut moved) = (timeout, false);
+    // The end of the last FLOOD_WAIT the policy was asked about and the pacer took over: it sends the part again before
+    // that, and a refusal until then is the same wait.
+    let mut asked: Option<tokio::time::Instant> = None;
     loop {
         // Read before the request is queued, so a timeout tells a part that went down with its connection from one
         // that went on to the connection that came up after a drop.
-        let (reconnects, result) = if pace.gated {
-            invoke_gated(session, request, left, pace).await?
+        let (sent, reconnects, result) = if pace.gated {
+            invoke_gated(session, name, part.body().await?, left, pace).await?
         } else {
-            if let Some(pacer) = pace.pacer {
-                pacer.pace(pace.bytes).await;
+            let sent = match pace.pacer {
+                Some(pacer) => pacer.pace_apart(pace.bytes).await,
+                None => None,
+            };
+            let body = part.body().await;
+            if let (Some(pacer), Err(_)) = (pace.pacer, &body) {
+                pacer.settle(sent, &body);
             }
-            (session.reconnects(), session.invoke_with_timeout(request, left).await)
+            let body = body?;
+            (sent, session.reconnects(), send_body(session, name, body, crate::observe::current_tag(), left).await)
         };
+        let windowed = pace.pacer.is_some_and(|pacer| pacer.settle(sent, &result));
         left = timeout;
         // A part that came after the connection ended, or went out on an earlier one, hears of a lost key too: it is
         // safe to send again even if it ran, which is all that `Disconnected` leaves open.
@@ -581,8 +632,18 @@ async fn invoke_part_on<R: RemoteCall>(
             Ok(_) => return result,
             Err(e) => e,
         };
+        let now = tokio::time::Instant::now();
+        if windowed && asked.is_some_and(|until| now < until) {
+            continue;
+        }
         tally.failed(e);
-        let wait = match session.should_retry(R::NAME, e, tally, cap, !cdn) {
+        let wait = match session.should_retry(name, e, tally, cap, !cdn) {
+            // The pacer holds the part back until the quota has room.
+            ControlFlow::Continue(wait) if windowed => {
+                asked = Some(now + wait);
+                tally.slept += wait;
+                continue;
+            }
             ControlFlow::Continue(wait) => wait,
             ControlFlow::Break(()) if own && matches!(e, Error::Timeout) && timeouts + 1 < MAX_TIMEOUTS => {
                 timeouts += 1;
@@ -630,6 +691,21 @@ async fn invoke_part_on<R: RemoteCall>(
     }
 }
 
+/// Sends a request made already and returns its answer as it came.
+async fn send_body(
+    session: &Session,
+    name: &'static str,
+    body: Vec<u8>,
+    tag: Option<u64>,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let (answer, answered) = oneshot::channel();
+    let request = Request { name, body, tag, answer };
+    session.requests.send(request).map_err(|_| Error::Disconnected)?;
+    let answer = tokio::time::timeout(timeout, answered).await.map_err(|_| Error::Timeout)?;
+    answer.map_err(|_| Error::Disconnected)?
+}
+
 /// One send of a part that holds its connection's gate, and before it goes waits its turn on the pacer with the gate
 /// already its own; it gives the gate up once answered, so a part sleeping off a flood lets another go meanwhile.
 /// Returns the connection's [`Session::reconnects`] when it went out, with the answer.
@@ -637,36 +713,32 @@ async fn invoke_part_on<R: RemoteCall>(
 /// It runs on a task of its own, which ends when the caller stops waiting: the reader of a stream may take its next
 /// chunk much later or never, and nothing polls the download until then. Held by the download itself, the gates would
 /// stop every other large download from the DC for as long.
-async fn invoke_gated<R: RemoteCall>(
+async fn invoke_gated(
     session: &Session,
-    request: &R,
+    name: &'static str,
+    body: Vec<u8>,
     timeout: Duration,
     pace: Pace<'_>,
-) -> Result<(u64, Result<R::Return>)> {
+) -> Result<(Option<Sent>, u64, Result<Vec<u8>>)> {
     let (session, pacer, bytes) = (session.clone(), pace.pacer.cloned(), pace.bytes);
-    let (answer, answered) = oneshot::channel();
-    let request = Request { name: R::NAME, body: request.to_bytes(), tag: crate::observe::current_tag(), answer };
+    let tag = crate::observe::current_tag();
     let (mut done, sent) = oneshot::channel();
     tokio::spawn(async move {
         let send = async {
             let _gate = session.gate().enter().await;
-            if let Some(pacer) = pacer {
-                pacer.pace(bytes).await;
-            }
-            let reconnects = session.reconnects();
-            let answer = match session.requests.send(request) {
-                Ok(()) => tokio::time::timeout(timeout, answered).await.map_err(|_| Error::Timeout),
-                Err(_) => Ok(Ok(Err(Error::Disconnected))),
+            let place = match pacer {
+                Some(pacer) => pacer.pace(bytes).await,
+                None => None,
             };
-            (reconnects, answer.and_then(|answer| answer.map_err(|_| Error::Disconnected)?))
+            let reconnects = session.reconnects();
+            (place, reconnects, send_body(&session, name, body, tag, timeout).await)
         };
         tokio::select! {
             sent = send => drop(done.send(sent)),
             () = done.closed() => {}
         }
     });
-    let (reconnects, answer) = sent.await.map_err(|_| Error::Disconnected)?;
-    Ok((reconnects, answer.and_then(|body| Ok(R::Return::from_bytes(&body)?))))
+    sent.await.map_err(|_| Error::Disconnected)
 }
 
 /// Whether the session goes on: neither closed nor ended, though it may be reconnecting.
@@ -751,7 +823,7 @@ mod tests {
     use crate::raw::{Identifiable, Serializable, base, functions, types};
     use crate::session::internals::data_center::Dc;
     use crate::session::internals::now;
-    use crate::session::pacer::{Direction, Pace, Pacer};
+    use crate::session::pacer::{Direction, Pace, Pacer, Rate};
     use crate::session::replay::{open, seal};
     use crate::session::test_dc::{SAVE_BIG_FILE_PART, TestDc};
     use crate::session::{
@@ -861,10 +933,10 @@ mod tests {
     #[tokio::test]
     async fn transfers_to_one_dc_share_a_pacer_and_other_dcs_get_their_own() {
         let pool = TransferPool::default();
-        let first = pool.pacer(2, Direction::Download, 100);
-        assert!(Arc::ptr_eq(&first, &pool.pacer(2, Direction::Download, 100)));
-        assert!(!Arc::ptr_eq(&first, &pool.pacer(4, Direction::Download, 100)));
-        assert!(!Arc::ptr_eq(&first, &pool.pacer(2, Direction::Upload, 100)));
+        let first = pool.pacer(2, Direction::Download, Rate::Even(100));
+        assert!(Arc::ptr_eq(&first, &pool.pacer(2, Direction::Download, Rate::Even(100))));
+        assert!(!Arc::ptr_eq(&first, &pool.pacer(4, Direction::Download, Rate::Even(100))));
+        assert!(!Arc::ptr_eq(&first, &pool.pacer(2, Direction::Upload, Rate::Even(100))));
     }
 
     /// When each of the first `n` requests reached the session behind `sent`, in whole seconds after `start`.
@@ -894,7 +966,7 @@ mod tests {
             }
         };
         let (saved, sent_at) = tokio::join!(try_join_all((0..2).map(send)), seconds(&mut sent, start, 3));
-        assert_eq!(saved.unwrap(), [true; 2]);
+        assert_eq!(saved.unwrap(), vec![true.to_bytes(); 2]);
         // Part 1 waits for the connection only while part 0 is out, not while it sleeps.
         assert_eq!(sent_at, [0, 0, 3]);
     }
@@ -905,7 +977,7 @@ mod tests {
         let ok = || Ok(true.to_bytes());
         let (session, mut sent) = Session::scripted(vec![rpc_error(420, "FLOOD_WAIT_3"), ok(), ok(), ok(), ok()]);
         // A part a second.
-        let pacer = Arc::new(Pacer::new(PART));
+        let pacer = Arc::new(Pacer::new(Rate::Even(PART)));
         let start = tokio::time::Instant::now();
         let pace = Pace { pacer: Some(&pacer), bytes: PART, gated: false };
         let send = |file_part| {
@@ -917,10 +989,49 @@ mod tests {
         };
         let sent_at = seconds(&mut sent, start, 5);
         let (saved, sent_at) = tokio::join!(try_join_all((0..4).map(send)), sent_at);
-        assert_eq!(saved.unwrap(), [true; 4]);
+        assert_eq!(saved.unwrap(), vec![true.to_bytes(); 4]);
         // Part 0 is told to wait 3 s; parts 1 to 3 go in their turns meanwhile, and part 0 again after its wait, in
         // the turn after part 3's: a resend takes its bytes again.
         assert_eq!(sent_at, [0, 1, 2, 3, 4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pacer_times_the_resends_of_a_part_refused_for_the_quota() {
+        const PART: u64 = 512 << 10;
+        let ok = || Ok(true.to_bytes());
+        let refusals = |name, n| std::iter::repeat_with(move || rpc_error(420, name)).take(n).chain([ok()]).collect();
+        // One part's resend goes long before its FLOOD_WAIT is over. A longer wait is slept.
+        // Nine refusals within one wait are one failure to the policy, which allows four.
+        for (name, n, from, to) in [
+            ("FLOOD_WAIT_3", 1, Duration::from_millis(20), Duration::from_millis(25)),
+            ("FLOOD_PREMIUM_WAIT_3", 1, Duration::from_millis(20), Duration::from_millis(25)),
+            ("FLOOD_WAIT_30", 1, Duration::from_secs(30), Duration::from_secs(31)),
+            ("FLOOD_WAIT_6", 9, Duration::from_secs(3), Duration::from_secs(6)),
+        ] {
+            let (mut session, mut sent) = Session::scripted(refusals(name, n));
+            session.set_options(Options::new().retry(Retry::new(AutoSleep::new().tries(1))));
+            let pacer = Arc::new(Pacer::new(Rate::Windows { user: false }));
+            let pace = Pace { pacer: Some(&pacer), bytes: PART, gated: false };
+            let start = tokio::time::Instant::now();
+            invoke_paced_part(&session, &part(), MIN_PART_TIMEOUT, pace).await.unwrap();
+            assert!((from..to).contains(&start.elapsed()), "{name}: {:?}", start.elapsed());
+            assert_eq!(count(&mut sent), n + 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_premium_wait_holds_the_other_parts_too() {
+        const PART: u64 = 512 << 10;
+        let replies = vec![rpc_error(420, "FLOOD_PREMIUM_WAIT_9"), Ok(true.to_bytes())];
+        let (mut session, _sent) = Session::scripted(replies);
+        session.set_options(Options::new().retry(Retry::new(NoRetries)));
+        let pacer = Arc::new(Pacer::new(Rate::Windows { user: true }));
+        let pace = || Pace { pacer: Some(&pacer), bytes: PART, gated: false };
+        let start = tokio::time::Instant::now();
+        assert!(invoke_paced_part(&session, &part(), MIN_PART_TIMEOUT, pace()).await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        invoke_paced_part(&session, &part(), MIN_PART_TIMEOUT, pace()).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(9));
     }
 
     #[tokio::test(start_paused = true)]

@@ -132,6 +132,9 @@ impl Runner {
         let mut seq_no = 0;
         let at = self.begin();
         let mut buf = std::mem::take(&mut self.writer.buf);
+        // Once for a file part and what is added around it: growing step by step would copy the part again.
+        let bodies: usize = self.queue.iter().take(requests).map(|p| p.body.len()).sum();
+        buf.reserve(bodies + 1024);
         if contained {
             buf.extend_from_slice(&msg_container::ID.to_le_bytes());
             buf.extend_from_slice(&(count as u32).to_le_bytes());

@@ -115,7 +115,7 @@ impl<'a, V: Send + 'static> Field<'a, V> {
         let drop_rest = || -> Otherwise<'a> { Box::new(|_: Answer| Box::pin(std::future::ready(Ok(()))) as Step<'a>) };
         let otherwise = otherwise.or_else(|| (!conversation.parallel()).then(drop_rest));
         let wanted = Wanted { messages: Some(Some(Arc::new(filter))), callbacks: None, pins: Vec::new() };
-        let Answer::Message(message) = conversation.next(wanted, otherwise, timeout).await? else {
+        let Answer::Message(message) = *conversation.next(wanted, otherwise, timeout).await? else {
             return Err(Error::Unexpected("a form field got a button press"));
         };
         read(&message).ok_or(Error::Unexpected("a form field could not read the message it took"))

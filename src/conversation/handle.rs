@@ -157,7 +157,7 @@ impl Conversation {
         wanted: Wanted,
         mut otherwise: Option<Otherwise<'_>>,
         timeout: Option<Option<Duration>>,
-    ) -> Result<Answer> {
+    ) -> Result<Box<Answer>> {
         if otherwise.is_some() && self.parallel {
             return Err(ConversationError::OtherwiseInParallel.into());
         }
@@ -171,8 +171,8 @@ impl Conversation {
             let answer = within(deadline, self.inbox.0.recv()).await?.ok_or(Error::ListenerStopped)?;
             match (passes(&wanted, &answer), otherwise.as_mut()) {
                 (Some(true), _) => return Ok(self.prepare(answer).await),
-                (Some(false), Some(otherwise)) => within(deadline, otherwise(answer)).await??,
-                _ => self.skip_answer(answer),
+                (Some(false), Some(otherwise)) => within(deadline, otherwise(*answer)).await??,
+                _ => self.skip_answer(*answer),
             }
         }
     }
@@ -186,9 +186,9 @@ impl Conversation {
 
     /// Fills in what the client's fetch options ask for, as for a handler. The answer is held meanwhile, so a wait
     /// dropped during the fetch, as by `select!` or `timeout`, hands it on to the handlers instead of losing it.
-    async fn prepare(&self, answer: Answer) -> Answer {
+    async fn prepare(&self, answer: Box<Answer>) -> Box<Answer> {
         let mut held = Held { client: &self.client, shared: &self.shared, answer: Some(answer) };
-        if let Some(Answer::Message(message)) = &mut held.answer {
+        if let Some(Answer::Message(message)) = held.answer.as_deref_mut() {
             self.client.prefetch(std::slice::from_mut(message)).await;
         }
         held.take()
@@ -219,11 +219,11 @@ fn passes(wanted: &Wanted, answer: &Answer) -> Option<bool> {
 struct Held<'a> {
     client: &'a Client,
     shared: &'a Shared,
-    answer: Option<Answer>,
+    answer: Option<Box<Answer>>,
 }
 
 impl Held<'_> {
-    fn take(mut self) -> Answer {
+    fn take(mut self) -> Box<Answer> {
         self.answer.take().expect("an answer is held until it is taken")
     }
 }
@@ -231,7 +231,7 @@ impl Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         if let Some(answer) = self.answer.take() {
-            unread(self.client, self.shared, answer);
+            unread(self.client, self.shared, *answer);
         }
     }
 }
@@ -258,7 +258,7 @@ impl Drop for Conversation {
         // Taken but never read: the handlers get them, oldest first.
         self.inbox.0.close();
         while let Ok(answer) = self.inbox.0.try_recv() {
-            unread(&self.client, &self.shared, answer);
+            unread(&self.client, &self.shared, *answer);
         }
     }
 }

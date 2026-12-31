@@ -8,9 +8,10 @@ use crate::errors::{Error, Result};
 use crate::raw::{base, functions, types};
 use crate::utils::get_channel_id;
 
-// getChannelDifference caps users at 100 updates per call and bots at 100000.
+// getChannelDifference caps users at 100 updates per call and bots at 100000. A bot asks for far fewer: a whole page is
+// in memory at once.
 const CHANNEL_DIFFERENCE_LIMIT: i32 = 100;
-const BOT_CHANNEL_DIFFERENCE_LIMIT: i32 = 100_000;
+const BOT_CHANNEL_DIFFERENCE_LIMIT: i32 = 1_000;
 
 fn new_message(message: base::Message) -> base::Update {
     base::Update::UpdateNewMessage(Box::new(types::UpdateNewMessage { message, pts: 0, pts_count: 0 }))
@@ -77,11 +78,22 @@ fn update_date(update: &base::Update) -> Option<i32> {
     }
 }
 
+/// How far a difference was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Read {
+    Whole,
+    /// The handlers' waiting room filled up between two pages: the state is where the last page read left it.
+    Paused,
+}
+
 impl Dispatcher {
-    pub(super) async fn difference(&mut self) -> Result<()> {
+    pub(super) async fn difference(&mut self) -> Result<Read> {
         loop {
             // Each page's updates go to the handlers before the next request, with the state they moved it to.
             self.dispatch_ready();
+            if self.paused() {
+                return Ok(Read::Paused);
+            }
             let t = &mut self.tracker;
             let request = functions::updates::GetDifference {
                 pts: t.state.pts,
@@ -98,7 +110,7 @@ impl Dispatcher {
             let (messages, others, users, chats, topics, state, done) = match reply {
                 base::updates::Difference::DifferenceEmpty(d) => {
                     (t.state.date, t.state.seq) = (d.date, d.seq);
-                    return Ok(());
+                    return Ok(Read::Whole);
                 }
                 base::updates::Difference::DifferenceTooLong(d) if d.pts != t.state.pts => {
                     let from = std::mem::replace(&mut t.state.pts, d.pts);
@@ -109,7 +121,7 @@ impl Dispatcher {
                     }
                     continue;
                 }
-                base::updates::Difference::DifferenceTooLong(_) => return Ok(()),
+                base::updates::Difference::DifferenceTooLong(_) => return Ok(Read::Whole),
                 base::updates::Difference::Difference(d) => {
                     let d = *d;
                     (d.new_messages, d.other_updates, d.users, d.chats, d.topics, d.state, true)
@@ -147,7 +159,7 @@ impl Dispatcher {
             let base::updates::State::State(state) = state;
             t.set_state(&state);
             if done {
-                return Ok(());
+                return Ok(Read::Whole);
             }
             // The spec bounds pagination only by the final page, so a slice that leaves the state where the request
             // began would be asked for again for ever. `Tracker::recover` gives the gap up on this error and
@@ -167,7 +179,7 @@ impl Dispatcher {
         Ok(())
     }
 
-    pub(super) async fn channel_difference(&mut self, channel_id: i64) -> Result<()> {
+    pub(super) async fn channel_difference(&mut self, channel_id: i64) -> Result<Read> {
         // A channel the first difference of a run without catch-up named: what is dated before the run is dropped
         // as the window did, undated updates too, and what is skipped isn't reported, as `difference` doesn't.
         let since = self.held_channels.iter().find(|&&(id, _)| id == channel_id).map(|&(_, since)| since);
@@ -178,7 +190,7 @@ impl Dispatcher {
             if since.is_none() {
                 self.skipped(Key::Channel(channel_id), 0, 0, SkipReason::NoPts);
             }
-            return Ok(());
+            return Ok(Read::Whole);
         };
         let mut pts = local;
         let channel = self.client.resolve_channel(&get_channel_id(channel_id).into()).await?;
@@ -188,6 +200,9 @@ impl Dispatcher {
         let keep_update = move |u: &base::Update| since_run(since, update_date(u));
         loop {
             self.dispatch_ready();
+            if self.paused() {
+                return Ok(Read::Paused);
+            }
             let request = functions::updates::GetChannelDifference {
                 force: false,
                 channel: channel.clone(),
@@ -228,7 +243,7 @@ impl Dispatcher {
                             self.skipped(Key::Channel(channel_id), pts, pts, SkipReason::TooLong);
                         }
                         self.tracker.state.channels.remove(&channel_id);
-                        return Ok(());
+                        return Ok(Read::Whole);
                     };
                     if to > pts && since.is_none() {
                         self.skipped(Key::Channel(channel_id), pts, to, SkipReason::TooLong);
@@ -269,7 +284,7 @@ impl Dispatcher {
             }
         }
         self.tracker.state.channels.insert(channel_id, pts);
-        Ok(())
+        Ok(Read::Whole)
     }
 }
 

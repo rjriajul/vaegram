@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::connection::{Options, Proxy, Transport};
 use crate::crypto::rsa::PublicKey;
@@ -17,7 +19,7 @@ use crate::dispatcher::{Recover, Routes};
 use crate::enums::ParseMode;
 use crate::errors::{Error, Result};
 use crate::handlers::UpdateKind;
-use crate::methods::{StreamShared, invoke_sleeping_floods};
+use crate::methods::{Outgoing, StreamShared, Wrappers, send_sleeping_floods};
 use crate::raw::{RemoteCall, Serializable, base, functions};
 use crate::session::internals::data_center::{self, Dc};
 use crate::session::pacer::{Direction, Pacer, Plan, TransferSettings};
@@ -34,6 +36,8 @@ use crate::types::{AppConfig, Json, LinkPreviewOptions};
 
 const DEFAULT_DC: i32 = 2;
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(300);
+// How long a disconnected client keeps its hooks for the report that its connection closed.
+const LAST_HOOKS_WAIT: Duration = Duration::from_secs(5);
 
 /// Settings for a [`Client`], from [`Client::builder`]; [`start`](Self::start) or [`connect`](Self::connect) makes
 /// the client.
@@ -307,7 +311,10 @@ impl ClientBuilder {
     /// fetched again with getDifference. With [`ordered`](Self::ordered), an update waiting behind its own chat's
     /// handler waits for that chat, not for a slot, so it isn't counted there and one busy chat can't hold up the
     /// others; once 1024 wait in one chat, or 4096 over every chat, the next update that would wait so is dropped and
-    /// reported as [`ClientEvent::UpdatesDropped`](crate::enums::ClientEvent::UpdatesDropped). No cap by default.
+    /// reported as [`ClientEvent::UpdatesDropped`](crate::enums::ClientEvent::UpdatesDropped).
+    ///
+    /// No cap by default: a handler that never returns then stays in memory with its update, one more for each such
+    /// update, so give what a handler waits for a timeout.
     pub fn max_concurrent_handlers(mut self, n: usize) -> Self {
         self.max_concurrent_handlers = Some(n);
         self
@@ -361,12 +368,12 @@ impl ClientBuilder {
     /// The most bytes a second the downloads of 8 MiB or more from one DC ask for, all of them together; `None`
     /// removes the cap. The pacer spaces out when their chunks are sent, with several still in flight at once.
     /// Smaller downloads, those of unknown size (anything fetched by file_id, a large file too) and a CDN's chunks
-    /// aren't paced. By default 20 MiB/s for a bot, no cap for a user account. Measured 2026-11-14 with one bot
-    /// from one server 61 ms from DC5, 7 runs of 500 MiB and one of 2,000 MiB: 20 MiB/s gave a median 19.88 MB/s
-    /// with 0-3 FLOOD_WAITs a run, and 20.25 MB/s over 2,000 MiB; 20.5 MiB/s drew 7 and 22 MiB/s 26 in one run
-    /// each. Pacing at 40 parts a second gives the same 20 MiB/s. Nothing is measured on other DCs, nor
-    /// for several processes on one bot token: the cap is per client and per DC. 0 fails [`start`](Self::start)
-    /// and [`connect`](Self::connect) with `Error::InvalidArgument`.
+    /// aren't paced. By default a Premium account has no cap, and any other goes by Telegram's own quota, 100 MiB in
+    /// every 5 seconds: at up to 28 MiB/s until that is used, then on in the next 5. Measured 2026-12-31 with one bot
+    /// on DC1 from GitHub-hosted runners, 5 runs of 2,000 MiB: a median of 21.19 MB/s with 0 to 10 FLOOD_WAITs a
+    /// run. A rate set here is kept evenly instead. Nothing is measured on other DCs, nor for several processes on
+    /// one bot token: the pace is per client and per DC. 0 fails [`start`](Self::start) and
+    /// [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn max_download_bytes_per_sec(mut self, rate: Option<u64>) -> Self {
         self.transfer_settings.download.max_bytes_per_sec = Some(rate);
         self
@@ -374,11 +381,11 @@ impl ClientBuilder {
 
     /// The most bytes a second the uploads of 8 MiB or more to one DC send, all of them together; `None` removes
     /// the cap. The pacer spaces out when their parts are sent, with several still in flight at once. Smaller
-    /// uploads aren't paced. By default 20 MiB/s for a bot, no cap for a user account. Measured 2026-12-30 with one
-    /// bot on DC1 from GitHub-hosted runners, two runs of 2,000 MiB each: 20 MiB/s gave 20.60 and 20.47 MB/s with 28
-    /// and 32 FLOOD_WAITs, against 17.10 and 15.70 MB/s with 858 and 944 unpaced. Nothing is measured for several
-    /// processes on one bot token: the cap is per client and per DC. 0 fails [`start`](Self::start) and
-    /// [`connect`](Self::connect) with `Error::InvalidArgument`.
+    /// uploads aren't paced. By default a Premium account has no cap, and any other goes by Telegram's own quota as in
+    /// [`max_download_bytes_per_sec`](Self::max_download_bytes_per_sec), the two directions apart. The same runs
+    /// uploaded at a median of 21.15 MB/s with 18 to 117 FLOOD_WAITs each. A rate set here is kept evenly instead.
+    /// Nothing is measured for several processes on one bot token: the pace is per client and per DC. 0 fails
+    /// [`start`](Self::start) and [`connect`](Self::connect) with `Error::InvalidArgument`.
     pub fn max_upload_bytes_per_sec(mut self, rate: Option<u64>) -> Self {
         self.transfer_settings.upload.max_bytes_per_sec = Some(rate);
         self
@@ -617,17 +624,29 @@ impl ClientBuilder {
     /// token, the confirmation code, the password, and for a new account the name and the terms of service. Use
     /// [`connect`](Self::connect) with `send_code` and `sign_in` to log in without any console I/O.
     pub async fn start(self) -> Result<Client> {
-        let (client, login) = self.open().await?;
-        if client.0.me.lock().unwrap().id == 0 {
-            client.or_close(client.authorize(login).await).await?;
-        }
-        Ok(client)
+        self.starting().await
     }
 
     /// Connects without logging in: when the storage holds no login, the client is connected but signed out, for
     /// `send_code` and `sign_in`. Nothing is asked on stdin.
     pub async fn connect(self) -> Result<Client> {
-        Ok(self.open().await?.0)
+        self.connecting().await
+    }
+
+    // Plain functions that box: a release build compiles the body of an `async fn` again in every crate that awaits
+    // it, and these two hold the whole login and connection. This way they are compiled here only.
+    fn starting(self) -> Pin<Box<dyn Future<Output = Result<Client>> + Send>> {
+        Box::pin(async move {
+            let (client, login) = self.open().await?;
+            if client.0.me.lock().unwrap().id == 0 {
+                client.or_close(client.authorize(login).await).await?;
+            }
+            Ok(client)
+        })
+    }
+
+    fn connecting(self) -> Pin<Box<dyn Future<Output = Result<Client>> + Send>> {
+        Box::pin(async move { Ok(self.open().await?.0) })
     }
 
     async fn open(mut self) -> Result<(Client, Login)> {
@@ -879,8 +898,10 @@ pub(crate) struct InnerFields {
     pub(crate) stop_deadline: Mutex<Option<tokio::time::Instant>>,
     // Set while a `run` (or a client in `compose`) owns the updates, so a second one is refused.
     pub(crate) running: AtomicBool,
-    // Set by `disconnect`: the storage is let go of then, or when the running `run` ends.
+    // Set by `disconnect`: the storage and the callbacks are let go of then, or when the running `run` ends.
     pub(crate) disconnected: AtomicBool,
+    // The connect and disconnect hooks running.
+    link_hooks: Mutex<JoinSet<()>>,
     // Where `recover_gaps` sends its requests while `run` is taking updates.
     pub(crate) recover: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Recover>>>,
     pub(crate) caches: Caches,
@@ -1028,6 +1049,7 @@ impl Inner {
             stop_deadline: Mutex::new(None),
             running: AtomicBool::new(false),
             disconnected: AtomicBool::new(false),
+            link_hooks: Mutex::default(),
             recover: Mutex::new(None),
             caches: Caches::default(),
             fetch: Fetch::default(),
@@ -1074,6 +1096,21 @@ impl InnerFields {
     /// [`finish_store`](Self::finish_store), awaited instead of blocking the thread.
     pub(crate) async fn close_store(&self) {
         self.store.close(self.last_state()).await;
+    }
+
+    /// Drops everything registered on the client, after which a handler that holds a clone of it no longer keeps it
+    /// alive. Each is taken out under its lock and dropped after it, since that runs the `Drop` of what user code
+    /// captured, the last `Client` of another connection included.
+    fn drop_callbacks(&self) {
+        // Next-step handlers are callbacks too; after a `run` there are none left.
+        self.handlers.listeners.close();
+        drop(self.handlers.take());
+        drop(self.events.take_callbacks());
+        #[cfg(feature = "plugins")]
+        {
+            let plugins = std::mem::take(&mut *self.plugins.write().unwrap_or_else(PoisonError::into_inner));
+            drop(plugins);
+        }
     }
 
     /// The update state for the store's last save; `None` when there is none yet, with the salt queued alone.
@@ -1388,10 +1425,33 @@ impl Client {
             let Some(inner) = client.upgrade() else { return };
             let kind = if up { UpdateKind::Connect } else { UpdateKind::Disconnect };
             let hooks = inner.handlers.current().hooks.get(kind);
+            let mut running = inner.link_hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            while running.try_join_next().is_some() {}
             for hook in hooks {
-                tokio::spawn(run_hook(Client(inner.clone(), None), kind, hook));
+                running.spawn(run_hook(Client(inner.clone(), None), kind, hook));
             }
         }));
+    }
+
+    /// Lets go of the handlers, hooks, callbacks and plugins of a client that is disconnected and no longer runs. At
+    /// once, or with a disconnect hook, once that hook has run: the connection reports its end only after `disconnect`
+    /// returned, and an error of the hook still goes to `on_error`.
+    pub(crate) fn let_go(&self) {
+        let last_hooks = !self.0.handlers.current().hooks.get(UpdateKind::Disconnect).is_empty();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if last_hooks => {
+                let client = self.clone();
+                runtime.spawn(async move {
+                    // Bounded for a session of the test kit, which has no connection to end.
+                    let _ = tokio::time::timeout(LAST_HOOKS_WAIT, client.session().gone()).await;
+                    let mut running =
+                        std::mem::take(&mut *client.0.link_hooks.lock().unwrap_or_else(PoisonError::into_inner));
+                    while running.join_next().await.is_some() {}
+                    client.0.drop_callbacks();
+                });
+            }
+            _ => self.0.drop_callbacks(),
+        }
     }
 
     /// Sends a request about an inline message to `dc_id`, the DC its id names, which is the only one that
@@ -1405,21 +1465,19 @@ impl Client {
         self.invoke_in_dc(dc_id, &request).await
     }
 
-    /// `invoke_in_dc` away from home, on a file connection with the login imported. `chat` is as in
-    /// `invoke_sleeping_floods`.
-    pub(crate) async fn invoke_on_file_connection<R: RemoteCall>(
+    /// Sends `call`, whose `wrappers` hold `initConnection`, away from home: on a file connection with the login
+    /// imported.
+    pub(crate) async fn send_on_file_connection(
         &self,
         dc: Dc,
-        name: &'static str,
-        request: &R,
-        chat: Option<(&RateLimiter, i64)>,
-    ) -> Result<R::Return> {
-        // A reopened file connection hasn't sent its layer, and the answer can carry users.
-        let request = init_connection(self.0.api_id, &self.0.options, Borrowed(request));
-        let timeout = self.0.options.request_timeout;
+        call: &mut Outgoing<'_>,
+        wrappers: &Wrappers,
+    ) -> Result<Vec<u8>> {
+        call.set_default_timeout(self.0.options.request_timeout);
         let lease = self.transfer_sessions(dc, 1).await?;
-        let answer = invoke_sleeping_floods(&lease.sessions[0], name, &request, timeout, chat).await;
-        if !matches!(answer, Err(Error::Transport(404))) || dc.id == self.session().dc_id() {
+        let answer = send_sleeping_floods(&lease.sessions[0], call, wrappers, self.limiter()).await;
+        let lost_key = matches!(answer, Err(Error::Transport(404))) && !call.rekeyed;
+        if !lost_key || dc.id == self.session().dc_id() {
             return answer;
         }
         // The DC lost the key. The 404 is the answer to a request that only went out on the connection that got it, so
@@ -1430,7 +1488,9 @@ impl Client {
             return answer;
         }
         let lease = self.transfer_sessions(dc, 1).await?;
-        invoke_sleeping_floods(&lease.sessions[0], name, &request, timeout, chat).await
+        call.rekeyed = true;
+        call.start_over();
+        send_sleeping_floods(&lease.sessions[0], call, wrappers, self.limiter()).await
     }
 
     pub(crate) fn session_data(&self) -> SessionData {
@@ -1486,7 +1546,7 @@ pub(crate) fn quiet<X>(query: X) -> functions::InvokeWithoutUpdates<X> {
     functions::InvokeWithoutUpdates { query }
 }
 
-// Wraps a request in initConnection without cloning it.
+// A request by reference, for a wrapper to hold without cloning it.
 pub(crate) struct Borrowed<'a, R>(pub(crate) &'a R);
 
 impl<R: Serializable> Serializable for Borrowed<'_, R> {
@@ -1516,7 +1576,7 @@ mod tests {
     use super::{Client, Me};
     use crate::errors::Error;
     use crate::raw::{base, types};
-    use crate::session::pacer::{Direction, LARGE};
+    use crate::session::pacer::{Direction, LARGE, Rate};
     use crate::session::test_dc::TestDc;
     use crate::session::{AutoSleep, RateCategory, RateLimits};
     use crate::storage::{FileStorage, Gated, MemoryStorage, PeerRecord, Recording, SessionData, Storage, UpdateState};
@@ -1601,7 +1661,7 @@ mod tests {
         assert_eq!(settings.plan(Direction::Upload, true, false, large, 2).rate, None);
         let set = Client::builder("set", 1, "hash").max_download_bytes_per_sec(Some(1 << 20)).transfer_settings;
         let rate = |bot| set.plan(Direction::Download, bot, false, large, 2).rate;
-        assert_eq!((rate(true), rate(false)), (Some(1 << 20), Some(1 << 20)));
+        assert_eq!((rate(true), rate(false)), (Some(Rate::Even(1 << 20)), Some(Rate::Even(1 << 20))));
     }
 
     #[test]

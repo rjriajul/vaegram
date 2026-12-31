@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::{UpdateContext, UpdateKind};
+use super::{DropOk, UpdateContext, UpdateKind};
 use crate::Client;
 use crate::errors::{Error, Result};
 
@@ -216,8 +216,7 @@ macro_rules! handler_arity {
                     };
                 )*
                 let item = ctx.take::<T>();
-                let future = (self)(item, $($value,)*);
-                Box::pin(async move { future.await.map(drop) })
+                Box::pin(DropOk((self)(item, $($value,)*)))
             }
         }
     };

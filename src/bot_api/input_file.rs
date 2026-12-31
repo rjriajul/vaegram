@@ -116,8 +116,7 @@ impl Serialize for InputFile {
                     let refused = || <S::Error as serde::ser::Error>::custom("an upload can't be serialized here");
                     let list = a.as_mut().ok_or_else(refused)?;
                     let key = format!("file{}", list.len());
-                    // The caller keeps its `Arc`, so the part needs bytes of its own.
-                    list.push((key.clone(), name.clone(), Contents::Memory(data.to_vec().into())));
+                    list.push((key.clone(), name.clone(), Contents::Memory(Bytes::from_owner(data.clone()))));
                     Ok(key)
                 })?;
                 let mut map = serializer.serialize_map(Some(1))?;

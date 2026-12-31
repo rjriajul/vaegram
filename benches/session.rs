@@ -27,6 +27,9 @@ const PUSH_AHEAD: u64 = 400;
 const PUSH_BATCH: u64 = 100;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_EVERY: Duration = Duration::from_millis(1);
+const LONE_ECHOES: u64 = 2_000;
+// Long enough for the client's threads to go to sleep between two updates, as a quiet bot's do.
+const LONE_PAUSE: Duration = Duration::from_micros(300);
 
 /// CPU time in ns that the threads of this process have used, but for the DC's; 0 off Linux.
 fn client_cpu() -> u64 {
@@ -103,6 +106,44 @@ async fn pushed(mock: &MockDc, seen: impl Fn() -> u64, total: u64) -> (f64, f64)
     (total as f64 / start.elapsed().as_secs_f64(), total as f64)
 }
 
+/// Echoes one update at a time, with `run` awaited in place, as in a `#[tokio::main]` body, or in a task. The rate
+/// counts only the time from a push to its reply.
+async fn lone_echoes(client: &Client, mock: &Arc<MockDc>, in_place: bool) -> (f64, f64) {
+    let (done, waited) = tokio::sync::oneshot::channel();
+    let dc = mock.clone();
+    // Named as the DC's thread, so that waiting in a loop isn't counted as the client's CPU time.
+    let pusher = move || {
+        let mut waiting = Duration::ZERO;
+        for _ in 0..LONE_ECHOES {
+            let sent = dc.stats.sent.load(Ordering::Relaxed);
+            let start = Instant::now();
+            dc.push(1);
+            while dc.stats.sent.load(Ordering::Relaxed) == sent {
+                assert!(start.elapsed() < PUSH_TIMEOUT, "an echo never came");
+                std::hint::spin_loop();
+            }
+            waiting += start.elapsed();
+            std::thread::sleep(LONE_PAUSE);
+        }
+        let _ = done.send(waiting);
+    };
+    std::thread::Builder::new().name(mockdc::THREAD.into()).spawn(pusher).unwrap();
+    let waited = if in_place {
+        tokio::select! {
+            ended = client.run() => panic!("run() ended: {ended:?}"),
+            waited = waited => waited,
+        }
+    } else {
+        let client = client.clone();
+        let run = tokio::spawn(async move { client.run().await });
+        let waited = waited.await;
+        run.abort();
+        let _ = run.await;
+        waited
+    };
+    (LONE_ECHOES as f64 / waited.expect("the pusher failed").as_secs_f64(), LONE_ECHOES as f64)
+}
+
 async fn transfer(client: &Client, upload: bool) -> (f64, f64) {
     let next = Arc::new(AtomicU64::new(0));
     let start = Instant::now();
@@ -143,7 +184,7 @@ async fn transfer(client: &Client, upload: bool) -> (f64, f64) {
 }
 
 async fn bench(latency_ms: u64) {
-    let mock = MockDc::start(Duration::from_millis(latency_ms));
+    let mock = Arc::new(MockDc::start(Duration::from_millis(latency_ms)));
     let client = Client::builder("bench", 1, "bench").session_string(mock.session_string()).connect().await.unwrap();
 
     for depth in [1, 16, 256] {
@@ -190,6 +231,14 @@ async fn bench(latency_ms: u64) {
     report("download", latency_ms, "MiB/s", &mock, transfer(&client, false)).await;
     assert_eq!(mock.stats.parts_saved.load(Ordering::Relaxed), TRANSFER_PARTS as u64);
     runner.abort();
+    let _ = runner.await;
+    // With a delay the wait would be all that is measured.
+    if latency_ms == 0 {
+        echo.store(true, Ordering::Relaxed);
+        for (case, in_place) in [("lone_echo_in_main", true), ("lone_echo_in_task", false)] {
+            report(case, latency_ms, "round trips/s", &mock, lone_echoes(&client, &mock, in_place)).await;
+        }
+    }
     report_rss(&format!("after_{latency_ms}ms"));
 }
 

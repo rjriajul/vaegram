@@ -16,7 +16,12 @@ impl Client {
     ///
     /// The storage is saved and closed here, or as the running `run` returns, even while clones of the client live,
     /// so a new client can open the same session file. Nothing is read from or written to it after that. The final
-    /// save blocks the thread it runs on, this one or the one `run` returns on, for up to 10 seconds.
+    /// save takes up to 10 seconds: it blocks this thread when nothing runs, while a running `run` awaits it before it
+    /// returns. A `run` whose future is dropped instead blocks the thread that drops it.
+    ///
+    /// After that the client lets go of its handlers, hooks, callbacks and plugins, so one that holds a clone of the
+    /// client no longer keeps it in memory. The stop hook and an [`on_disconnect`](Self::on_disconnect) hook run
+    /// first.
     ///
     /// ```no_run
     /// # async fn f(client: &vaegram::Client) -> vaegram::Result<()> {
@@ -27,10 +32,12 @@ impl Client {
         self.stop();
         self.session().close();
         self.0.transfers.shut();
-        // SeqCst on both sides: `run` ending clears `running`, then checks this, so one of the two closes it.
+        // SeqCst on both sides: `run` ending clears `running`, then checks this, so one of the two closes the storage
+        // and lets go of the callbacks.
         self.0.disconnected.store(true, Ordering::SeqCst);
         if !self.0.running.load(Ordering::SeqCst) {
             self.0.finish_store();
+            self.let_go();
         }
     }
 }
@@ -38,15 +45,128 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc;
 
     use crate::Client;
-    use crate::errors::Error;
-    use crate::raw::functions;
+    use crate::errors::{Error, Result};
+    use crate::filters;
+    use crate::raw::{Serializable, base, functions, types};
     use crate::session::test_dc::TestDc;
+    use crate::session::{Incoming, UpdatesRx};
     use crate::storage::{FileStorage, Storage, UpdateState};
 
-    // A handler holding a clone of its own client keeps the client alive for ever, so the file can't wait for the
-    // last clone to go.
+    /// Registers one of everything a client keeps, each holding a clone of `client`.
+    fn holding_itself(client: &Client) {
+        let own = client.clone();
+        client.on_message(filters::all(), move |_| {
+            let _own = own.clone();
+            async { Ok(()) }
+        });
+        let own = client.clone();
+        client.on_error(move |_| {
+            let _own = own.clone();
+            async {}
+        });
+        let own = client.clone();
+        client.on_event(move |_| {
+            let _own = &own;
+        });
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_client_lets_go_of_the_callbacks_that_hold_it() {
+        let (client, _sent) = Client::scripted_raw(Vec::new());
+        holding_itself(&client);
+        let held = Arc::downgrade(&client.0);
+        client.disconnect();
+        drop(client);
+        assert!(held.upgrade().is_none(), "its own callbacks keep it alive");
+
+        let (client, _sent) = Client::scripted_raw(Vec::new());
+        holding_itself(&client);
+        let held = Arc::downgrade(&client.0);
+        client.close().await;
+        drop(client);
+        assert!(held.upgrade().is_none(), "its own callbacks keep it alive after close");
+    }
+
+    // The callbacks are needed until `run` has ended: the handler that calls `disconnect` fails after it, and the stop
+    // hook runs last.
+    #[tokio::test]
+    async fn a_run_disconnected_by_its_handler_reports_and_stops_before_it_lets_go() {
+        let me = vec![base::User::UserEmpty(types::UserEmpty { id: 1 })];
+        let empty = base::updates::Difference::DifferenceEmpty(types::updates::DifferenceEmpty { date: 2, seq: 3 });
+        let (client, _sent) = Client::scripted_raw(vec![Ok(me.to_bytes()), Ok(empty.to_bytes())]);
+        *client.0.state.lock().unwrap() = Some(UpdateState { pts: 10, date: 1, ..Default::default() });
+        let (updates, rx) = UpdatesRx::channel();
+        *client.0.updates.lock().await = rx;
+        let (log, mut logged) = mpsc::unbounded_channel();
+        let (own, tx) = (client.clone(), log.clone());
+        client.on_event(move |event| {
+            let _own = &own;
+            if matches!(event, crate::enums::ClientEvent::HandlerFailed { .. }) {
+                let _ = tx.send("failed");
+            }
+        });
+        let own = client.clone();
+        client.on_raw_update(move |_, _| {
+            own.disconnect();
+            async { Err::<(), _>(Error::Unexpected("after disconnect")) }
+        });
+        let own = client.clone();
+        client.on_stop(move |_| {
+            let _own = &own;
+            let _ = log.send("stop");
+            async { Ok(()) }
+        });
+        let status = types::UpdateUserStatus { user_id: 7, status: base::UserStatus::UserStatusEmpty };
+        let update = types::UpdateShort { update: base::Update::UpdateUserStatus(Box::new(status)), date: 2 };
+        let updates_short = base::Updates::UpdateShort(Box::new(update));
+        updates.send(Incoming { updates: updates_short, from_request: false }).await.unwrap();
+
+        let result: Result<()> = tokio::time::timeout(Duration::from_secs(5), client.run()).await.expect("run hangs");
+        assert!(result.is_ok(), "{result:?}");
+        let logged: Vec<_> = std::iter::from_fn(|| logged.try_recv().ok()).collect();
+        assert_eq!(logged, ["failed", "stop"]);
+        let held = Arc::downgrade(&client.0);
+        drop(client);
+        assert!(held.upgrade().is_none(), "its own callbacks keep it alive after run");
+    }
+
+    #[tokio::test]
+    async fn the_disconnect_hook_and_its_error_come_before_the_letting_go() {
+        let dc = TestDc::start([5; 256], false).await;
+        let client = dc.client([5; 256]).await;
+        let own = client.clone();
+        client.on_disconnect(move |_| {
+            let _own = own.clone();
+            async {
+                // Long enough for the connection to be over before the hook fails.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Err::<(), _>(Error::Unexpected("in the hook"))
+            }
+        });
+        let (tx, mut failed) = mpsc::unbounded_channel();
+        client.on_error(move |e| {
+            let _ = tx.send(e.kind);
+            async {}
+        });
+        let held = Arc::downgrade(&client.0);
+        client.disconnect();
+        drop(client);
+        let kind = tokio::time::timeout(Duration::from_secs(10), failed.recv()).await.unwrap();
+        assert_eq!(kind, Some(crate::handlers::UpdateKind::Disconnect));
+        let gone = async {
+            while held.upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(10), gone).await.is_ok(), "its hook keeps it alive");
+    }
+
+    // Clones can live on anywhere in the program, so the file can't wait for the last one to go.
     #[tokio::test]
     async fn disconnect_lets_go_of_the_session_file_while_a_clone_lives() {
         let dir = std::env::temp_dir().join(format!("vaegram-disconnect-file-{}", std::process::id()));

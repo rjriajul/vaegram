@@ -701,8 +701,10 @@ impl Message {
 
     /// Copies this message to another chat, without a link to the original.
     ///
-    /// Awaiting the request returns the new [`Message`]. A message that came through a business connection is
-    /// copied as this `Message` holds it, since it can't be fetched again.
+    /// Awaiting the request returns the new [`Message`]. The message is copied as this `Message` holds it, also when it
+    /// was edited or deleted since; [`Client::copy_message`] copies it as it is on Telegram now. When Telegram no
+    /// longer takes the file as held, the message is fetched and sent once more, except one that came through a
+    /// business connection, which can't be fetched again.
     ///
     /// ```no_run
     /// # async fn f(message: &vaegram::types::Message) -> vaegram::Result<()> {
@@ -711,10 +713,14 @@ impl Message {
     /// ```
     pub fn copy(&self, chat_id: impl Into<PeerRef>) -> CopyMessage<'_> {
         let copy = self.client.copy_message(chat_id, self.chat.id, self.id);
-        match self.business_connection_id {
-            Some(_) => copy.held(self.raw.clone()),
-            None => copy,
+        if self.business_connection_id.is_some() {
+            return copy.held(self.raw.clone());
         }
+        // `raw` holds only the header of a service message and the plain text of a rich one.
+        if self.service.is_some() || self.rich_message.is_some() {
+            return copy;
+        }
+        copy.held(self.raw.clone()).or_fetch()
     }
 
     /// Pins this message in its chat.
@@ -1528,6 +1534,47 @@ pub(crate) mod tests {
         assert_eq!(body[..4], functions::messages::SendMessage::CONSTRUCTOR_ID.to_le_bytes());
         assert!(body.windows(3).any(|w| w == b"\x02hi"));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_copy_fetches_the_message_only_when_its_file_reference_expired() {
+        let file = |reference: u8| {
+            let mut media = document_media("application/pdf", Vec::new());
+            if let base::MessageMedia::MessageMediaDocument(m) = &mut media {
+                if let Some(base::Document::Document(d)) = &mut m.document {
+                    d.file_reference = vec![reference; 7];
+                }
+            }
+            types::Message { media: Some(media), ..Message::bare(5, get_peer(-5), 0) }
+        };
+        let found = types::messages::Messages {
+            messages: vec![base::Message::Message(Box::new(file(9)))],
+            topics: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        let found = base::messages::Messages::Messages(Box::new(found)).to_bytes();
+        let expired = || Err(Error::Rpc(RpcError::parse(400, "FILE_REFERENCE_EXPIRED")));
+        let (client, mut rx) = Client::scripted_raw(vec![expired(), Ok(found), expired()]);
+        let message = Message::parse(&client, Box::new(file(3)), &Entities::default());
+
+        let refused = message.copy(-6).await;
+        assert!(refused.is_err_and(|e| e.is_file_reference_error()), "a second refusal is the answer");
+        let sent: Vec<Vec<u8>> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let constructors: Vec<&[u8]> = sent.iter().map(|body| &body[..4]).collect();
+        let media = functions::messages::SendMedia::CONSTRUCTOR_ID.to_le_bytes();
+        let get = functions::messages::GetMessages::CONSTRUCTOR_ID.to_le_bytes();
+        assert_eq!(constructors, [&media[..], &get[..], &media[..]]);
+        assert!(sent[0].windows(7).any(|w| w == [3; 7]) && sent[2].windows(7).any(|w| w == [9; 7]));
+
+        // Any other refusal is final, and a service message is still read from Telegram.
+        assert!(message.copy(-6).await.is_err());
+        assert_eq!(rx.try_recv().expect("no request sent")[..4], media);
+        assert!(rx.try_recv().is_err());
+        let mut service = message.clone();
+        service.service = Some(ServiceAction::HistoryCleared);
+        assert!(service.copy(-6).await.is_err());
+        assert_eq!(rx.try_recv().expect("no request sent")[..4], get);
     }
 
     #[tokio::test]
