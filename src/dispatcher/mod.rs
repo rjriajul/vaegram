@@ -7,6 +7,7 @@ pub(crate) mod router;
 mod tasks;
 mod tracker;
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -25,7 +26,7 @@ use tracker::{Key, Tracker};
 
 use crate::Client;
 use crate::enums::{ClientEvent, SkipReason};
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::raw::{base, types};
 use crate::session::{Incoming, UpdatesRx};
 use crate::storage::UpdateState;
@@ -34,6 +35,8 @@ use crate::utils::{CHANNEL_OFFSET, channel_id_of, get_channel_id};
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 // How many more updates of a burst are taken before the loop looks at its timers and the other things it waits for.
 const BURST: usize = 32;
+// How long `stop` waits for Telegram to answer about a channel whose missed updates are still to be fetched.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// A `recover_gaps` call for the running dispatcher to carry out.
 pub(crate) struct Recover {
@@ -60,6 +63,10 @@ pub(crate) struct Dispatcher {
     held_channels: Vec<(i64, i32)>,
     // Whether fetching what was missed waits while the handlers' waiting room is full; not for `recover_gaps`.
     pauses: bool,
+    // The key `resolve` took out of `due` and hasn't read to the end: a fetch cut by `stop` leaves it here.
+    fetching: Option<Key>,
+    // While a `recover_gaps` is carried out: the channels still to be read only because it asks about them.
+    asked: HashSet<i64>,
 }
 
 impl Dispatcher {
@@ -111,6 +118,8 @@ impl Dispatcher {
             held_before: None,
             held_channels: Vec::new(),
             pauses: false,
+            fetching: None,
+            asked: HashSet::new(),
         }
     }
 
@@ -180,6 +189,16 @@ impl Dispatcher {
                     while recoveries.try_recv().is_ok() {}
                     // Before waiting: a handler parked in `listen` would otherwise hold `stop` up to its timeout.
                     self.client.0.handlers.listeners.close();
+                    let mut left = self.missed_channels();
+                    if !left.is_empty() {
+                        let client = self.client.clone();
+                        tokio::select! {
+                            biased;
+                            () = self.finish_channels(&mut left) => {}
+                            () = deadline_passed(&client, &mut stop) => self.add_missed(&mut left),
+                        }
+                    }
+                    self.give_up(&left);
                     self.finish_handlers(&mut stop).await;
                     // A held seq batch has moved no counter, so the state saved is the one from before it: with
                     // catch-up the next start's getDifference returns its account-level updates, while a channel
@@ -247,19 +266,66 @@ impl Dispatcher {
     /// Waits for the running handlers, up to the deadline `stop_with_timeout` set, even one set after `stop`; at it,
     /// those left are cancelled and reported.
     async fn finish_handlers(&mut self, stop: &mut watch::Receiver<bool>) {
-        loop {
-            let deadline = *self.client.0.stop_deadline.lock().unwrap_or_else(PoisonError::into_inner);
-            let expired = async {
-                match deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = self.handling.tasks.finish() => return,
-                () = expired => return self.handling.tasks.abandon().await,
-                // `stop_with_timeout` called meanwhile: waited for again, up to its deadline.
-                Ok(()) = stop.changed() => {}
+        tokio::select! {
+            () = self.handling.tasks.finish() => return,
+            () = deadline_passed(&self.client, stop) => {}
+        }
+        self.handling.tasks.abandon().await;
+    }
+
+    /// Takes out the channels known to have missed updates when `stop` came. The state saved is past the difference
+    /// that named them, so nothing names them again at the next start. The account's own difference starts again
+    /// from that state, and channels only `recover_gaps` asked about aren't known to have missed anything.
+    fn missed_channels(&mut self) -> Vec<i64> {
+        let asked = std::mem::take(&mut self.asked);
+        let keys = self.tracker.due.drain(..).chain(self.fetching.take());
+        keys.filter_map(Key::channel).filter(|id| !asked.contains(id)).collect()
+    }
+
+    fn add_missed(&mut self, left: &mut Vec<i64>) {
+        for id in self.missed_channels() {
+            if !left.contains(&id) {
+                left.push(id);
+            }
+        }
+    }
+
+    /// Fetches the channels in `left`, last first, and takes out those read or handed to a retry. It ends early when
+    /// Telegram doesn't answer about one; a full waiting room is waited for, as `run` does. Dropped halfway, it leaves
+    /// the one it was at to `missed_channels`.
+    async fn finish_channels(&mut self, left: &mut Vec<i64>) {
+        self.pauses = true;
+        while !left.is_empty() {
+            while self.handling.tasks.full() {
+                self.handling.tasks.one_done().await;
+            }
+            let Some(id) = left.pop() else { return };
+            let from = self.tracker.state.channels.get(&id).copied();
+            self.tracker.mark(Key::Channel(id));
+            let answered = tokio::time::timeout(ANSWER_WITHIN, self.resolve()).await.is_ok();
+            self.dispatch_ready();
+            // This one when it isn't read to its end, and any a batch applied meanwhile named.
+            self.add_missed(left);
+            if !answered && self.tracker.state.channels.get(&id).copied() == from {
+                return;
+            }
+        }
+    }
+
+    /// Reports the channels `stop` left unread, those waiting for a retry included; as elsewhere, not for what came
+    /// before a run without catch-up.
+    fn give_up(&self, left: &[i64]) {
+        // The error a retry waits for was reported when it came.
+        if !left.is_empty() {
+            self.report(Err(Error::Timeout));
+        }
+        let retried = self.tracker.retries.iter().filter_map(|&(_, key)| key.channel());
+        let retried = retried.filter(|id| !left.contains(id));
+        for id in left.iter().copied().chain(retried) {
+            self.client.0.caches.evict_skipped(id);
+            if !self.held_channels.iter().any(|&(held, _)| held == id) {
+                let pts = self.tracker.state.channels.get(&id).copied().unwrap_or(0);
+                self.skipped(Key::Channel(id), pts, pts, SkipReason::GaveUp);
             }
         }
     }
@@ -267,7 +333,10 @@ impl Dispatcher {
     /// Marks what was asked for as due and resolves it now, so the counts include whatever else was already due; the
     /// updates it finds reach the handlers page by page, the last page's on the next turn.
     async fn recover(&mut self, request: Recover) {
+        // First, as it may apply a held batch: the channels that names are known to have missed updates.
+        self.refetch_if_asked().await;
         let t = &mut self.tracker;
+        let before = t.due.len();
         match request.chats {
             None => {
                 t.mark(Key::Pts);
@@ -275,21 +344,25 @@ impl Dispatcher {
                 channels.into_iter().for_each(|id| t.mark(Key::Channel(id)));
             }
             Some(chats) => {
+                // Read last: the channels it names are known to have missed updates, unlike those asked about here.
+                if chats.contains(&0) {
+                    t.mark(Key::Pts);
+                }
                 for chat in chats {
-                    if chat == 0 {
-                        t.mark(Key::Pts);
-                    } else if chat <= -CHANNEL_OFFSET && t.state.channels.contains_key(&channel_id_of(chat)) {
+                    if chat <= -CHANNEL_OFFSET && t.state.channels.contains_key(&channel_id_of(chat)) {
                         // Only `-100…` ids are channels; a user's or group's id names no box.
                         t.mark(Key::Channel(channel_id_of(chat)));
                     }
                 }
             }
         }
+        self.asked = t.due[before..].iter().filter_map(|key| key.channel()).collect();
         let before = self.recovered;
         // Read to the end even with the waiting room full: the caller may be a handler, and the slot it holds while it
         // waits here may be the one the room waits for.
         self.pauses = false;
         self.resolve().await;
+        self.asked.clear();
         // The caller may have stopped waiting.
         let _ = request.reply.send((self.recovered.0 - before.0, self.recovered.1 - before.1));
     }
@@ -339,14 +412,19 @@ impl Dispatcher {
             // Nothing waits in `ready` across an await: a dropped `run` would hand back a state past updates no
             // handler saw.
             self.dispatch_ready();
+            self.fetching = Some(key);
             let read = match key {
                 Key::Channel(id) => self.channel_difference(id).await,
                 _ => self.difference().await,
             };
+            self.fetching = None;
             // Neither whole nor given up on, so nothing is settled yet: the next fetch goes on from the last page.
             if matches!(read, Ok(Read::Paused)) {
                 self.tracker.mark(key);
                 break;
+            }
+            if let Key::Channel(id) = key {
+                self.asked.remove(&id);
             }
             let result = read.map(|_| ());
             let skipped = self.tracker.recover(&result, key);
@@ -437,8 +515,26 @@ impl Dispatcher {
     }
 }
 
+/// Returns once the deadline `stop_with_timeout` set has passed, also one set meanwhile.
+async fn deadline_passed(client: &Client, stop: &mut watch::Receiver<bool>) {
+    loop {
+        let deadline = *client.0.stop_deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        let expired = async {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = expired => return,
+            Ok(()) = stop.changed() => {}
+        }
+    }
+}
+
 /// Awaits `step`, or drops it as soon as `stop` comes: a server that doesn't answer would hold `run` up for a request
-/// timeout, and once more for each channel due. A fetch dropped this way moved no counter past what the handlers got.
+/// timeout, and once more for each channel due. A fetch dropped this way moved no counter past what the handlers got;
+/// `missed_channels` finds the channels it leaves.
 async fn unless_stopped(stop: &mut watch::Receiver<bool>, step: impl Future<Output = ()>) {
     tokio::select! {
         biased;
@@ -1983,7 +2079,13 @@ mod tests {
     /// A client that missed two pages of one message each, and its dispatcher, whose handlers' waiting room the first
     /// page fills: the handlers before it end once the gate has a permit.
     fn behind_a_full_room() -> (Client, Dispatcher, Arc<tokio::sync::Semaphore>, Bodies) {
-        let (session, sent) = Session::answering(vec![page(42, 50, false), page(43, 60, true)]);
+        behind_a_full_room_with(vec![page(42, 50, false), page(43, 60, true)])
+    }
+
+    fn behind_a_full_room_with(
+        answers: Vec<crate::errors::Result<Vec<u8>>>,
+    ) -> (Client, Dispatcher, Arc<tokio::sync::Semaphore>, Bodies) {
+        let (session, sent) = Session::answering(answers);
         let mut client = Client::with_session(session);
         Arc::get_mut(&mut client.0).unwrap().handler_permits = Some(Arc::new(tokio::sync::Semaphore::new(1)));
         let mut d = Dispatcher::resume(client.clone(), UpdateState { pts: 10, date: 1, ..Default::default() });
@@ -2060,12 +2162,228 @@ mod tests {
         assert_eq!((saved_pts(&client, &engine).await, seen.lock().unwrap().len()), (Some(50), 1));
     }
 
+    /// The last getDifference page, which brings one message and names channels 9 and 10 as too long, at pts 5.
+    fn page_naming_channels() -> crate::errors::Result<Vec<u8>> {
+        let too_long = |id| {
+            let mut update = channel_too_long(Some(5));
+            if let base::Update::UpdateChannelTooLong(u) = &mut update {
+                u.channel_id = id;
+            }
+            update
+        };
+        let page = types::updates::Difference {
+            topics: None,
+            new_messages: vec![base::Message::Message(Box::new(Message::bare(42, get_peer(7), 0)))],
+            new_encrypted_messages: Vec::new(),
+            other_updates: vec![too_long(9), too_long(10)],
+            chats: Vec::new(),
+            users: Vec::new(),
+            state: base::updates::State::State(Box::new(types::updates::State { pts: 50, date: 5, ..state() })),
+        };
+        Ok(base::updates::Difference::Difference(Box::new(page)).to_bytes())
+    }
+
+    fn channel_page(channel: i64, pts: i32, last: bool) -> crate::errors::Result<Vec<u8>> {
+        let message = Message::bare(pts, get_peer(get_channel_id(channel)), 0);
+        let page = types::updates::ChannelDifference {
+            topics: None,
+            r#final: last,
+            pts,
+            timeout: None,
+            new_messages: vec![base::Message::Message(Box::new(message))],
+            other_updates: Vec::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        };
+        Ok(base::updates::ChannelDifference::ChannelDifference(Box::new(page)).to_bytes())
+    }
+
+    fn know_channels(client: &Client) {
+        for channel_id in [9, 10] {
+            let peer = types::InputPeerChannel { channel_id, access_hash: 1 };
+            let peer = base::InputPeer::InputPeerChannel(Box::new(peer));
+            client.0.peers.lock().unwrap().insert(get_channel_id(channel_id), peer);
+        }
+    }
+
+    // The state saved is past the difference that named the channels, so the next run wouldn't hear of them.
+    #[tokio::test]
+    async fn stop_first_fetches_the_channels_the_difference_named() {
+        let stopping = Arc::new(std::sync::OnceLock::<Client>::new());
+        let stop = stopping.clone();
+        // The first answer about channel 10 comes with the stop and is dropped, so it is asked about again.
+        let answers = [
+            page_naming_channels(),
+            channel_page(10, 6, false),
+            channel_page(10, 6, false),
+            channel_page(10, 7, true),
+            channel_page(9, 8, true),
+        ];
+        let mut answers = answers.into_iter().enumerate();
+        let session = Session::responding(Default::default(), move |_, _, _| {
+            let (i, answer) = answers.next().expect("asked too often");
+            if i == 1 {
+                stop.get().unwrap().stop();
+            }
+            answer
+        });
+        let client = Client::with_session(session);
+        assert!(stopping.set(client.clone()).is_ok());
+        know_channels(&client);
+        let seen = raw_updates(&client);
+        let (_updates, mut rx) = UpdatesRx::channel_with(client.0.events.clone());
+        let mut d = Dispatcher::resume(client.clone(), UpdateState { pts: 10, date: 1, ..Default::default() });
+        assert!(matches!(tokio::time::timeout(LIMIT, d.run(&mut rx)).await, Ok(true)));
+        assert_eq!((d.tracker.state.channels[&9], d.tracker.state.channels[&10]), (8, 7));
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn stop_with_the_waiting_room_full_still_fetches_the_channels() {
+        let answers = vec![page_naming_channels(), channel_page(10, 7, true), channel_page(9, 8, true)];
+        let (client, mut d, gate, mut sent) = behind_a_full_room_with(answers);
+        know_channels(&client);
+        let seen = raw_updates(&client);
+        let (_updates, mut rx) = UpdatesRx::channel_with(client.0.events.clone());
+        let stopping = async {
+            sent.recv().await;
+            settle_room().await;
+            assert!(sent.try_recv().is_err(), "a channel was asked about with the waiting room full");
+            client.stop();
+            settle_room().await;
+            assert!(sent.try_recv().is_err(), "a channel was asked about with the waiting room full");
+            gate.add_permits(1);
+        };
+        let (stopped, ()) = tokio::join!(tokio::time::timeout(LIMIT, d.run(&mut rx)), stopping);
+        assert!(matches!(stopped, Ok(true)), "{stopped:?}");
+        assert_eq!((d.tracker.state.channels[&9], d.tracker.state.channels[&10]), (8, 7));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    // No timeout around `run`: the store thread answers outside the runtime, and the paused clock would jump to it.
+    #[tokio::test(start_paused = true)]
+    async fn stop_gives_up_on_channels_telegram_does_not_answer_about() {
+        for (timeout, waited) in [(None, 5), (Some(1), 1)] {
+            let (session, mut sent) = Session::answering(vec![page_naming_channels()]);
+            let client = Client::with_session(session);
+            know_channels(&client);
+            let events = client.0.events.record();
+            let (_updates, mut rx) = UpdatesRx::channel_with(client.0.events.clone());
+            let mut d = Dispatcher::resume(client.clone(), UpdateState { pts: 10, date: 1, ..Default::default() });
+            let start = tokio::time::Instant::now();
+            let stopping = async {
+                sent.recv().await;
+                sent.recv().await;
+                match timeout {
+                    Some(secs) => client.stop_with_timeout(std::time::Duration::from_secs(secs)),
+                    None => client.stop(),
+                }
+            };
+            let (stopped, ()) = tokio::join!(d.run(&mut rx), stopping);
+            assert!(stopped && start.elapsed().as_secs() >= waited);
+            assert!(sent.try_recv().is_ok(), "the channel cut by the stop wasn't asked about again");
+            assert!(sent.try_recv().is_err(), "another channel was asked about");
+            let got: Vec<ClientEvent> = events.try_iter().collect();
+            let error = Arc::new(Error::Timeout);
+            let gave_up = |id| {
+                let (chat_id, reason) = (Some(get_channel_id(id)), SkipReason::GaveUp);
+                ClientEvent::UpdatesSkipped { chat_id, from: 5, to: 5, reason }
+            };
+            let expected = [ClientEvent::DifferenceFailed { error }, gave_up(9), gave_up(10)];
+            assert_eq!(format!("{got:?}"), format!("{expected:?}"));
+        }
+    }
+
+    // Nothing runs the retries once `run` ends.
+    #[tokio::test]
+    async fn stop_reports_the_channels_waiting_for_a_retry() {
+        let stopping = Arc::new(std::sync::OnceLock::<Client>::new());
+        let stop = stopping.clone();
+        let mut asked = 0;
+        let session = Session::responding(Default::default(), move |_, _, _| {
+            asked += 1;
+            match asked {
+                1 => page_naming_channels(),
+                // Channel 10, and then 9: once cut by the stop, and once after it.
+                2 => Err(Error::Disconnected),
+                _ => {
+                    stop.get().unwrap().stop();
+                    Err(Error::Disconnected)
+                }
+            }
+        });
+        let client = Client::with_session(session);
+        assert!(stopping.set(client.clone()).is_ok());
+        know_channels(&client);
+        let events = client.0.events.record();
+        let (_updates, mut rx) = UpdatesRx::channel_with(client.0.events.clone());
+        let mut d = Dispatcher::resume(client.clone(), UpdateState { pts: 10, date: 1, ..Default::default() });
+        assert!(matches!(tokio::time::timeout(LIMIT, d.run(&mut rx)).await, Ok(true)));
+        let skipped = |event| match event {
+            ClientEvent::UpdatesSkipped { chat_id, .. } => chat_id,
+            _ => None,
+        };
+        let skipped: Vec<i64> = events.try_iter().filter_map(skipped).collect();
+        assert_eq!(skipped, [get_channel_id(10), get_channel_id(9)]);
+    }
+
+    #[tokio::test]
+    async fn a_cut_recover_gaps_leaves_only_the_channels_known_to_have_missed_updates() {
+        let account_too = Some(vec![get_channel_id(10), 0]);
+        // Channel 9 is due before the call or not, getState is waited for or not, and this many answers come: about
+        // channel 10, and then the account's, which names both channels.
+        let cases = [
+            (None, true, false, 0, vec![9]),
+            (None, true, false, 1, vec![9]),
+            (None, true, false, 2, vec![9, 10]),
+            (None, true, true, 1, vec![9]),
+            (account_too.clone(), false, false, 0, vec![]),
+            (account_too.clone(), false, false, 1, vec![]),
+            (account_too, false, false, 2, vec![9, 10]),
+        ];
+        for (i, (chats, due, refetch, answered, expected)) in cases.into_iter().enumerate() {
+            let mut answers = vec![channel_page(10, 6, true), page_naming_channels()];
+            answers.truncate(answered);
+            let (session, mut sent) = Session::answering(answers);
+            let client = Client::with_session(session);
+            know_channels(&client);
+            let mut d = Dispatcher::resume(client.clone(), UpdateState { pts: 10, date: 1, ..Default::default() });
+            d.tracker.due.clear();
+            d.tracker.state.channels.insert(10, 5);
+            if due {
+                d.tracker.due.push(Key::Channel(9));
+                d.tracker.state.channels.insert(9, 5);
+            }
+            if refetch {
+                d.tracker.refetch = true;
+                d.tracker.refetch_after = Some(tokio::time::Instant::now() + LIMIT);
+            }
+            let (reply, _recovered) = tokio::sync::oneshot::channel();
+            let unanswered = async {
+                for _ in 0..=answered {
+                    sent.recv().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = d.recover(super::Recover { chats, reply }) => panic!("case {i} got every answer"),
+                () = unanswered => {}
+            }
+            let mut missed = d.missed_channels();
+            missed.sort_unstable();
+            assert_eq!(missed, expected, "case {i}");
+        }
+    }
+
     #[tokio::test]
     async fn stop_ends_a_recover_gaps_that_gets_no_answer() {
         let (session, mut sent) = Session::answering(Vec::new());
         let client = Client::with_session(session);
+        know_channels(&client);
         let (_updates, mut rx) = UpdatesRx::channel_with(client.0.events.clone());
         let mut d = Dispatcher::new(client.clone(), &state());
+        // Asked about like every known channel, with nothing known to be missed there: `stop` leaves them.
+        d.tracker.state.channels.extend([(9, 5), (10, 5)]);
         let recovering = async {
             // `run` takes requests from its first poll on.
             tokio::task::yield_now().await;
@@ -2078,6 +2396,7 @@ mod tests {
         let (stopped, recovered) = tokio::join!(tokio::time::timeout(LIMIT, d.run(&mut rx)), recovering);
         assert!(matches!(stopped, Ok(true)), "stop waited for the answer: {stopped:?}");
         assert!(matches!(recovered, Err(Error::Disconnected)), "{recovered:?}");
+        assert!(sent.try_recv().is_err(), "a channel was asked about after the stop");
     }
 
     #[tokio::test]

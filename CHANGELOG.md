@@ -31,6 +31,9 @@ and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   `task_local!` value or a tracing span put around it.
 - After `disconnect` or `close`, the client lets go of its handlers, and warnings from then on go to stderr.
 - `stop` during `recover_gaps` ends it with `Error::Disconnected`, and a `stop` before `run` skips the first catch-up.
+  A `stop` during catch-up no longer waits for a server that doesn't answer: the channels still to be fetched are given
+  up on after 5 seconds without an answer, or at the `stop_with_timeout` deadline. They are reported as
+  `UpdatesSkipped`, as are channels waiting for a retry when `stop` comes.
 
 ### Fixed
 

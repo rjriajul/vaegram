@@ -44,6 +44,8 @@ struct Queued {
     // The engine refused the last batch of peers: a full queue waits for the timer instead of asking for a flush with
     // every peer that joins it.
     failing: bool,
+    // The engine refused a batch and hasn't stored all of it since.
+    unwritten: bool,
     // Peers dropped past `MAX_QUEUED` since the last report. The next flush reports them: whoever queues peers may hold
     // the peer cache's lock, and the listener may want it.
     dropped: usize,
@@ -512,12 +514,12 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
             }
         }
     }
-    let (mut peers, bare) = {
+    let (mut peers, bare, failed) = {
         let mut queued = pending.lock();
-        (std::mem::take(&mut queued.peers), std::mem::take(&mut queued.bare))
+        (std::mem::take(&mut queued.peers), std::mem::take(&mut queued.bare), queued.unwritten)
     };
     if !peers.is_empty() && !pending.lock().dead {
-        let (unread, why) = keep_names(&*engine, &mut peers, &bare).await;
+        let (unread, why) = keep_names(&*engine, &mut peers, &bare, failed).await;
         if let Some(e) = why {
             let kept = unread.len();
             events.storage_failed(e.kind(), format_args!("failed to read {kept} known chats, saving them later: {e}"));
@@ -531,6 +533,7 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
             let mut queued = pending.lock();
             let queued = &mut *queued;
             queued.failing = written.is_err() || !unread.is_empty();
+            queued.unwritten = written.is_err() || (queued.unwritten && !unread.is_empty());
             // Back in the queue, unless a newer record of the same peer arrived meanwhile; a newer hash alone joins
             // the names. The next peer queued trims it, so that whoever queues hears which ones went.
             let unwritten = if written.is_err() { peers } else { Vec::new() };
@@ -563,20 +566,24 @@ async fn flush(engine: Arc<dyn Storage>, pending: Arc<Pending>, events: Arc<Even
 }
 
 /// Gives the `bare` ones among `peers` the names, and their time, the engine has for them, and leaves out those whose
-/// hash it has already. A damaged record has no names to keep, so it is written over. Those the engine can't read for
-/// another reason are taken out and returned with the last error, so they hold no other peer back.
+/// hash it has already, unless a write `failed` before: an engine may hold in memory what it couldn't store. A damaged
+/// record has no names to keep, so it is written over. Those the engine can't read for another reason are taken out
+/// and returned with the last error, so they hold no other peer back.
 async fn keep_names(
     engine: &dyn Storage,
     peers: &mut HashMap<i64, PeerRecord>,
     bare: &HashSet<i64>,
+    failed: bool,
 ) -> (Vec<PeerRecord>, Option<io::Error>) {
     let (mut unread, mut why) = (Vec::new(), None);
+    // Each read of an engine that doesn't answer would take its whole timeout.
+    let gone = |e: &io::Error| matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted);
     for &id in bare {
-        if unread.len() < MAX_UNREAD {
+        if unread.len() < MAX_UNREAD && !why.as_ref().is_some_and(gone) {
             match engine.get_peer_by_id(id).await {
                 Ok(Some(stored)) => {
                     let Some(peer) = peers.get_mut(&id) else { continue };
-                    if peer.access_hash == stored.access_hash {
+                    if peer.access_hash == stored.access_hash && !failed {
                         peers.remove(&id);
                     } else {
                         *peer = PeerRecord { access_hash: peer.access_hash, ..stored };
@@ -607,6 +614,10 @@ pub(crate) struct Recording {
     fail: bool,
     // The one peer that can't be read.
     unreadable: Option<i64>,
+    // Reads that go unanswered.
+    silent: bool,
+    // The next `update_peers` keeps the peers in memory and then fails, as an engine that uploads a copy may.
+    upload_fails: std::sync::atomic::AtomicBool,
     // Reports "the engine warns" when it opens, as an engine that finds something wrong with its data would.
     warns: bool,
     reports: super::Reports,
@@ -689,7 +700,9 @@ impl Storage for Recording {
     fn update_peers<'a>(&'a self, peers: &'a [PeerRecord]) -> super::StorageFuture<'a, ()> {
         Box::pin(async move {
             self.call("update_peers")?;
-            self.inner.update_peers(peers).await
+            self.inner.update_peers(peers).await?;
+            let fails = self.upload_fails.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if fails { Err(io::Error::other("the upload failed")) } else { Ok(()) }
         })
     }
 
@@ -712,6 +725,9 @@ impl Storage for Recording {
             self.call("get_peer_by_id")?;
             if self.unreadable == Some(id) {
                 return Err(io::Error::other("can't read it"));
+            }
+            if self.silent {
+                return Err(io::ErrorKind::TimedOut.into());
             }
             self.inner.get_peer_by_id(id).await
         })
@@ -864,6 +880,33 @@ mod tests {
         let queued = store.pending.lock();
         assert_eq!(queued.peers.keys().collect::<Vec<_>>(), [&1]);
         assert!(queued.bare.contains(&1), "its next flush would write over the names");
+    }
+
+    #[tokio::test]
+    async fn a_hash_the_engine_failed_to_store_is_written_again() {
+        let engine = Arc::new(Recording { upload_fails: true.into(), ..Recording::default() });
+        let store = Store::new(engine.clone(), Arc::default());
+        store.queue_hash(PeerRecord::new(1, 5));
+        store.flush().await;
+        store.flush().await;
+        let writes = || engine.calls().iter().filter(|&&call| call == "update_peers").count();
+        assert_eq!((writes(), store.pending.lock().peers.len()), (2, 0));
+        // Stored now, so the same hash needs no write.
+        store.queue_hash(PeerRecord::new(1, 5));
+        store.flush().await;
+        assert_eq!(writes(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_does_not_answer_is_asked_once_a_flush() {
+        let engine = Arc::new(Recording { silent: true, ..Recording::default() });
+        let store = Store::new(engine.clone(), Arc::default());
+        for id in 1..=3 {
+            store.queue_hash(PeerRecord::new(id, 5));
+        }
+        store.flush().await;
+        assert_eq!(engine.calls(), ["get_peer_by_id"]);
+        assert_eq!(store.pending.lock().peers.len(), 3);
     }
 
     /// Counted on the store thread, between two saves: a full queue asks for another one, which has the peers out
