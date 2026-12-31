@@ -3263,14 +3263,14 @@ dependencies = [
 
 [[package]]
 name = "vae"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "vaegram",
 ]
 
 [[package]]
 name = "vaegram"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "vaegram-macros"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proc-macro2",
  "quote",

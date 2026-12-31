@@ -3,7 +3,7 @@
 All notable changes to vaegram. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.1] - 2027-01-01
 
 ### Changed
 
@@ -316,6 +316,7 @@ Each breaking change below is marked **Breaking:** and says how to update code w
 - The Bot API webhook receiver refuses any request that does not carry the secret token, and answers as soon as the
   update is queued so a slow handler does not cause a retry.
 
+[0.5.1]: https://github.com/rjriajul/vaegram/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/rjriajul/vaegram/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rjriajul/vaegram/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rjriajul/vaegram/releases/tag/v0.3.0
